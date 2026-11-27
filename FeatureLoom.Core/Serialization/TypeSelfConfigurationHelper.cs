@@ -1,3 +1,4 @@
+using FeatureLoom.Extensions;
 using FeatureLoom.Helpers;
 using System;
 using System.Collections.Concurrent;
@@ -29,14 +30,15 @@ namespace FeatureLoom.Serialization
         {
             // Only classes and structs can declare the method. Open generic types can never be the
             // runtime type, so they are excluded as well.
-            if (type == null || type.IsInterface || type.IsPrimitive || type.IsGenericTypeDefinition || type.IsArray) return null;
+            // Pointers, byrefs and ref structs cannot be used as generic type arguments.
+            if (type == null || type.IsInterface || type.IsPrimitive || type.IsArray || !type.CanBeGenericArgument()) return null;
             return cache.GetOrAdd(type, FindMethods);
         }
 
         private static Methods FindMethods(Type type)
         {
-            Type writeParamType = typeof(JsonSerializer.TypeWriteSettings<>).MakeGenericType(type);
-            Type readParamType = typeof(JsonDeserializer.TypeSettings<>).MakeGenericType(type);
+            Type writeParamType = null;
+            Type readParamType = null;
 
             Methods result = null;
             // DeclaredOnly: like settings entries, the configuration is not inherited by derived types.
@@ -44,6 +46,9 @@ namespace FeatureLoom.Serialization
             foreach (var method in methods)
             {
                 if (!method.IsDefined(typeof(JsonTypeConfigurationAttribute), false)) continue;
+
+                writeParamType ??= typeof(JsonSerializer.TypeWriteSettings<>).MakeGenericType(type);
+                readParamType ??= typeof(JsonDeserializer.TypeSettings<>).MakeGenericType(type);
 
                 var parameters = method.GetParameters();
                 Type paramType = parameters.Length == 1 ? parameters[0].ParameterType : null;

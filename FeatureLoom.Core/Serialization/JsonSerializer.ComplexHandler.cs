@@ -158,6 +158,7 @@ namespace FeatureLoom.Serialization
             }
 
             AddExplicitlyIncludedMembers(itemType, typeSettings, memberInfos, dataSelection);
+            RemoveUnsupportedMembers(memberInfos);
 
             List<Action<T>> fieldValueWriters = new();
             allFieldsNoRefs = true;
@@ -206,6 +207,7 @@ namespace FeatureLoom.Serialization
             }
 
             AddExplicitlyIncludedMembers(itemType, typeSettings, memberInfos, dataSelection);
+            RemoveUnsupportedMembers(memberInfos);
 
             List<Action<T>> fieldValueWriters = new();
             bool allFieldsNoRefs = true;
@@ -249,6 +251,15 @@ namespace FeatureLoom.Serialization
             }
 
             typeHandler.SetItemWriter(CreateObjectItemWriter<T?>(typeHandler, WriteFields), !allFieldsNoRefs);
+        }
+
+        /// <summary>
+        /// Members whose type can not be represented (pointers, ref structs, ...) are skipped silently,
+        /// as if they were marked with JsonIgnore, so such types can still be serialized.
+        /// </summary>
+        private void RemoveUnsupportedMembers(List<MemberInfo> memberInfos)
+        {
+            memberInfos.RemoveAll(m => !GetFieldOrPropertyType(m).CanBeGenericArgument());
         }
 
         private Type GetFieldOrPropertyType(MemberInfo fieldOrPropertyInfo)

@@ -117,6 +117,39 @@ type, e.g. `m.SetEnumAsString(true)` for just this member.
 Private fields are not visible to STJ at all without `[JsonInclude]` (and only on properties/fields
 it already considers).
 
+### Unsupported member types (pointers, ref structs)
+
+Members whose type cannot be used as a generic type argument are skipped silently, as if marked
+with `[JsonIgnore]`: pointers (`void*`, `int*`, ...), byrefs, ref structs (`Span<T>`, ...).
+
+- Serializer: the member is not written.
+- Deserializer: a matching JSON field is treated as an unknown field (skipped, or rejected if
+  unknown fields are configured to throw). The member keeps its default value.
+- This cannot be overridden: `[JsonInclude]`, `SetIgnore(false)` and custom writers/readers do
+  not apply, because all of them are generic over the member type, which C# does not allow for
+  pointers.
+
+A raw address is only valid inside the current process, so there is no implicit representation.
+If the value must be transported, decide its meaning explicitly:
+
+```csharp
+public unsafe class Native
+{
+	private void* handle;
+
+	// Option 1: wrapper member with a serializable type
+	[JsonInclude]
+	private long Handle
+	{
+		get => (long)handle;
+		set => handle = (void*)value;
+	}
+}
+```
+
+Option 2: a custom writer/reader for the containing type (page 04), which can access the pointer
+field directly and write any representation.
+
 ## Collection elements
 
 ```csharp
@@ -298,3 +331,4 @@ the host opts in, and settings always have the last word.
 - Settings for a base type do not apply to derived types, except for policies transferred to a
   polymorphic runtime writer (see page 06).
 - Member names are CLR names, not JSON names.
+- Pointer and ref-struct members are always skipped (see "Unsupported member types").

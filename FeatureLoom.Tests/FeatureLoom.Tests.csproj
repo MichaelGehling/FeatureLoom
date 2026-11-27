@@ -6,6 +6,7 @@
     <StartupObject>FeatureLoom.DependencyInversion.ServiceRegistryTestProcess</StartupObject>
 
     <IsPackable>false</IsPackable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
 
     <LangVersion>14.0</LangVersion>
   </PropertyGroup>

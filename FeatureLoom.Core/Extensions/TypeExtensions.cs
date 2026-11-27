@@ -11,6 +11,21 @@ public static class TypeExtensions
 
     public static bool IsNullable(this Type type) => !type.IsValueType || Nullable.GetUnderlyingType(type) != null;
 
+    /// <summary>
+    /// Returns false for types that can never be used as a generic type argument: pointers (e.g. <c>void*</c>),
+    /// byrefs, ref structs (e.g. <see cref="Span{T}"/>), <see cref="void"/> and open generic parameters.
+    /// </summary>
+    public static bool CanBeGenericArgument(this Type type)
+    {
+        if (type == null || type.IsPointer || type.IsByRef || type == typeof(void) || type.ContainsGenericParameters) return false;
+#if NETSTANDARD2_0
+        if (type.IsValueType && type.CustomAttributes.Any(a => a.AttributeType.FullName == "System.Runtime.CompilerServices.IsByRefLikeAttribute")) return false;
+#else
+        if (type.IsByRefLike) return false;
+#endif
+        return true;
+    }
+
     public static bool ImplementsGenericInterface(this Type typeToCheck, Type genericInterfaceType)
     {
         if (typeToCheck.IsGenericType && typeToCheck.GetGenericTypeDefinition() == genericInterfaceType) return true;

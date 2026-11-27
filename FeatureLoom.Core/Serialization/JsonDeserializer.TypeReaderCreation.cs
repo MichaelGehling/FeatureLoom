@@ -1611,6 +1611,9 @@ public sealed partial class JsonDeserializer
             }
         }
 
+        // Members whose type can not be represented (pointers, ref structs, ...) are skipped silently,
+        // as if they were marked with JsonIgnore. Matching JSON fields are treated as unknown fields.
+        memberInfos.RemoveAll(m => !GetFieldOrPropertyType(m).CanBeGenericArgument());
         return memberInfos;
     }
 

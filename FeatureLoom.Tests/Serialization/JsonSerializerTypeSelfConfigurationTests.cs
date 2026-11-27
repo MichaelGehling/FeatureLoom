@@ -71,6 +71,27 @@ namespace FeatureLoom.Serialization
             Assert.Equal("{\"$type\":\"SC\",\"A\":1}", Serialize(new SelfConfigured(), TypeSelfConfigurationMode.Enabled));
         }
 
+        [Fact]
+        public void TypesNotUsableAsGenericArguments_AreSkipped()
+        {
+            var getWriteMethod = typeof(JsonSerializer).Assembly
+                .GetType("FeatureLoom.Serialization.TypeSelfConfigurationHelper")
+                .GetMethod("GetWriteMethod", System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Public);
+
+            var types = new[]
+            {
+                typeof(void).MakePointerType(),
+                typeof(int).MakePointerType(),
+                typeof(int).MakeByRefType(),
+                typeof(System.Span<int>),
+                typeof(void)
+            };
+            foreach (var type in types)
+            {
+                Assert.Null(getWriteMethod.Invoke(null, new object[] { type }));
+            }
+        }
+
         [Theory]
         [InlineData(TypeSelfConfigurationMode.Ignore)]
         [InlineData(TypeSelfConfigurationMode.IgnoreButWarn)]
