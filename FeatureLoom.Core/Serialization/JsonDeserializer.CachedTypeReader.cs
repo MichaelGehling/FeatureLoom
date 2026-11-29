@@ -272,8 +272,9 @@ public sealed partial class JsonDeserializer
             if (deserializer.TryReadRefOrProposed(this, out T item)) return item;
 
             Type callType = typeof(T);
- 
+
             T result;                
+            deserializer.EnterNesting();
             if (callType == this.readerType)
             {                                
                 result = ((Func<T>)readingDelegate).Invoke();
@@ -282,6 +283,7 @@ public sealed partial class JsonDeserializer
             {                   
                 result = (T)readingObjectDelegate.Invoke();
             }
+            deserializer.currentDepth--;
 
             return result;
         }
@@ -297,6 +299,7 @@ public sealed partial class JsonDeserializer
             if (itemType == this.readerType)
             {
                 Type callType = typeof(T);
+                deserializer.EnterNesting();
                 if (callType == this.readerType)
                 {
                     result = ((Func<T, T>)populatingDelegate).Invoke(itemToPopulate);
@@ -305,6 +308,7 @@ public sealed partial class JsonDeserializer
                 {                    
                     result = (T)populatingObjectDelegate.Invoke(itemToPopulate);
                 }
+                deserializer.currentDepth--;
             }
             else
             {
@@ -328,6 +332,7 @@ public sealed partial class JsonDeserializer
             Type callType = typeof(T);
 
             T result;
+            deserializer.EnterNesting();
             if (callType == this.readerType)
             {                                
                 result = ((Func<T>)readingDelegate).Invoke();
@@ -336,6 +341,7 @@ public sealed partial class JsonDeserializer
             {                 
                 result = (T)readingObjectDelegate.Invoke();
             }
+            deserializer.currentDepth--;
 
             return result;
         }
@@ -350,6 +356,7 @@ public sealed partial class JsonDeserializer
             if (itemType == this.readerType)
             {                
                 Type callType = typeof(T);                
+                deserializer.EnterNesting();
 
                 if (callType == this.readerType)
                 {                    
@@ -359,6 +366,7 @@ public sealed partial class JsonDeserializer
                 {                    
                     result = (T)populatingObjectDelegate.Invoke(itemToPopulate);
                 }
+                deserializer.currentDepth--;
             }
             else
             {
@@ -372,6 +380,19 @@ public sealed partial class JsonDeserializer
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public T ReadValue_NoCheck<T>()
         {
+            deserializer.EnterNesting();
+            T result = ((Func<T>)readingDelegate).Invoke();
+            deserializer.currentDepth--;
+            return result;
+        }
+
+        /// <summary>
+        /// Like ReadValue_NoCheck, but does not count a nesting level. Only for dispatching readers
+        /// that already counted the level themselves.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public T ReadValue_NoCheckUncounted<T>()
+        {
             return ((Func<T>)readingDelegate).Invoke();
         }
 
@@ -384,7 +405,9 @@ public sealed partial class JsonDeserializer
             T result;
             if (itemType == this.readerType)
             {
+                deserializer.EnterNesting();
                 result = ((Func<T, T>)populatingDelegate).Invoke(itemToPopulate);
+                deserializer.currentDepth--;
             }
             else
             {
@@ -394,7 +417,7 @@ public sealed partial class JsonDeserializer
 
             return result;
         }
-        
+
     }
 
     [Flags]

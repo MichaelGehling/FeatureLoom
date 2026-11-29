@@ -38,6 +38,11 @@ public sealed partial class JsonSerializer
         private readonly bool jsonLines;
         private int currentIndentionDepth = 0;
         private readonly int maxIndentationDepth;
+        // Nesting depth of open objects/arrays, tracked independently of indentation.
+        private int currentDepth = 0;
+        private readonly int maxDepth;
+        // The stack check is comparably expensive, so it is only done every 32 levels.
+        const int STACK_CHECK_MASK = 32 - 1;
         private readonly byte[][] indentationLookup;
         const int BUFFER_LIMIT_MARGIN = 64; // Margin to avoid frequent buffer checks
 
@@ -103,6 +108,7 @@ public sealed partial class JsonSerializer
             indent = settings.indent;
             jsonLines = settings.jsonLines;
             maxIndentationDepth = settings.maxIndentationDepth;
+            maxDepth = settings.maxDepth;
             indentationLookup = new byte[maxIndentationDepth+1][];
             InitIndentationLookup();
         }
@@ -263,6 +269,22 @@ public sealed partial class JsonSerializer
             mainBufferCount = 0;
             tempSlicedBuffer.Reset(true);
             currentIndentionDepth = 0;
+            currentDepth = 0;
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private void EnterNesting()
+        {
+            int depth = ++currentDepth;
+            // maxDepth is a multiple of 32, so checking at depth % 32 == 1 hits maxDepth + 1 exactly.
+            if ((depth & STACK_CHECK_MASK) == 1) CheckNesting(depth);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private void CheckNesting(int depth)
+        {
+            if (depth > maxDepth) throw new InvalidOperationException($"Maximum nesting depth of {maxDepth} exceeded. The object graph may contain a cycle (consider a ReferenceCheck other than NoRefCheck) or the maxDepth setting is too low.");
+            RuntimeHelpers.EnsureSufficientExecutionStack();
         }
 
         /// <summary>
@@ -495,6 +517,7 @@ public sealed partial class JsonSerializer
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void OpenObject()
         {
+            EnterNesting();
             WriteToBufferWithoutCheck(OPEN_OBJECT);
             if (indent)
             {
@@ -507,6 +530,7 @@ public sealed partial class JsonSerializer
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void CloseObject()
         {
+            currentDepth--;
             if (indent)
             {
                 currentIndentionDepth--;
@@ -1458,6 +1482,7 @@ public sealed partial class JsonSerializer
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void OpenArray()
         {
+            EnterNesting();
             WriteToBufferWithoutCheck(OPENARRAY);
             if (indent)
             {
@@ -1470,6 +1495,7 @@ public sealed partial class JsonSerializer
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void CloseArray()
         {
+            currentDepth--;
             if (indent)
             {
                 currentIndentionDepth--;

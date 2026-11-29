@@ -93,6 +93,15 @@ namespace FeatureLoom.Serialization
             public int maxIndentationDepth = 50;
 
             /// <summary>
+            /// Maximum JSON nesting depth (objects and arrays). Exceeding it throws an exception instead
+            /// of overflowing the stack, e.g. for cyclic object graphs with <see cref="ReferenceCheck.NoRefCheck"/>.
+            /// Additionally the remaining execution stack is checked every 32 levels.
+            /// The value is rounded up to a multiple of 32 (default 1000 becomes 1024), so the depth check
+            /// can be combined with the stack check.
+            /// </summary>
+            public int maxDepth = 1000;
+
+            /// <summary>
             /// Number of space characters added per nesting level.
             /// Only relevant for <see cref="JsonFormatting.Indented"/>.
             /// </summary>
@@ -1597,6 +1606,7 @@ namespace FeatureLoom.Serialization
             public readonly bool indent;
             public readonly bool jsonLines;
             public readonly int maxIndentationDepth;
+            public readonly int maxDepth;
             public readonly int indentationFactor;
             public readonly ITypeHandlerCreator[] itemHandlerCreators;
 
@@ -1645,6 +1655,7 @@ namespace FeatureLoom.Serialization
                 indent = settings.formatting == JsonFormatting.Indented;
                 jsonLines = settings.formatting == JsonFormatting.JsonLines;
                 maxIndentationDepth = settings.maxIndentationDepth;
+                maxDepth = JsonDeserializer.RoundUpMaxDepth(settings.maxDepth);
                 indentationFactor = settings.indentationFactor;
                 itemHandlerCreators = settings.customTypeHandlerCreators.Where(creator => creator != null).ToArray();
 

@@ -50,5 +50,14 @@ applyTo: "**/Serialization/**"
 - Resolution happens only in `CompiledSettings.TryGetTypeSettings` (both sides): settings entry (exact, then generic definition) is merged onto the type-own config with `ignoreMergedFlag: true`, cached per type. Keep all type-settings lookups going through it.
 - Anything prepared upfront (custom type names, proposed types, predicate-selected custom writers, deserializer ref-resolution/string-cache flags) cannot see lazily discovered config. Deserializer `Enabled` therefore skips the ref-resolution ForceDisabled downgrade and always creates the string cache.
 
+## Nesting depth guard
+- Both sides have `maxDepth` (default 1000), rounded up to a multiple of 32 by `JsonDeserializer.RoundUpMaxDepth`. This lets one `(depth & 31) == k` test cover both the limit and the `RuntimeHelpers.EnsureSufficientExecutionStack` check in a non-inlined `CheckNesting`.
+- Serializer: counted only in `JsonUTF8StreamWriter.OpenObject/OpenArray` (decremented in Close*), independent of indentation depth; reset in `ResetBuffer`. Check at `% 32 == 1`.
+- Deserializer: counted around `CachedTypeReader.ReadValue_*` delegate calls and in `SkipObject/SkipArray`. Typed leaves count one level, so the check is at `% 32 == 2`. Primitive/string reader strategies bypass `CachedTypeReader` and are not counted.
+- Dispatchers that already counted a level (untyped object/array, unknown dictionary/array) must call `ReadValue_NoCheckUncounted`, otherwise containers are counted twice.
+- No `finally` decrement (hot path). `currentDepth` is reset in `ResetRefResolutionHelper`; any catch site that swallows an exception and continues parsing must save and restore `currentDepth`.
+- `NoCheck` means "no type/ref check", not "non-recursive" — never drop counting there.
+- Tests: `JsonMaxDepthTests`.
+
 ## Definition of done
 Any parsing/formatting change needs a regression test in `FeatureLoom.Tests/Serialization/` (see the testing instructions), and a benchmark run if it was performance motivated.

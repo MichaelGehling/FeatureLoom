@@ -132,7 +132,7 @@ public sealed partial class JsonDeserializer
     private Dictionary<string, object> ReadObjectValueAsDictionary()
     {
         if (cachedStringObjectDictionaryReader == null) cachedStringObjectDictionaryReader = CreateCachedTypeReader(typeof(Dictionary<string, object>));
-        return cachedStringObjectDictionaryReader.ReadValue_NoCheck<Dictionary<string, object>>();
+        return cachedStringObjectDictionaryReader.ReadValue_NoCheckUncounted<Dictionary<string, object>>();
     }
 
     CollectionCaster collectionCaster = new CollectionCaster();
@@ -141,7 +141,7 @@ public sealed partial class JsonDeserializer
     private object ReadArrayValue(bool castObjectArrayToCommonTypeArray)
     {
         if (cachedObjectArrayReader == null) cachedObjectArrayReader = CreateCachedTypeReader(typeof(object[]));
-        var objectsArray = cachedObjectArrayReader.ReadValue_NoCheck<object[]>();
+        var objectsArray = cachedObjectArrayReader.ReadValue_NoCheckUncounted<object[]>();
         if (!castObjectArrayToCommonTypeArray || objectsArray.Length == 0) return objectsArray;
 
         var castedArray = collectionCaster.CastToCommonTypeArray(objectsArray, out _);
@@ -152,6 +152,7 @@ public sealed partial class JsonDeserializer
     private bool TryReadObjectValue<T>(out T value, ByteSegment itemName)
     {
         value = default;
+        int depth = currentDepth;
         try
         {
             var typeReader = GetCachedTypeReader(typeof(T));
@@ -160,6 +161,7 @@ public sealed partial class JsonDeserializer
         }
         catch
         {
+            currentDepth = depth;
             return false;
         }
         return true;
@@ -169,6 +171,7 @@ public sealed partial class JsonDeserializer
     private bool TryReadArrayValue<T>(out T value, ByteSegment itemName) where T : IEnumerable
     {
         value = default;
+        int depth = currentDepth;
         try
         {
             var typeReader = GetCachedTypeReader(typeof(T));
@@ -177,6 +180,7 @@ public sealed partial class JsonDeserializer
         }
         catch
         {
+            currentDepth = depth;
             return false;
         }
         return true;
@@ -1949,6 +1953,7 @@ public sealed partial class JsonDeserializer
         byte b = buffer.CurrentByte;
         if (b != '[') throw new Exception("Failed reading array");
         if (!buffer.TryNextByte()) throw new Exception("Failed reading array");
+        EnterNesting();
         b = SkipWhiteSpaces();
         while (b != ']')
         {
@@ -1961,6 +1966,7 @@ public sealed partial class JsonDeserializer
             }
             else if (b != ']') throw new Exception("Failed reading array");
         }
+        currentDepth--;
 
         if (buffer.TryNextByte() && !LookupCheck(map_IsFieldEnd, buffer.CurrentByte, FilterResult.Found)) throw new Exception("Failed reading boolean");
     }
@@ -1983,6 +1989,7 @@ public sealed partial class JsonDeserializer
         byte b = buffer.CurrentByte;
         if (b != '{') throw new Exception("Failed reading object");
         buffer.TryNextByte();
+        EnterNesting();
 
         while (true)
         {
@@ -1998,6 +2005,7 @@ public sealed partial class JsonDeserializer
             b = SkipWhiteSpaces();
             if (b == ',') buffer.TryNextByte();
         }
+        currentDepth--;
 
         if (buffer.TryNextByte() && !LookupCheck(map_IsFieldEnd, buffer.CurrentByte, FilterResult.Found)) throw new Exception("Failed reading object");
     }

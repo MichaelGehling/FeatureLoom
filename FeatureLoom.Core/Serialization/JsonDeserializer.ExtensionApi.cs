@@ -164,6 +164,7 @@ public sealed partial class JsonDeserializer
             deserializer.SkipWhiteSpaces();
             using (var undoHandle = deserializer.CreateUndoReadHandle(true)) 
             {
+                int depth = deserializer.currentDepth;
                 try
                 {
                     deserializer.SkipValue(true);
@@ -173,6 +174,7 @@ public sealed partial class JsonDeserializer
                 }
                 catch
                 {
+                    deserializer.currentDepth = depth;
                     utf8Bytes = default;
                     undoHandle.SetUndoReading(true);
                     return false;

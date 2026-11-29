@@ -914,10 +914,10 @@ public sealed partial class JsonDeserializer
             switch (valueType)
             {
                 case TypeResult.String: return ReadStringValue();
-                case TypeResult.Object: return objectReader.ReadValue_NoCheck<object>();
+                case TypeResult.Object: return objectReader.ReadValue_NoCheckUncounted<object>();
                 case TypeResult.Bool: return ReadBoolValue();
                 case TypeResult.Null: return ReadNullValue();
-                case TypeResult.Array: return arrayReader.ReadValue_NoCheck<object>();
+                case TypeResult.Array: return arrayReader.ReadValue_NoCheckUncounted<object>();
                 case TypeResult.Number: return ReadNumberValueAsObject();
                 default: throw new Exception("Invalid character for determining value");
             }

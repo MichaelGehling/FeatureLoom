@@ -27,7 +27,7 @@ serializer.Serialize(orders);
 
 | `referenceCheck` | Duplicates | Cycles | Notes |
 |---|---|---|---|
-| `NoRefCheck` *(default)* | written again | stack overflow | fastest; only for trees |
+| `NoRefCheck` *(default)* | written again | exception when `maxDepth` (default 1000) is exceeded | fastest; only for trees |
 | `OnLoopThrowException` | written again | exception | detect unexpected cycles |
 | `OnLoopReplaceByNull` | written again | `null` | no ref syntax in output |
 | `OnLoopReplaceByRef` | written again | `$ref` | only when duplicates must stay separate instances |
@@ -73,7 +73,7 @@ Custom writers and readers keep reference handling intact when they use the buil
 
 ## Pitfalls
 
-- `NoRefCheck` on a cyclic graph ends in a stack overflow. Use it only for known trees.
+- `NoRefCheck` on a cyclic graph fails once the nesting exceeds the serializer's `maxDepth` (default 1000, rounded up to 1024), so the error is caught instead of crashing the process. It is still slow (all levels are written first). Use it only for known trees.
 - `OnLoopReplaceByRef` pays full tracking cost but outputs the same as `NoRefCheck` on acyclic
   graphs. Prefer `AlwaysReplaceByRef` unless duplicates must stay separate.
 - `JsonPath` refs are FeatureLoom-specific. Use `IdBased` when STJ/Newtonsoft must read the output.

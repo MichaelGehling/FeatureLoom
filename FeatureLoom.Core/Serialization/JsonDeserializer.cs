@@ -177,9 +177,42 @@ public sealed partial class JsonDeserializer
         ResetRefResolutionHelper();
     }
 
+    // Current nesting depth of reads. Not decremented via finally (hot path), so it is reset by
+    // ResetRefResolutionHelper (top-level entry, error and retry paths) and restored at catch sites
+    // that swallow exceptions and continue parsing.
+    internal int currentDepth;
+    // The stack check is comparably expensive, so it is only done every 32 levels.
+    const int STACK_CHECK_MASK = 32 - 1;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    internal void EnterNesting()
+    {
+        int depth = ++currentDepth;
+        // Typed leaf values are also read via type readers and count one level, so one extra level is allowed
+        // to make maxDepth correspond to the nesting of objects/arrays (like in the serializer).
+        // maxDepth is a multiple of 32, so checking at depth % 32 == 2 hits maxDepth + 2 exactly.
+        if ((depth & STACK_CHECK_MASK) == 2) CheckNesting(depth);
+    }
+
+    /// <summary>Rounds a maxDepth setting up to a multiple of 32 (min 32), allowing depth and stack checks to be combined.</summary>
+    internal static int RoundUpMaxDepth(int maxDepth)
+    {
+        if (maxDepth <= 0) return 32;
+        if (maxDepth > int.MaxValue - 64) return int.MaxValue & ~STACK_CHECK_MASK;
+        return (maxDepth + STACK_CHECK_MASK) & ~STACK_CHECK_MASK;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private void CheckNesting(int depth)
+    {
+        if (depth > settings.maxDepth + 1) throw new InvalidOperationException($"Maximum nesting depth of {settings.maxDepth} exceeded.");
+        RuntimeHelpers.EnsureSufficientExecutionStack();
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void ResetRefResolutionHelper()
     {
+        currentDepth = 0;
         if (!refResolutionEnabled) return;
 
         currentItemName = rootName;

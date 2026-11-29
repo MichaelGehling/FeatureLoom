@@ -114,6 +114,14 @@ public sealed partial class JsonDeserializer
         public bool rethrowExceptions = false;
 
         /// <summary>
+        /// Maximum JSON nesting depth (objects and arrays). Deeper input fails instead of
+        /// overflowing the stack. Additionally the remaining execution stack is checked every 32 levels.
+        /// The value is rounded up to a multiple of 32 (default 1000 becomes 1024), so the depth check
+        /// can be combined with the stack check.
+        /// </summary>
+        public int maxDepth = 1000;
+
+        /// <summary>
         /// Format of the input, see <see cref="InputFormat"/>. With <see cref="InputFormat.JsonLines"/>
         /// a failed deserialization skips the rest of the faulty line, so the next call continues
         /// with the next line.
@@ -1689,6 +1697,7 @@ public sealed partial class JsonDeserializer
 
         /// <summary>Resolved rethrow-exceptions setting.</summary>
         public readonly bool rethrowExceptions;
+        public readonly int maxDepth;
         public readonly bool jsonLines;
 
         /// <summary>Resolved log-caught-exceptions setting.</summary>
@@ -1807,6 +1816,7 @@ public sealed partial class JsonDeserializer
             initialBufferSize = settings.initialBufferSize.ClampLow(1024 * 16); // minimum 16KB buffer size to avoid too many resizes for larger JSON inputs
             castObjectArrayToCommonTypeArray = settings.castObjectArrayToCommonTypeArray;
             rethrowExceptions = settings.rethrowExceptions;
+            maxDepth = RoundUpMaxDepth(settings.maxDepth);
             jsonLines = settings.inputFormat == Settings.InputFormat.JsonLines;
             logCatchedExceptions = settings.logCatchedExceptions;
             strict = settings.strict;
