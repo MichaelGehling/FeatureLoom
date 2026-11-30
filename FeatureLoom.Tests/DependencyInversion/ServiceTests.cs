@@ -25,6 +25,40 @@ public class ServiceTests
         public int I => i;
     }
 
+    private interface IUnimplementedService { }
+
+    public class XmlDummy { public int Value { get; set; } }
+
+    [Fact]
+    public void IsInitializedDoesNotThrowAfterXmlSerializerEmittedDynamicAssembly()
+    {
+        using var testContext = TestHelper.PrepareTestContext();
+
+        var serializer = new System.Xml.Serialization.XmlSerializer(typeof(XmlDummy));
+        using (var writer = new System.IO.StringWriter()) serializer.Serialize(writer, new XmlDummy { Value = 1 });
+
+        Assert.False(Service<IUnimplementedService>.IsInitialized);
+    }
+
+    private interface IUnimplementedService2 { }
+
+    [Fact]
+    public void CachedFailedScanDoesNotHideLaterRegistration()
+    {
+        using var testContext = TestHelper.PrepareTestContext();
+
+        // Second call hits the failed-scan cache.
+        Assert.False(Service<IUnimplementedService2>.IsInitialized);
+        Assert.False(Service<IUnimplementedService2>.IsInitialized);
+
+        ServiceRegistry.ClearFailedAssemblySearchCache();
+        Assert.False(Service<IUnimplementedService2>.IsInitialized);
+
+        // No implementing type exists, so the creator returns null; only registration matters here.
+        Service<IUnimplementedService2>.Init(_ => null);
+        Assert.True(Service<IUnimplementedService2>.IsInitialized);
+    }
+
     [Fact]
     public void NamedAndUnnamedServicesWorkIndependently()
     {

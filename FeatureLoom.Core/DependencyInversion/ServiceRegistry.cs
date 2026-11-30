@@ -27,6 +27,18 @@ namespace FeatureLoom.DependencyInversion
         // Lock to ensure thread-safe access to the registry.
         static MicroLock registryLock = new MicroLock();
 
+        // Types for which the assembly scan found no implementation, with the assembly load version at scan time.
+        static Dictionary<Type, int> failedScans = new Dictionary<Type, int>();
+        static int assemblyLoadVersion = 0;
+
+        static ServiceRegistry()
+        {
+            AppDomain.CurrentDomain.AssemblyLoad += (_, args) =>
+            {
+                if (!args.LoadedAssembly.IsDynamic) Interlocked.Increment(ref assemblyLoadVersion);
+            };
+        }
+
         // New containers need local storage even if registered outside an already existing scope.
         static bool localScopeStorageEnabled = false;
         static readonly AsyncLocal<LocalServiceScope> currentLocalScope = new AsyncLocal<LocalServiceScope>();
@@ -46,6 +58,20 @@ namespace FeatureLoom.DependencyInversion
         /// when resolving a service type (e.g., for interfaces or abstract classes).
         /// </summary>
         public static bool AllowToSearchAssembly { get; set; } = true;
+
+        /// <summary>
+        /// Clears the cache of service types for which an assembly scan found no implementation,
+        /// so the next resolution scans the loaded assemblies again.
+        /// Loading a non-dynamic assembly invalidates the cache automatically; call this e.g. if an
+        /// implementation became available in a way not covered by that (e.g. via a dynamic assembly).
+        /// </summary>
+        public static void ClearFailedAssemblySearchCache()
+        {
+            using (registryLock.Lock())
+            {
+                failedScans.Clear();
+            }
+        }
 
         /// <summary>
         /// Gets whether the current execution context has an active local-service scope.
@@ -236,6 +262,16 @@ namespace FeatureLoom.DependencyInversion
         }
 
         /// <summary>
+        /// Returns all types of the assembly that could be loaded, never throws.
+        /// </summary>
+        private static IEnumerable<Type> GetLoadableTypes(Assembly assembly)
+        {
+            try { return assembly.GetTypes(); }
+            catch (ReflectionTypeLoadException e) { return e.Types.Where(t => t != null); }
+            catch { return Type.EmptyTypes; }
+        }
+
+        /// <summary>
         /// Tries to get a service instance creator for a generic type parameter without locking.
         /// Searches for compatible creators and falls back to assembly scanning if enabled.
         /// </summary>
@@ -260,10 +296,22 @@ namespace FeatureLoom.DependencyInversion
             var constructor = type.GetConstructor(Type.EmptyTypes);
             if (constructor == null && AllowToSearchAssembly)
             {
+                // A failed scan is cached until a new (non-dynamic) assembly gets loaded, so repeated checks (e.g. IsInitialized in loops) stay cheap.
+                int currentVersion = Volatile.Read(ref assemblyLoadVersion);
+                if (failedScans.TryGetValue(type, out int failedVersion) && failedVersion == currentVersion)
+                {
+                    creator = null;
+                    return false;
+                }
+
                 // NOTE: May be non-deterministic if multiple implementations exist.
-                var alternativeType = AppDomain.CurrentDomain.GetAssemblies().SelectMany(s => s.GetTypes())
+                // Dynamic assemblies (e.g. XmlSerializer's Microsoft.GeneratedCode) are skipped, and types that fail to load are ignored.
+                var alternativeType = AppDomain.CurrentDomain.GetAssemblies().Where(a => !a.IsDynamic).SelectMany(GetLoadableTypes)
                     .FirstOrDefault(p => type.IsAssignableFrom(p) && p.GetConstructor(Type.EmptyTypes) != null);
                 constructor = alternativeType?.GetConstructor(Type.EmptyTypes);
+
+                if (constructor == null) failedScans[type] = currentVersion;
+                else failedScans.Remove(type);
             }
 
             if (constructor != null)
