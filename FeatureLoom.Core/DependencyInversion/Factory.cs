@@ -157,16 +157,18 @@ namespace FeatureLoom.DependencyInversion
                 {
                     if (!cache.TryGetValue(type, out var createInstance))
                     {
-                        handle.UpgradeToWriteMode();
-
-                        var constructorInfo = type.GetConstructor(BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public, null, Type.EmptyTypes, null);
-                        if (constructorInfo == null) createInstance = null;
-                        else
+                        // If the read lock had to be released for upgrading, another thread may have added the entry meanwhile
+                        if (handle.UpgradeToWriteMode() || !cache.TryGetValue(type, out createInstance))
                         {
-                            var lambda = Expression.Lambda<Func<object>>(Expression.Convert(Expression.New(constructorInfo), typeof(object)));
-                            createInstance = lambda.Compile();
+                            var constructorInfo = type.GetConstructor(BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public, null, Type.EmptyTypes, null);
+                            if (constructorInfo == null) createInstance = null;
+                            else
+                            {
+                                var lambda = Expression.Lambda<Func<object>>(Expression.Convert(Expression.New(constructorInfo), typeof(object)));
+                                createInstance = lambda.Compile();
+                            }
+                            cache[type] = createInstance;
                         }
-                        cache[type] = createInstance;
                     }
                     if (createInstance == null) return false;
                     instance = createInstance();

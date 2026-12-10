@@ -815,5 +815,251 @@ namespace FeatureLoom.Synchronization
             }
             Assert.False(myLock.IsLocked);
         }
+
+        [Fact]
+        public void TryUpgradeToWriteMode_FailsAndKeepsReadLock_WhenOtherReaderIsActive()
+        {
+            FeatureLock myLock = new FeatureLock();
+
+            var otherReader = myLock.LockReadOnly();
+            var acquiredLock = myLock.LockReadOnly();
+
+            Assert.False(acquiredLock.TryUpgradeToWriteMode());
+            Assert.True(myLock.IsReadOnlyLocked);
+            Assert.Equal(2, myLock.CountParallelReadLocks);
+
+            otherReader.Exit();
+            Assert.True(acquiredLock.TryUpgradeToWriteMode());
+            Assert.True(myLock.IsWriteLocked);
+
+            acquiredLock.Exit();
+            Assert.False(myLock.IsLocked);
+        }
+
+        [Fact]
+        public async Task TryUpgradeToWriteMode_NeverOverlapsWithConcurrentReader()
+        {
+            FeatureLock myLock = new FeatureLock();
+            int writerInside = 0;
+            int readersInside = 0;
+            int violations = 0;
+            TimeFrame duration = new TimeFrame(300.Milliseconds());
+
+            var upgrader = Task.Run(() =>
+            {
+                while (!duration.Elapsed())
+                {
+                    var handle = myLock.LockReadOnly();
+                    if (handle.TryUpgradeToWriteMode())
+                    {
+                        // Dekker-style check: with full fences on both sides, at least one side sees the other if they overlap.
+                        Interlocked.Exchange(ref writerInside, 1);
+                        if (Volatile.Read(ref readersInside) != 0) Interlocked.Increment(ref violations);
+                        Interlocked.Exchange(ref writerInside, 0);
+                    }
+                    handle.Exit();
+                }
+            });
+
+            var reader = Task.Run(() =>
+            {
+                while (!duration.Elapsed())
+                {
+                    var handle = myLock.LockReadOnly();
+                    Interlocked.Increment(ref readersInside);
+                    if (Volatile.Read(ref writerInside) != 0) Interlocked.Increment(ref violations);
+                    Interlocked.Decrement(ref readersInside);
+                    handle.Exit();
+                }
+            });
+
+            await Task.WhenAll(upgrader, reader).WaitAsync(10.Seconds());
+            Assert.Equal(0, violations);
+            Assert.False(myLock.IsLocked);
+        }
+
+        [Fact]
+        public async Task UpgradeToWriteMode_KeepsReadLockWhileWaiting_SoOtherWritersCannotJumpAhead()
+        {
+            FeatureLock myLock = new FeatureLock();
+            TimeFrame timer = new TimeFrame(10.Seconds());
+            var order = new System.Collections.Concurrent.ConcurrentQueue<string>();
+
+            var otherReader = myLock.LockReadOnly();
+            var upgradingLock = myLock.LockReadOnly();
+
+            bool atomic = false;
+            var upgradeTask = Task.Run(() =>
+            {
+                atomic = upgradingLock.UpgradeToWriteMode();
+                order.Enqueue("upgrader");
+                upgradingLock.Exit();
+            });
+            while (!myLock.IsWriteLockWaitingForUpgrade && !timer.Elapsed()) Thread.Yield();
+            Assert.True(myLock.IsWriteLockWaitingForUpgrade);
+            Assert.Equal(2, myLock.CountParallelReadLocks);
+
+            // Even a prioritized writer must not get the lock before the pending upgrade.
+            var writerTask = Task.Run(() =>
+            {
+                using (myLock.Lock(true)) order.Enqueue("writer");
+            });
+            while (!myLock.IsAnyWaiting && !timer.Elapsed()) Thread.Yield();
+            Assert.True(myLock.IsAnyWaiting);
+            Assert.False(upgradeTask.IsCompleted);
+            Assert.False(writerTask.IsCompleted);
+
+            otherReader.Exit();
+            await Task.WhenAll(upgradeTask, writerTask).WaitAsync(timer.Remaining());
+
+            Assert.True(atomic);
+            Assert.Equal(new[] { "upgrader", "writer" }, order.ToArray());
+            Assert.False(myLock.IsLocked);
+            Assert.False(myLock.IsWriteLockWaitingForUpgrade);
+        }
+
+        [Fact]
+        public async Task UpgradeToWriteMode_OfReentrantReadLock_WaitsForOtherReaders()
+        {
+            FeatureLock myLock = new FeatureLock();
+            TimeFrame timer = new TimeFrame(10.Seconds());
+
+            var otherReader = myLock.LockReadOnly();
+            var upgradingLock = myLock.LockReentrantReadOnly();
+
+            var upgradeTask = Task.Run(() => upgradingLock.UpgradeToWriteMode());
+            while (!myLock.IsWriteLockWaitingForUpgrade && !timer.Elapsed()) Thread.Yield();
+            Assert.True(myLock.IsWriteLockWaitingForUpgrade);
+            Assert.False(upgradeTask.IsCompleted);
+
+            otherReader.Exit();
+            Assert.True(await upgradeTask.WaitAsync(timer.Remaining()));
+            Assert.True(myLock.IsWriteLocked);
+
+            upgradingLock.Exit();
+            Assert.False(myLock.IsLocked);
+        }
+
+        [Fact]
+        public void UpgradeToWriteMode_ReturnsTrue_WhenUpgradedImmediately()
+        {
+            FeatureLock myLock = new FeatureLock();
+
+            using (var acquiredLock = myLock.LockReadOnly())
+            {
+                Assert.True(acquiredLock.UpgradeToWriteMode());
+                Assert.True(myLock.IsWriteLocked);
+                // Already in write mode
+                Assert.True(acquiredLock.UpgradeToWriteMode());
+            }
+            Assert.False(myLock.IsLocked);
+
+            Assert.False(new FeatureLock.LockHandle().UpgradeToWriteMode());
+        }
+
+        [Fact]
+        public async Task UpgradeToWriteMode_ReturnsFalse_WhenReadLockHadToBeReleasedDueToConcurrentUpgrade()
+        {
+            FeatureLock myLock = new FeatureLock();
+            TimeFrame timer = new TimeFrame(10.Seconds());
+
+            var firstLock = myLock.LockReadOnly();
+            var secondLock = myLock.LockReadOnly();
+
+            var firstTask = Task.Run(() =>
+            {
+                bool atomic = firstLock.UpgradeToWriteMode();
+                firstLock.Exit();
+                return atomic;
+            });
+            while (!myLock.IsWriteLockWaitingForUpgrade && !timer.Elapsed()) Thread.Yield();
+            Assert.True(myLock.IsWriteLockWaitingForUpgrade);
+
+            // Upgrade is already pending, so the second upgrader must release its read lock to avoid a deadlock.
+            var secondTask = Task.Run(() =>
+            {
+                bool atomic = secondLock.UpgradeToWriteMode();
+                Assert.True(myLock.IsWriteLocked);
+                secondLock.Exit();
+                return atomic;
+            });
+
+            Assert.True(await firstTask.WaitAsync(timer.Remaining()));
+            Assert.False(await secondTask.WaitAsync(timer.Remaining()));
+            Assert.False(myLock.IsLocked);
+            Assert.False(myLock.IsWriteLockWaitingForUpgrade);
+        }
+
+        [Fact]
+        public async Task UpgradeToWriteMode_ConcurrentUpgradersDoNotDeadlockAndStayExclusive()
+        {
+            FeatureLock myLock = new FeatureLock();
+            int writersInside = 0;
+            int violations = 0;
+            TimeFrame duration = new TimeFrame(300.Milliseconds());
+
+            var tasks = new Task[4];
+            for (int i = 0; i < tasks.Length; i++)
+            {
+                tasks[i] = Task.Run(() =>
+                {
+                    while (!duration.Elapsed())
+                    {
+                        using (var handle = myLock.LockReadOnly())
+                        {
+                            handle.UpgradeToWriteMode();
+                            if (Interlocked.Increment(ref writersInside) != 1) Interlocked.Increment(ref violations);
+                            Interlocked.Decrement(ref writersInside);
+                        }
+                    }
+                });
+            }
+
+            await Task.WhenAll(tasks).WaitAsync(10.Seconds());
+            Assert.Equal(0, violations);
+            Assert.False(myLock.IsLocked);
+            Assert.False(myLock.IsWriteLockWaitingForUpgrade);
+        }
+
+        [Fact]
+        public void SleepingWaiterIsWokenUp_WhenFirstRankCandidateStalls()
+        {
+            // Simulates a first rank candidate that never proceeds (e.g. an async waiter whose continuation cannot run,
+            // because all ThreadPool threads are blocked by sleeping waiters) by setting a ghost firstRankTicket via reflection.
+            // The real waiter gets a far higher rank and goes to sleep, so it is only woken up by the stall detection.
+            var disabledDetectionSettings = FeatureLock.DefaultSettings.Clone();
+            disabledDetectionSettings.firstRankStallTimeout = ushort.MaxValue;
+            var controlLock = new FeatureLock(disabledDetectionSettings);
+            var myLock = new FeatureLock();
+
+            var controlAcquired = StartSleepingWaiterBehindGhostFirstRank(controlLock);
+            var acquired = StartSleepingWaiterBehindGhostFirstRank(myLock);
+
+            Assert.True(acquired.Wait(5.Seconds()));
+            Assert.False(controlAcquired.Wait(300.Milliseconds()));
+
+            // Remove the ghost, so the control waiter can finish
+            SetPrivateField(controlLock, "firstRankTicket", (ushort)0);
+            using (controlLock.Lock(prioritized: true)) { }
+            Assert.True(controlAcquired.Wait(5.Seconds()));
+        }
+
+        private static ManualResetEventSlim StartSleepingWaiterBehindGhostFirstRank(FeatureLock myLock)
+        {
+            var acquired = new ManualResetEventSlim();
+            var handle = myLock.Lock();
+            SetPrivateField(myLock, "nextTicket", (ushort)1000);
+            SetPrivateField(myLock, "firstRankTicket", (ushort)900);
+            var thread = new Thread(() => { using (myLock.Lock()) acquired.Set(); }) { IsBackground = true };
+            thread.Start();
+            TimeFrame timeout = new TimeFrame(5.Seconds());
+            while (GetPrivateField(myLock, "queueHead") == null && !timeout.Elapsed()) Thread.Sleep(1);
+            Assert.NotNull(GetPrivateField(myLock, "queueHead"));
+            handle.Dispose();
+            return acquired;
+        }
+
+        private static object GetPrivateField(FeatureLock obj, string name) => typeof(FeatureLock).GetField(name, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).GetValue(obj);
+        private static void SetPrivateField(FeatureLock obj, string name, object value) => typeof(FeatureLock).GetField(name, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).SetValue(obj, value);
     }
 }

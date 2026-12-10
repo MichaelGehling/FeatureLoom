@@ -32,10 +32,9 @@ namespace FeatureLoom.Security
         {            
             using (var lockHandle = cacheLock.LockReadOnly())
             {
-                if (cache == null) forceUpdateCache = true;
-                if (forceUpdateCache)
+                // If the cache was only missing and the read lock had to be released for upgrading, another caller may have loaded it meanwhile
+                if ((forceUpdateCache || cache == null) && (lockHandle.UpgradeToWriteMode() || forceUpdateCache || cache == null))
                 {
-                    lockHandle.UpgradeToWriteMode();
                     var reader = Storage.GetReader(StorageCategory);
                     if (!(await reader.TryReadAllAsync<Identity>().ConfiguredAwait()).TryOut(out cache)) throw new Exception("Failed update cache from storage");
                 }
@@ -47,10 +46,9 @@ namespace FeatureLoom.Security
         {
             using (var lockHandle = cacheLock.LockReadOnly())
             {
-                if (cache == null) forceUpdateCache = true;
-                if (forceUpdateCache)
+                // If the cache was only missing and the read lock had to be released for upgrading, another caller may have loaded it meanwhile
+                if ((forceUpdateCache || cache == null) && (lockHandle.UpgradeToWriteMode() || forceUpdateCache || cache == null))
                 {
-                    lockHandle.UpgradeToWriteMode();
                     var reader = Storage.GetReader(StorageCategory);
                     if (!(await reader.TryReadAllAsync<Identity>().ConfiguredAwait()).TryOut(out cache)) throw new Exception("Failed update cache from storage");
                 }
@@ -65,9 +63,12 @@ namespace FeatureLoom.Security
             {
                 if (cache == null)
                 {
-                    lockHandle.UpgradeToWriteMode();
-                    var reader = Storage.GetReader(StorageCategory);
-                    if (!(await reader.TryReadAllAsync<Identity>().ConfiguredAwait()).TryOut(out cache)) throw new Exception("Failed update cache from storage");
+                    // If the read lock had to be released for upgrading, another caller may have loaded the cache meanwhile
+                    if (lockHandle.UpgradeToWriteMode() || cache == null)
+                    {
+                        var reader = Storage.GetReader(StorageCategory);
+                        if (!(await reader.TryReadAllAsync<Identity>().ConfiguredAwait()).TryOut(out cache)) throw new Exception("Failed update cache from storage");
+                    }
                     forceUpdateCache = false;
                 }
 
@@ -75,6 +76,8 @@ namespace FeatureLoom.Security
                 {
                     var reader = Storage.GetReader(StorageCategory);
                     if (!(await reader.TryReadAsync<Identity>(identityId).ConfiguredAwait()).TryOut(out var identity)) return (false, null);
+                    // Writing to the cache requires the write lock
+                    lockHandle.UpgradeToWriteMode();
                     cache[identityId] = identity;
                     return (true, identity);
                 }
@@ -89,10 +92,9 @@ namespace FeatureLoom.Security
         {
             using (var lockHandle = cacheLock.LockReadOnly())
             {
-                if (cache == null) forceUpdateCache = true;
-                if (forceUpdateCache)
+                // If the cache was only missing and the read lock had to be released for upgrading, another caller may have loaded it meanwhile
+                if ((forceUpdateCache || cache == null) && (lockHandle.UpgradeToWriteMode() || forceUpdateCache || cache == null))
                 {
-                    lockHandle.UpgradeToWriteMode();
                     var reader = Storage.GetReader(StorageCategory);
                     if (!(await reader.TryReadAllAsync<Identity>().ConfiguredAwait()).TryOut(out cache)) throw new Exception("Failed update cache from storage");
                 }

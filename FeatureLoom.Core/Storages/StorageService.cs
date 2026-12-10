@@ -89,7 +89,8 @@ namespace FeatureLoom.Storages
                     {
                         newReader = createDefaultReader(category);
                     }
-                    acquiredLock.UpgradeToWriteMode();
+                    // If the read lock had to be released for upgrading, another thread may have added a reader meanwhile
+                    if (!acquiredLock.UpgradeToWriteMode() && categoryToReader.TryGetValue(category, out reader)) return reader;
                     categoryToReader[category] = newReader;
                     return newReader;
                 };
@@ -107,7 +108,8 @@ namespace FeatureLoom.Storages
                     {
                         newWriter = createDefaultWriter(category);
                     }
-                    acquiredLock.UpgradeToWriteMode();
+                    // If the read lock had to be released for upgrading, another thread may have added a writer meanwhile
+                    if (!acquiredLock.UpgradeToWriteMode() && categoryToWriter.TryGetValue(category, out writer)) return writer;
                     categoryToWriter[category] = newWriter;
                     return newWriter;
                 };

@@ -61,7 +61,11 @@ namespace FeatureLoom.Synchronization
             // Comes with a quite noticeable performance cost, especially for high frequency locking.
             public bool restrictQueueJumping = false;
             // If true and and waiting async and it is time for async yield and SynchronizationContext is set, it will not just be a Task.Yield(), but a Task.Delay(1);
-            public bool sleepForAsyncYieldInSyncContext = true;            
+            public bool sleepForAsyncYieldInSyncContext = true;
+            // Milliseconds the lock may stay free while the first rank candidate does not proceed, before the scheduler wakes up sleeping candidates anyway.
+            // Protects against stalls, e.g. when the first rank candidate is an async waiter whose continuation cannot run, because
+            // all ThreadPool threads are blocked by synchronously sleeping candidates of the same lock.
+            public ushort firstRankStallTimeout = 50;
 
             public FeatureLockSettings Clone() => (FeatureLockSettings)this.MemberwiseClone();            
         }
@@ -239,6 +243,10 @@ namespace FeatureLoom.Synchronization
             // The currently valid reentrancyId. It must never be 0, as this is the default value of the reentrancyIndicator.
             internal ushort reentrancyId = 1;
 
+            // Used by the scheduler to detect a stalled first rank candidate (see IsFirstRankStalled). Only accessed by the scheduler thread.
+            internal ushort stallObservedTicket = 0;
+            internal DateTime stallObservedSince;
+
             // The following methods provide the prepared tasks. If not existent yet they create and store them.
             internal Task<LockHandle> GetReadLockTask(FeatureLock parent)
             {
@@ -380,7 +388,7 @@ namespace FeatureLoom.Synchronization
         /// <summary>In case of read-lock, it indicates the number of parallel readers</summary>
         public int CountParallelReadLocks => IsReadOnlyLocked ? lockIndicator : 0;
 
-        /// <summary>True if a reentrant write lock attempt is waiting for upgrading a former reentrant read lock, but other readlocks are in place</summary>
+        /// <summary>True if a reentrant write lock attempt or a LockHandle.UpgradeToWriteMode() call is waiting for upgrading a read lock, but other read locks are in place</summary>
         public bool IsWriteLockWaitingForUpgrade => WaitingForUpgrade == TRUE;
 
         /// <summary>Lock was already taken reentrantly in the same context</summary>
@@ -1600,53 +1608,82 @@ namespace FeatureLoom.Synchronization
 
         private bool TryUpgrade(ref LockMode currentLockMode)
         {
-            if (lockIndicator == FIRST_READ_LOCK)
+            LockMode upgradedLockMode;
+            if (currentLockMode == LockMode.ReadLock) upgradedLockMode = LockMode.WriteLock;
+            else if (currentLockMode == LockMode.ReadLockReenterable) upgradedLockMode = LockMode.WriteLockReenterable;
+            else if (currentLockMode == LockMode.Reentered) upgradedLockMode = LockMode.Upgraded;
+            else return lockIndicator == WRITE_LOCK;
+
+            // Must be a CAS: a plain check-then-set would allow a new reader to enter between the check and the set,
+            // so that reader and writer would hold the lock at the same time.
+            if (lockIndicator == FIRST_READ_LOCK && FIRST_READ_LOCK == Interlocked.CompareExchange(ref lockIndicator, WRITE_LOCK, FIRST_READ_LOCK))
             {
-                if (currentLockMode == LockMode.ReadLock)
-                {
-                    currentLockMode = LockMode.WriteLock;
-                    lockIndicator = WRITE_LOCK;
-                    return true;
-                }
-                else if (currentLockMode == LockMode.ReadLockReenterable)
-                {
-                    currentLockMode = LockMode.WriteLockReenterable;
-                    lockIndicator = WRITE_LOCK;
-                    return true;
-                }
-                else if (currentLockMode == LockMode.Reentered)
-                {
-                    currentLockMode = LockMode.Upgraded;
-                    lockIndicator = WRITE_LOCK;
-                    return true;
-                }
-                else return false;
+                currentLockMode = upgradedLockMode;
+                return true;
             }
-            else if (lockIndicator == WRITE_LOCK) return true;
-            else return false;
+
+            // A reentered read lock within an outer write lock is already in write mode.
+            return lockIndicator == WRITE_LOCK;
         }
 
-        private void Upgrade(ref LockMode currentLockMode)
+        // Returns true if the lock was upgraded atomically (or already was in write mode), false if the read lock had to be
+        // released before the write lock was acquired, so other writers may have changed the protected state in between.
+        private bool Upgrade(ref LockMode currentLockMode)
         {
-            if (TryUpgrade(ref currentLockMode)) return;
+            if (TryUpgrade(ref currentLockMode)) return true;
 
             if (currentLockMode == LockMode.ReadLock)
             {
-                ExitReadLock();
-                Lock(true);
+                bool atomic = TryWaitForAtomicUpgrade();
+                if (!atomic)
+                {
+                    // Another upgrade is already pending: Keeping the read lock would deadlock, so it has to be released before acquiring the write lock.
+                    ExitReadLock();
+                    Lock(true);
+                }
                 currentLockMode = LockMode.WriteLock;
+                return atomic;
             }
             else if (currentLockMode == LockMode.ReadLockReenterable)
             {
-                ExitReentrantReadLock();
-                LockReentrant(true);
+                bool atomic = TryWaitForAtomicUpgrade();
+                if (!atomic)
+                {
+                    // Another upgrade is already pending: Keeping the read lock would deadlock, so it has to be released before acquiring the write lock.
+                    ExitReentrantReadLock();
+                    LockReentrant(true);
+                }
                 currentLockMode = LockMode.WriteLockReenterable;
+                return atomic;
             }
             else if (currentLockMode == LockMode.Reentered && lockIndicator >= FIRST_READ_LOCK)
             {
+                // The outer read lock is kept while waiting (a concurrent reentrant upgrade throws instead), so this is always atomic.
                 LockReentrant(true);
                 currentLockMode = LockMode.Upgraded;
+                return true;
             }
+            return false;
+        }
+
+        // Upgrades the caller's read lock to a write lock by waiting until the caller is the only reader left.
+        // The read lock is kept while waiting, so no other writer can acquire the lock in between.
+        // Returns false without waiting if another upgrade is already pending, because two upgraders that both keep their
+        // read lock would wait for each other forever.
+        private bool TryWaitForAtomicUpgrade()
+        {
+            var lazyObj = lazy.Obj;
+            if (TRUE == Interlocked.CompareExchange(ref lazyObj.waitingForUpgrade, TRUE, FALSE)) return false;
+
+            while (FIRST_READ_LOCK != Interlocked.CompareExchange(ref lockIndicator, WRITE_LOCK, FIRST_READ_LOCK))
+            {
+                // Holds back new non-prioritized candidates, so the remaining readers can drain.
+                prioritizedWaiting = true;
+                YieldCpuTime(false);
+            }
+            lazyObj.waitingForUpgrade = FALSE;
+            prioritizedWaiting = false;
+            return true;
         }
 
         private bool TryDowngrade(ref LockMode currentLockMode)
@@ -1726,14 +1763,31 @@ namespace FeatureLoom.Synchronization
                 parentLock = null;
             }
 
+            /// <summary>
+            /// Tries to upgrade a read lock to a write lock without waiting.
+            /// Only succeeds if the handle's read lock is the only one currently held.
+            /// Returns true as well if the lock is already in write mode.
+            /// </summary>
             public bool TryUpgradeToWriteMode()
             {
                 return parentLock?.TryUpgrade(ref mode) ?? false;
             }
 
-            public void UpgradeToWriteMode()
+            /// <summary>
+            /// Upgrades a read lock to a write lock and waits until all other readers have left.
+            /// The read lock is kept while waiting, so no other writer can acquire the lock in between.
+            /// Exception: If another upgrade is already pending at the same time, keeping the read lock would cause a deadlock,
+            /// so the read lock is released before the write lock is acquired (with priority). In that case, other writers
+            /// may change the protected state in between, so state that was read before upgrading must be validated again.
+            /// </summary>
+            /// <returns>
+            /// True if the upgrade was atomic (or the lock already was in write mode), so the protected state can't have been changed by others.
+            /// False if the read lock had to be released before acquiring the write lock, so the protected state may have been changed by others,
+            /// or if the handle is not active.
+            /// </returns>
+            public bool UpgradeToWriteMode()
             {
-                parentLock?.Upgrade(ref mode);
+                return parentLock?.Upgrade(ref mode) ?? false;
             }
 
             public bool TryDowngradeToReadOnlyMode()
@@ -1774,7 +1828,16 @@ namespace FeatureLoom.Synchronization
 
             ScheduleStatus scheduleStatus = new ScheduleStatus(1.Milliseconds(), (0.01 * Settings.schedulerDelayFactor).Milliseconds());
 
-            if (!IsReadOnlyLocked && !MustAwake(UpdateRank(candidate.ticket), candidate.isReadOnly)) return scheduleStatus;
+            // A handle that is not sleeping anymore (timed out) must not be ranked, because its candidate may already be gone
+            // and would then block the firstRankTicket. It is removed in the loop below.
+            if (candidate.sleeping && !IsReadOnlyLocked && !MustAwake(UpdateRank(candidate.ticket), candidate.isReadOnly))
+            {
+                if (!IsFirstRankStalled(now)) return scheduleStatus;
+                // The first rank candidate does not proceed, so the rank is recalculated from the sleeping candidates.
+                // If the stalled candidate returns later, it will reclaim rank 0 due to its older ticket.
+                lazy.Obj.stallObservedTicket = 0;
+                firstRankTicket = 0;
+            }
 
             SleepHandle firstAwaking = null;
             SleepHandle lastAwaking = null;                                   
@@ -1784,6 +1847,14 @@ namespace FeatureLoom.Synchronization
             {
                 while (candidate != null)
                 {
+                    if (!candidate.sleeping)
+                    {
+                        var next = candidate.Next;
+                        RemoveSleepHandle(candidate);
+                        candidate = next;
+                        continue;
+                    }
+
                     bool awake = false;
                     var rank = UpdateRank(candidate.ticket);
                     if (MustAwake(rank, candidate.isReadOnly))
@@ -1824,6 +1895,31 @@ namespace FeatureLoom.Synchronization
 
             if (IsScheduleActive) return scheduleStatus;
             else return ScheduleStatus.Terminated;
+        }
+
+        // The candidate with the firstRankTicket may be unable to proceed, e.g. an async waiter whose continuation is queued
+        // in a ThreadPool that is saturated by synchronously sleeping candidates of this lock, or a candidate that already left.
+        // As long as it keeps rank 0, the sleeping candidates are not woken up, so the lock could stay free while all others sleep.
+        // If the lock is observed free and the firstRankTicket unchanged for longer than the configured timeout, the first rank is considered stalled.
+        // Only called by the scheduler thread.
+        private bool IsFirstRankStalled(DateTime now)
+        {
+            var first = firstRankTicket;
+            var lazyObj = lazy.Obj;
+            if (first == 0 || lockIndicator != NO_LOCK)
+            {
+                lazyObj.stallObservedTicket = 0;
+                return false;
+            }
+
+            if (lazyObj.stallObservedTicket != first)
+            {
+                lazyObj.stallObservedTicket = first;
+                lazyObj.stallObservedSince = now;
+                return false;
+            }
+
+            return now - lazyObj.stallObservedSince >= TimeSpan.FromMilliseconds(Settings.firstRankStallTimeout);
         }
 
         void Sleep(ushort ticket, bool readOnly)

@@ -24,13 +24,12 @@ namespace FeatureLoom.Scheduling
         private MicroLock myLock = new MicroLock();
         private List<ISchedule> newSchedules = new List<ISchedule>();
         private bool newScheduleAvailable = false;
-        private List<ScheduleContainer> activeSchedules = new List<ScheduleContainer>();
-        private List<ScheduleContainer> triggeredSchedules = new List<ScheduleContainer>();
 
+        // The currently registered scheduler thread. A scheduler thread ends as soon as it is not the registered one anymore.
+        // Each scheduler thread uses its own lists of active schedules, so an ending thread can never interfere with a newly started one.
         private Thread schedulerThread = null;
         private ManualResetEventSlim mre = new ManualResetEventSlim(true);
         private CancellationTokenSource cts = new CancellationTokenSource();
-        private bool stop = false;
 
         private TimeSpan minimumDelay = 0.01.Milliseconds();
         private TimeSpan maximumDelay = 60.Seconds();
@@ -50,22 +49,20 @@ namespace FeatureLoom.Scheduling
         {
             using (myLock.Lock())
             {
-                stop = false;
+                newScheduleAvailable = true;
+                newSchedules.Add(schedule);
                 if (schedulerThread == null)
                 {
-                    newScheduleAvailable = true;
-                    newSchedules.Add(schedule);
                     mre.Set();
-                    schedulerThread = new Thread(RunScheduling);
-                    schedulerThread.Name = "Scheduler";
-                    schedulerThread.IsBackground = true;
-                    schedulerThread.Priority = ThreadPriority.Highest;
-                    schedulerThread.Start();
+                    var thread = new Thread(RunScheduling);
+                    thread.Name = "Scheduler";
+                    thread.IsBackground = true;
+                    thread.Priority = ThreadPriority.Highest;
+                    Volatile.Write(ref schedulerThread, thread);
+                    thread.Start();
                 }
                 else
                 {
-                    newScheduleAvailable = true;
-                    newSchedules.Add(schedule);
                     cts.Cancel();
                     mre.Set();
                 }
@@ -74,13 +71,18 @@ namespace FeatureLoom.Scheduling
 
         private void RunScheduling()
         {
-            while (!stop)
+            var currentThread = Thread.CurrentThread;
+            var activeSchedules = new List<ScheduleContainer>();
+            var triggeredSchedules = new List<ScheduleContainer>();
+
+            while (Volatile.Read(ref schedulerThread) == currentThread)
             {                                
                 DateTime triggerStart = AppTime.Now;
 
-                CheckForNewSchedules();
-                TimeFrame triggerTimeFrame = TriggerActiveSchedules(triggerStart);
-                SwapTriggeredToActive();
+                CheckForNewSchedules(currentThread, activeSchedules);
+                TimeFrame triggerTimeFrame = TriggerActiveSchedules(activeSchedules, triggeredSchedules, triggerStart);
+                SwapHelper.Swap(ref activeSchedules, ref triggeredSchedules);
+                triggeredSchedules.Clear();
 
                 if (cts.IsCancellationRequested && !newScheduleAvailable) cts = new CancellationTokenSource();
                 if (activeSchedules.Count > 0)
@@ -92,10 +94,9 @@ namespace FeatureLoom.Scheduling
                 }
                 else
                 {
-                    WaitForSchedulesOrStop();
+                    WaitForSchedulesOrStop(currentThread);
                 }
             }
-            activeSchedules.Clear();
         }
 
         public void InterruptWaiting()
@@ -105,21 +106,24 @@ namespace FeatureLoom.Scheduling
 
         public Task ClearAllSchedulesAndStop()
         {
-            return Task.Run(() =>
+            Thread thread;
+            using (myLock.Lock())
             {
-                using (myLock.Lock())
-                {
-                    stop = true;
-                    cts.Cancel();
-                    mre.Set();
-                    schedulerThread?.Join();
-                }
-            });
+                thread = schedulerThread;
+                Volatile.Write(ref schedulerThread, null);
+                newSchedules.Clear();
+                newScheduleAvailable = false;
+                cts.Cancel();
+                mre.Set();
+            }
+            // Joining must not happen under the lock, because the scheduler thread may need it to finish. 
+            if (thread == null || thread == Thread.CurrentThread) return Task.CompletedTask;
+            return Task.Run(() => thread.Join());
         }
 
 
-        private TimeFrame TriggerActiveSchedules(DateTime now)
-        {            
+        private TimeFrame TriggerActiveSchedules(List<ScheduleContainer> activeSchedules, List<ScheduleContainer> triggeredSchedules, DateTime now)
+        {
             TimeFrame triggerTimeFrame = new TimeFrame(now + maximumDelay, now + maximumDelay);
             foreach (var schedule in activeSchedules)
             {
@@ -139,12 +143,15 @@ namespace FeatureLoom.Scheduling
             return triggerTimeFrame;
         }
 
-        private void CheckForNewSchedules()
+        private void CheckForNewSchedules(Thread currentThread, List<ScheduleContainer> activeSchedules)
         {
             if (newScheduleAvailable)
             {
                 using (myLock.Lock())
                 {
+                    // An ending scheduler thread must not take the new schedules away from its successor
+                    if (schedulerThread != currentThread) return;
+
                     foreach (var newSchedule in newSchedules)
                     {
                         if (!activeSchedules.Any(weak => weak.TryGetSchedule(out var schedule) && schedule == newSchedule))
@@ -158,36 +165,25 @@ namespace FeatureLoom.Scheduling
             }
         }
 
-        private void SwapTriggeredToActive()
+        // Only called when the current thread has no active schedules.
+        private void WaitForSchedulesOrStop(Thread currentThread)
         {
-            SwapHelper.Swap(ref activeSchedules, ref triggeredSchedules);
-            triggeredSchedules.Clear();
-        }
-
-        private void WaitForSchedulesOrStop()
-        {
-            if (activeSchedules.Count == 0 && newSchedules.Count == 0)
+            var lockHandle = myLock.Lock();
+            if (schedulerThread == currentThread && newSchedules.Count == 0)
             {
-                var lockHandle = myLock.Lock();
-                if (activeSchedules.Count == 0 && newSchedules.Count == 0)
+                mre.Reset();
+                lockHandle.Exit();
+                bool wokeUp = mre.Wait(10.Seconds());
+                if (!wokeUp)
                 {
-                    mre.Reset();
-                    lockHandle.Exit();
-                    bool wokeUp = mre.Wait(10.Seconds());
-                    if (!wokeUp)
+                    using (myLock.Lock())
                     {
-                        using (myLock.Lock())
-                        {
-                            if (activeSchedules.Count == 0 && newSchedules.Count == 0)
-                            {
-                                schedulerThread = null;
-                                stop = true;
-                            }
-                        }
+                        // Unregistering under the lock ends this thread, and a following AddSchedule will start a new one.
+                        if (schedulerThread == currentThread && newSchedules.Count == 0) Volatile.Write(ref schedulerThread, null);
                     }
                 }
-                else lockHandle.Exit();
             }
+            else lockHandle.Exit();
         }
 
         private class ScheduleContainer
