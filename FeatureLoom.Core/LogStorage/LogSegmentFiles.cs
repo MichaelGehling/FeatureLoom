@@ -18,6 +18,9 @@ public static class LogSegmentFiles
     /// <summary>Extension of index files.</summary>
     public const string IndexExtension = ".idx";
 
+    /// <summary>Extension of the optional zone map files (block summaries of the index, see <see cref="LogZoneMap"/>).</summary>
+    public const string ZoneMapExtension = ".zmp";
+
     /// <summary>Search pattern matching all index files of a log folder.</summary>
     public const string IndexSearchPattern = Prefix + ".*" + IndexExtension;
 

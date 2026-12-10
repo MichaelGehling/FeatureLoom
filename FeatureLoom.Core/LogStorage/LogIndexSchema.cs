@@ -6,12 +6,20 @@ namespace FeatureLoom.LogStorage;
 /// <summary>How much metadata is stored in front of each payload in the segment file.</summary>
 public enum LogHeaderMode : byte
 {
-    /// <summary>Timestamp, flags, field source values, length and checksum. Fully recoverable.</summary>
+    /// <summary>
+    /// Timestamp, flags, type id, field values and Hash/Handle sources, length and checksum, in a compact layout
+    /// (schema-sized flags, type id and field values, variable-length lengths). Fully recoverable.
+    /// </summary>
     Full = 0,
     /// <summary>Length and checksum only. Corruption detection and tail recovery, no index rebuild.</summary>
     Minimal = 1,
     /// <summary>Payload only. The index is the only source of metadata.</summary>
-    None = 2
+    None = 2,
+    /// <summary>
+    /// Same content as <see cref="Full"/> in a fixed-width layout (u64 flags and field values, u16 type id and lengths),
+    /// easy to inspect with hex viewers or simple external parsers, at the cost of more bytes per record.
+    /// </summary>
+    FullReadable = 3
 }
 
 /// <summary>How records are framed in segment files.</summary>
@@ -83,6 +91,9 @@ public sealed class LogIndexSchema
     /// <summary>Header mode of segment records.</summary>
     public LogHeaderMode HeaderMode { get; }
 
+    /// <summary>True if segment records carry the entry metadata (<see cref="LogHeaderMode.Full"/> or <see cref="LogHeaderMode.FullReadable"/>).</summary>
+    public bool HasFullHeader => HeaderMode == LogHeaderMode.Full || HeaderMode == LogHeaderMode.FullReadable;
+
     /// <summary>Record framing of segment files.</summary>
     public LogRecordFraming Framing { get; }
 
@@ -151,6 +162,8 @@ public sealed class LogIndexSchema
             throw new ArgumentOutOfRangeException("timeResolution", TimeResolution, $"Time resolution must be > 0 and <= {MaxTimeResolution}.");
         if (PositionSize != LogPositionSize.Bytes4 && PositionSize != LogPositionSize.Bytes8)
             throw new ArgumentOutOfRangeException("positionSize", PositionSize, "Unsupported position size.");
+        if (HeaderMode != LogHeaderMode.Full && HeaderMode != LogHeaderMode.Minimal && HeaderMode != LogHeaderMode.None && HeaderMode != LogHeaderMode.FullReadable)
+            throw new ArgumentOutOfRangeException("headerMode", HeaderMode, "Unsupported header mode.");
         if (flagNames.Length > MaxUserFlags)
             throw new ArgumentException($"At most {MaxUserFlags} user flags are supported.", "flagNames");
 
@@ -168,8 +181,8 @@ public sealed class LogIndexSchema
             if (!fieldSet.Add(field.Name)) throw new ArgumentException($"Duplicate field name '{field.Name}'.", "fields");
             // Hash matches and overflow handles must be verified against the source value, which only the full header stores.
             // Verifying via the payload type's source extractor instead could relax this rule later.
-            if (HeaderMode != LogHeaderMode.Full && (field.Kind == LogFieldKind.Hash || field.Kind == LogFieldKind.Handle))
-                throw new ArgumentException($"Field '{field.Name}' of kind {field.Kind} requires header mode {LogHeaderMode.Full}.", "fields");
+            if (!HasFullHeader && (field.Kind == LogFieldKind.Hash || field.Kind == LogFieldKind.Handle))
+                throw new ArgumentException($"Field '{field.Name}' of kind {field.Kind} requires header mode {LogHeaderMode.Full} or {LogHeaderMode.FullReadable}.", "fields");
         }
     }
 

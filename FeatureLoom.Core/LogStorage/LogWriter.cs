@@ -20,21 +20,24 @@ namespace FeatureLoom.LogStorage;
 /// then the index record. All encoding and validation happens before anything is written.</item>
 /// <item>The index timestamp is forced monotonic (never smaller than the previous entry) so time queries can binary search;
 /// the full record header keeps the original timestamp.</item>
+/// <item>Values of <see cref="LogFieldKind.Ascending"/> / <see cref="LogFieldKind.Descending"/> fields keep their order across the log
+/// (clamped or rejected, see <see cref="LogStorageOptions.MonotonicFieldViolation"/>), so readers can binary search them.</item>
 /// <item>Tail recovery on open: torn index records and segment bytes behind the last indexed record are truncated
 /// (not possible in <see cref="LogHeaderMode.None"/>, where record lengths are not stored).</item>
 /// <item><see cref="AppendAsync{T}"/> uses group commit: entries are queued and written by a background flush loop,
 /// which writes all queued entries and flushes once per batch (see <see cref="LogFlushPolicy"/>).
 /// Ordering between synchronous and queued asynchronous appends is not guaranteed.</item>
-/// <item>Not yet supported: <see cref="LogFieldKind.Handle"/> fields (lookup table), secure delete zeroing,
-/// schema growth.</item>
+/// <item>With zone maps enabled, each rollover appends a summary of the closed segment to <c>segments.sum</c>
+/// (see <see cref="LogSegmentSummaryFile"/>), so readers can skip whole segments without opening them.</item>
+/// <item><see cref="LogFieldKind.Handle"/> fields intern their source values in the log's lookup table (<c>handles.tbl</c>,
+/// see <see cref="LogHandleTableFile"/>). Null and empty sources are stored as handle 0. Values whose handle doesn't fit the field
+/// are stored as the overflow handle (the field's max value); readers verify those against the record header.</item>
+/// <item>Not yet supported: secure delete zeroing, schema growth.</item>
 /// </list>
 /// Thread-safe; operations are serialized.
 /// </remarks>
 public sealed partial class LogWriter : ILogWriter
 {
-    private const int MinimalHeaderSize = 8;
-    private const int FullFixedHeaderSize = 10;
-
     private readonly MicroLock writeLock = new MicroLock();
     private readonly LogStorageOptions options;
     private readonly string directory;
@@ -44,6 +47,7 @@ public sealed partial class LogWriter : ILogWriter
     private readonly ulong[] fieldValues;
     private readonly byte[] indexBuffer;
     private readonly MemoryStream payloadStream = new MemoryStream();
+    private readonly LogSegmentListChanges.Counter segmentListChanges;
     private byte[] recordBuffer = new byte[256];
 
     private const int StreamBufferSize = 64 * 1024;
@@ -79,18 +83,18 @@ public sealed partial class LogWriter : ILogWriter
         if (options.Schema != payloadTypes.Schema) throw new ArgumentException("The payload types must be registered for the schema of the options.", nameof(payloadTypes));
 
         schema = options.Schema;
-        foreach (var field in schema.Fields)
-        {
-            if (field.Kind == LogFieldKind.Handle) throw new NotSupportedException($"Field '{field.Name}': {LogFieldKind.Handle} fields are not supported yet.");
-        }
         if (schema.Framing != LogRecordFraming.Binary) throw new NotSupportedException($"Record framing {schema.Framing} is not supported yet.");
+        ValidateZoneMapBlockSize(options.ZoneMapBlockSize);
 
         directory = options.Directory;
         metadata = new LogEntryMetadata(schema);
         fieldValues = new ulong[schema.Fields.Count];
         indexBuffer = new byte[schema.RecordSize];
+        InitMonotonicFields();
+        InitHandleFields();
 
         System.IO.Directory.CreateDirectory(directory);
+        segmentListChanges = LogSegmentListChanges.Get(directory);
         VerifyTypeMap();
         logId = LogSchemaFile.TryLoad(directory, out var storedSchema, out var storedId) ? storedId : Guid.NewGuid();
         if (storedSchema == null || !LogIndexSchemaCodec.AreEqual(storedSchema, schema)) LogSchemaFile.Write(directory, schema, logId);
@@ -102,6 +106,7 @@ public sealed partial class LogWriter : ILogWriter
         catch
         {
             CloseStreams();
+            CloseHandleTable();
             throw;
         }
     }
@@ -213,8 +218,12 @@ public sealed partial class LogWriter : ILogWriter
             for (int i = 0; i < fieldValues.Length; i++)
             {
                 var field = schema.Fields[i];
-                fieldValues[i] = field.Kind == LogFieldKind.Hash ? LogFieldHash.Compute(metadata.GetSource(i), field.MaxValue) : metadata.GetValue(i);
+                var kind = field.Kind;
+                fieldValues[i] = kind == LogFieldKind.Hash ? LogFieldHash.Compute(metadata.GetSource(i), field.MaxValue)
+                    : kind == LogFieldKind.Handle ? GetHandle(i, metadata.GetSource(i), field.MaxValue)
+                    : metadata.GetValue(i);
             }
+            if (monotonicFields.Length != 0) ApplyMonotonicOrder();
 
             DateTime timestamp = metadata.Timestamp.ToUniversalTime();
             if (timestamp < lastTimestamp) timestamp = lastTimestamp;
@@ -246,6 +255,9 @@ public sealed partial class LogWriter : ILogWriter
             }
             segmentEnd = position + written;
             indexEnd += indexBuffer.Length;
+            // Only records that were written successfully are summarized.
+            if (zoneMapBuilder != null) AddToZoneMap(flush);
+            if (monotonicFields.Length != 0) RememberMonotonicValues();
 
             lastTimestamp = timestamp;
             return new LogEntryId(activeHeader.SegmentSequence, entryCount++);
@@ -312,6 +324,7 @@ public sealed partial class LogWriter : ILogWriter
             CheckNotDisposed();
             segmentStream.Flush(true);
             indexStream.Flush(true);
+            FlushZoneMap(true);
         }
     }
 
@@ -338,6 +351,7 @@ public sealed partial class LogWriter : ILogWriter
             if (disposed) return;
             disposed = true;
             CloseStreams();
+            CloseHandleTable();
             payloadStream.Dispose();
         }
     }
@@ -383,6 +397,8 @@ public sealed partial class LogWriter : ILogWriter
 
         if (lastIndexFile == null)
         {
+            DeleteSegmentSummaries();
+            OpenHandleTable(null);
             CreateSegment(1, DateTime.UtcNow);
             return;
         }
@@ -394,6 +410,9 @@ public sealed partial class LogWriter : ILogWriter
         string segmentFile = Path.ChangeExtension(lastIndexFile, LogSegmentFiles.SegmentExtension);
         segmentStream = new FileStream(segmentFile, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read, StreamBufferSize);
         Recover();
+        RecoverZoneMap(lastIndexFile);
+        RestoreMonotonicValues();
+        OpenHandleTable(lastIndexFile);
 
         if (!LogIndexSchemaCodec.AreEqual(activeHeader.Schema, schema) || activeHeader.SecureDelete != options.Maintenance.SecureDelete)
         {
@@ -455,13 +474,12 @@ public sealed partial class LogWriter : ILogWriter
 
     private static long ReadRecordLength(FileStream stream, LogHeaderMode mode, long position, long segmentLength)
     {
-        int fixedSize = mode == LogHeaderMode.Minimal ? MinimalHeaderSize : FullFixedHeaderSize;
-        if (position < 0 || position + fixedSize > segmentLength) return -1;
-        var header = new byte[fixedSize];
+        if (position < 0 || position >= segmentLength) return -1;
+        int prefixSize = (int)Math.Min(LogBinaryRecordFraming.MaxLengthPrefixSize, segmentLength - position);
+        var header = new byte[prefixSize];
         stream.Position = position;
-        if (!ReadExactly(stream, header, fixedSize)) return -1;
-        long length = fixedSize + (long)LittleEndian.ReadUInt32(header, 0);
-        if (mode == LogHeaderMode.Full) length += LittleEndian.ReadUInt16(header, 8);
+        if (!ReadExactly(stream, header, prefixSize)) return -1;
+        if (LogBinaryRecordFraming.TryGetRecordLength(mode, header, 0, prefixSize, out long length) != LogRecordReadStatus.Ok) return -1;
         return position + length <= segmentLength ? length : -1;
     }
 
@@ -469,6 +487,11 @@ public sealed partial class LogWriter : ILogWriter
     {
         uint sequence = activeHeader.SegmentSequence + 1;
         if (sequence == 0) throw new InvalidOperationException("Segment sequence numbers are exhausted.");
+        // Only the active segment is checked for lost table entries on open, so closed segments must be covered by the durable table.
+        SyncHandleTable();
+        WriteFinalZoneMapEntry();
+        // Before the next segment is created: readers that see the new segment also see the summary of this one.
+        AppendSegmentSummary();
         CloseStreams();
         CreateSegment(sequence, now);
     }
@@ -479,6 +502,7 @@ public sealed partial class LogWriter : ILogWriter
         string baseName = Path.Combine(directory, LogSegmentFiles.GetBaseName(sequence, now));
         // Segment file first: an index file without segment would be ambiguous on recovery.
         segmentStream = new FileStream(baseName + LogSegmentFiles.SegmentExtension, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.Read, StreamBufferSize);
+        CreateZoneMap(baseName, header);
         indexStream = new FileStream(baseName + LogSegmentFiles.IndexExtension, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.Read, StreamBufferSize);
         var headerBytes = header.ToBytes();
         indexStream.Write(headerBytes, 0, headerBytes.Length);
@@ -489,6 +513,8 @@ public sealed partial class LogWriter : ILogWriter
         entryCount = 0;
         segmentEnd = 0;
         indexEnd = headerBytes.Length;
+        // Lets readers of this process refresh their segment list without polling the file system.
+        segmentListChanges.NotifyChanged();
     }
 
     private void RewriteHeader(DateTime baseTime)
@@ -535,8 +561,11 @@ public sealed partial class LogWriter : ILogWriter
     private void FlushStreams()
     {
         bool toDisk = options.Flush.FlushToDisk;
+        // Table entries become durable before the index records referencing them.
+        if (toDisk) SyncHandleTable();
         segmentStream.Flush(toDisk);
         indexStream.Flush(toDisk);
+        FlushZoneMap(toDisk);
     }
 
     private static void TryTruncate(FileStream stream, long length)
@@ -558,6 +587,7 @@ public sealed partial class LogWriter : ILogWriter
         indexStream?.Dispose();
         segmentStream = null;
         indexStream = null;
+        CloseZoneMap();
     }
 
     private void CheckNotDisposed()

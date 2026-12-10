@@ -32,7 +32,7 @@ public partial class LogReaderTests : IDisposable
     // Hash fields require the full header; other modes are tested without the "user" field.
     private static LogIndexSchema CreateSchema(LogHeaderMode headerMode = LogHeaderMode.Full, bool withAudit = false) => new LogIndexSchema(
         flagNames: withAudit ? new[] { "error", "audit" } : new[] { "error" },
-        fields: headerMode == LogHeaderMode.Full
+        fields: headerMode == LogHeaderMode.Full || headerMode == LogHeaderMode.FullReadable
             ? new[] { new LogFieldDefinition("level", LogFieldKind.Raw, 1), new LogFieldDefinition("user", LogFieldKind.Hash, 4) }
             : new[] { new LogFieldDefinition("level", LogFieldKind.Raw, 1) },
         typeIdSize: 1,
@@ -72,6 +72,7 @@ public partial class LogReaderTests : IDisposable
     [InlineData(LogHeaderMode.None)]
     [InlineData(LogHeaderMode.Minimal)]
     [InlineData(LogHeaderMode.Full)]
+    [InlineData(LogHeaderMode.FullReadable)]
     public async Task Query_ReturnsPayloadsAcrossSegments(LogHeaderMode headerMode)
     {
         var schema = CreateSchema(headerMode);

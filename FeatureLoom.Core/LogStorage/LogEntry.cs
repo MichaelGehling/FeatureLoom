@@ -104,24 +104,56 @@ public readonly struct LogFieldFilter
     /// <summary>Index of the field in the schema.</summary>
     public int FieldIndex { get; }
 
-    /// <summary>Raw value to match (Raw/Ascending/Descending fields).</summary>
+    /// <summary>Raw value to match (Raw/Ascending/Descending fields); the lower bound of range filters.</summary>
     public ulong Value { get; }
 
-    /// <summary>Source value to match (Hash/Handle fields). Null for raw matches.</summary>
+    /// <summary>Inclusive upper bound of the stored value; equals <see cref="Value"/> for equality filters.</summary>
+    public ulong MaxValue { get; }
+
+    /// <summary>Source value to match (Hash/Handle fields). Null for raw and predicate matches.</summary>
     public string Source { get; }
 
-    private LogFieldFilter(int fieldIndex, ulong value, string source)
+    /// <summary>Predicate on the source value (Hash/Handle fields, see <see cref="SourceMatches"/>). Null for other matches.</summary>
+    public Func<string, bool> SourcePredicate { get; }
+
+    private LogFieldFilter(int fieldIndex, ulong value, ulong maxValue, string source, Func<string, bool> sourcePredicate = null)
     {
         FieldIndex = fieldIndex;
         Value = value;
+        MaxValue = maxValue;
         Source = source;
+        SourcePredicate = sourcePredicate;
     }
 
     /// <summary>Matches the raw field value.</summary>
-    public static LogFieldFilter ValueEquals(int fieldIndex, ulong value) => new LogFieldFilter(fieldIndex, value, null);
+    public static LogFieldFilter ValueEquals(int fieldIndex, ulong value) => new LogFieldFilter(fieldIndex, value, value, null);
 
-    /// <summary>Matches the source value of a Hash/Handle field.</summary>
-    public static LogFieldFilter SourceEquals(int fieldIndex, string source) => new LogFieldFilter(fieldIndex, 0, source ?? throw new ArgumentNullException(nameof(source)));
+    /// <summary>
+    /// Matches raw field values from <paramref name="min"/> to <paramref name="max"/> (both inclusive).
+    /// Intended for Raw/Ascending/Descending fields; on Hash/Handle fields it compares the stored hashes/handles.
+    /// </summary>
+    /// <exception cref="ArgumentException"><paramref name="min"/> is greater than <paramref name="max"/>.</exception>
+    public static LogFieldFilter ValueRange(int fieldIndex, ulong min, ulong max)
+    {
+        if (min > max) throw new ArgumentException("The lower bound must not exceed the upper bound.", nameof(min));
+        return new LogFieldFilter(fieldIndex, min, max, null);
+    }
+
+    /// <summary>Matches the source value of a Hash/Handle field. Null and empty sources are equal.</summary>
+    public static LogFieldFilter SourceEquals(int fieldIndex, string source) => new LogFieldFilter(fieldIndex, 0, 0, source ?? throw new ArgumentNullException(nameof(source)));
+
+    /// <summary>
+    /// Matches source values of a Hash/Handle field for which <paramref name="predicate"/> returns true (e.g. prefix or pattern matches).
+    /// Null sources are passed as empty strings.
+    /// </summary>
+    /// <remarks>
+    /// On <see cref="LogFieldKind.Handle"/> fields, the predicate is evaluated once per query for each distinct value of the lookup table,
+    /// and the index is scanned for the matching handles (plus overflow handles, which are verified against the record header).
+    /// On <see cref="LogFieldKind.Hash"/> fields, hashes can't be pre-filtered: the predicate is evaluated on the record header of every
+    /// entry that passes the other filters, which is much slower. The predicate may be called concurrently by parallel queries.
+    /// </remarks>
+    public static LogFieldFilter SourceMatches(int fieldIndex, Func<string, bool> predicate) =>
+        new LogFieldFilter(fieldIndex, 0, 0, null, predicate ?? throw new ArgumentNullException(nameof(predicate)));
 }
 
 /// <summary>Filter criteria for querying a log. All set criteria must match.</summary>

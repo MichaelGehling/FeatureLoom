@@ -11,11 +11,15 @@ public enum LogFieldKind : byte
     Raw = 0,
     /// <summary>Hash of a caller-supplied source value. Matches are verified against the source value in the record header.</summary>
     Hash = 1,
-    /// <summary>Handle of a source value interned in the log's lookup table. Exact, except for the overflow handle.</summary>
+    /// <summary>
+    /// Handle of a source value interned in the log's lookup table (<see cref="LogHandleTableFile"/>). Exact, supports equality and
+    /// predicate filters on the source. 0 stands for null/empty; the field's max value is the overflow handle for values whose handle
+    /// doesn't fit (e.g. 254 distinct values for 1 byte), which are verified against the record header. Requires a full record header.
+    /// </summary>
     Handle = 2,
-    /// <summary>Like <see cref="Raw"/>, but values never decrease within a log, enabling binary search.</summary>
+    /// <summary>Like <see cref="Raw"/>, but values never decrease within a log (enforced by the writer, see <see cref="LogStorageOptions.MonotonicFieldViolation"/>), enabling binary search.</summary>
     Ascending = 3,
-    /// <summary>Like <see cref="Raw"/>, but values never increase within a log, enabling binary search.</summary>
+    /// <summary>Like <see cref="Raw"/>, but values never increase within a log (enforced by the writer, see <see cref="LogStorageOptions.MonotonicFieldViolation"/>), enabling binary search.</summary>
     Descending = 4
 }
 

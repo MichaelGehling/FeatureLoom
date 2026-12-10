@@ -40,9 +40,69 @@ public class LittleEndianTests
     [InlineData(0, 9)]
     [InlineData(2, 2)]
     [InlineData(-1, 1)]
+    [InlineData(int.MaxValue, 8)]
+    [InlineData(0, -1)]
     public void InvalidRange_Throws(int offset, int size)
     {
         Assert.Throws<ArgumentOutOfRangeException>(() => LittleEndian.Read(new byte[3], offset, size));
+        Assert.Throws<ArgumentOutOfRangeException>(() => LittleEndian.Write(new byte[3], offset, 0, size));
+    }
+
+    [Fact]
+    public void FixedSizeMethods_ThrowOnInvalidRange()
+    {
+        var buffer = new byte[7];
+        Assert.Throws<ArgumentOutOfRangeException>(() => LittleEndian.ReadUInt64(buffer, 0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => LittleEndian.WriteUInt64(buffer, 0, 0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => LittleEndian.ReadUInt32(buffer, 4));
+        Assert.Throws<ArgumentOutOfRangeException>(() => LittleEndian.WriteUInt32(buffer, 4, 0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => LittleEndian.ReadUInt16(buffer, 6));
+        Assert.Throws<ArgumentOutOfRangeException>(() => LittleEndian.WriteUInt16(buffer, -1, 0));
+        Assert.Throws<ArgumentNullException>(() => LittleEndian.Read(null, 0, 1));
+        Assert.Throws<ArgumentNullException>(() => LittleEndian.WriteUInt32(null, 0, 0));
+    }
+
+    // Covers the word-based paths for every size, including the buffer end where an 8-byte read would exceed the array.
+    [Fact]
+    public void WriteRead_MatchBytewiseReference_ForAllSizesAndOffsets()
+    {
+        const ulong value = 0x8877665544332211UL;
+        const int length = 12;
+        for (int size = 1; size <= 8; size++)
+        {
+            for (int offset = 0; offset <= length - size; offset++)
+            {
+                var buffer = new byte[length];
+                for (int i = 0; i < length; i++) buffer[i] = 0xEE;
+                LittleEndian.Write(buffer, offset, value, size);
+
+                for (int i = 0; i < length; i++)
+                {
+                    byte expected = i >= offset && i < offset + size ? (byte)(value >> ((i - offset) * 8)) : (byte)0xEE;
+                    Assert.Equal(expected, buffer[i]);
+                }
+
+                ulong mask = size == 8 ? ulong.MaxValue : (1UL << (size * 8)) - 1;
+                Assert.Equal(value & mask, LittleEndian.Read(buffer, offset, size));
+            }
+        }
+    }
+
+    [Fact]
+    public void FixedSizeMethods_MatchGenericMethods()
+    {
+        var buffer = new byte[8];
+        LittleEndian.WriteUInt16(buffer, 6, 0xA1B2);
+        Assert.Equal(0xA1B2UL, LittleEndian.Read(buffer, 6, 2));
+        Assert.Equal((ushort)0xA1B2, LittleEndian.ReadUInt16(buffer, 6));
+
+        LittleEndian.WriteUInt32(buffer, 4, 0xA1B2C3D4);
+        Assert.Equal(new byte[] { 0xD4, 0xC3, 0xB2, 0xA1 }, new[] { buffer[4], buffer[5], buffer[6], buffer[7] });
+        Assert.Equal(0xA1B2C3D4u, LittleEndian.ReadUInt32(buffer, 4));
+
+        LittleEndian.WriteUInt64(buffer, 0, 0x0102030405060708UL);
+        Assert.Equal(new byte[] { 8, 7, 6, 5, 4, 3, 2, 1 }, buffer);
+        Assert.Equal(0x0102030405060708UL, LittleEndian.ReadUInt64(buffer, 0));
     }
 }
 

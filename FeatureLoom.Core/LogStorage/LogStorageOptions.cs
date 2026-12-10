@@ -72,6 +72,18 @@ public sealed class LogFlushPolicy
     public bool FlushToDisk { get; set; }
 }
 
+/// <summary>
+/// How the writer handles values of <see cref="LogFieldKind.Ascending"/> / <see cref="LogFieldKind.Descending"/> fields
+/// that would break their order (smaller than the previous value of an ascending field, larger for a descending one).
+/// </summary>
+public enum LogMonotonicFieldViolation
+{
+    /// <summary>The previous value is stored instead (like the index timestamp, which is clamped to the previous one).</summary>
+    Clamp = 0,
+    /// <summary>The append fails with an <see cref="System.ArgumentException"/>; nothing of the entry is written.</summary>
+    Reject = 1
+}
+
 /// <summary>Configuration of a single log. The schema is fixed at creation; policies may change on reopen.</summary>
 public sealed class LogStorageOptions
 {
@@ -92,4 +104,19 @@ public sealed class LogStorageOptions
 
     /// <summary>Write batching and flushing policy.</summary>
     public LogFlushPolicy Flush { get; set; } = new LogFlushPolicy();
+
+    /// <summary>
+    /// Number of index records summarized per zone map entry (see <see cref="LogZoneMap"/>); 0 disables zone maps.
+    /// Zone maps let queries with flag, type or field filters skip blocks that can't match. Smaller blocks skip more
+    /// precisely but need more zone map entries. Applies to segments created afterwards; readers take it from the zone map file.
+    /// Also enables segment summaries (see <see cref="LogSegmentSummaryFile"/>), which let queries skip whole closed segments.
+    /// Must be 0 or between <see cref="LogZoneMap.MinBlockSize"/> and <see cref="LogZoneMap.MaxBlockSize"/>.
+    /// </summary>
+    public int ZoneMapBlockSize { get; set; } = LogZoneMap.DefaultBlockSize;
+
+    /// <summary>
+    /// Handling of values that would break the order of <see cref="LogFieldKind.Ascending"/> / <see cref="LogFieldKind.Descending"/> fields.
+    /// The order is kept across segments of the log (also after reopening), so readers can binary search such fields.
+    /// </summary>
+    public LogMonotonicFieldViolation MonotonicFieldViolation { get; set; } = LogMonotonicFieldViolation.Clamp;
 }

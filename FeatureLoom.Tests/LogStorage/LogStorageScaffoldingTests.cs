@@ -66,6 +66,15 @@ public class LogStorageScaffoldingTests
     public void Schema_RejectsHashFieldWithoutFullHeader()
     {
         Assert.Throws<ArgumentException>(() => new LogIndexSchema(fields: new[] { new LogFieldDefinition("h", LogFieldKind.Hash, 4) }, headerMode: LogHeaderMode.Minimal));
+        Assert.Throws<ArgumentException>(() => new LogIndexSchema(fields: new[] { new LogFieldDefinition("h", LogFieldKind.Hash, 4) }, headerMode: LogHeaderMode.None));
+        Assert.True(new LogIndexSchema(fields: new[] { new LogFieldDefinition("h", LogFieldKind.Hash, 4) }, headerMode: LogHeaderMode.Full).HasFullHeader);
+        Assert.True(new LogIndexSchema(fields: new[] { new LogFieldDefinition("h", LogFieldKind.Hash, 4) }, headerMode: LogHeaderMode.FullReadable).HasFullHeader);
+    }
+
+    [Fact]
+    public void Schema_RejectsUnknownHeaderMode()
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => new LogIndexSchema(headerMode: (LogHeaderMode)4));
     }
 
     [Fact]

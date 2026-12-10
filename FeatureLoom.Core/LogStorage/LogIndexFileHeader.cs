@@ -19,8 +19,11 @@ public sealed class LogIndexFileHeader
     /// <summary>File magic "FLIX".</summary>
     public const uint Magic = 0x58494C46;
 
-    /// <summary>Current format version.</summary>
-    public const ushort CurrentVersion = 1;
+    /// <summary>
+    /// Current format version of the index file and its segment. Version 2: segment record checksums use CRC-32C,
+    /// compact <see cref="LogHeaderMode.Full"/> header.
+    /// </summary>
+    public const ushort CurrentVersion = 2;
 
     private const ushort SecureDeleteSetting = 1 << 0;
     private const int FixedSize = 4 + 2 + 4 + 2 + 16 + 4 + 8;

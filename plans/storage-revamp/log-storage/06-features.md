@@ -1,0 +1,21 @@
+# Log Storage – Additional features
+
+Parent: [log-storage.md](../log-storage.md)
+
+## Additional features (adopted from TSDB / Kafka comparison)
+### v1
+- **Global entry id** (64-bit, decided split 32/32): `(segment seq << 32) | entry index in segment`. 32 bits per segment match the 4-byte position limit; entry count per segment is additionally a hard rotation trigger (relevant only for zero-length payloads without header). Stable for the lifetime of the log: compaction keeps the index record count (deleted records keep their slot, pointing to zero-length payload), so ids never shift. Used for continuation tokens, references and consumer positions (consumers persist the id themselves; no built-in named positions).
+- **Zone maps**: min/max per custom field and timestamp, plus OR/AND aggregates of flag bits, per segment (in `.idx` header) and per block of N index records (block summary area). Queries skip whole segments/blocks that can't match.
+- **Reverse queries / latest N**: backward scan over fixed-size index records.
+- **Index-only queries**: count, existence, time-bucket histograms, field value distribution without reading payloads.
+- **MessageFlow integration (write side)**: `LogWriter` as message sink. Writer publishes "flushed up to id" notifications.
+- **Monotonic field kind** (`Ascending` / `Descending`): like `Raw`, but writer enforces the order (configurable: reject or clamp). Enables binary search on that field (e.g. caller-supplied event time) like on the index timestamp.
+  - ✅ Done. Order holds per log: the last values are carried across rollover and restored on open from the last record (of the previous segment if the active one is empty; if that can't be read, the order only holds from the active segment on). `LogStorageOptions.MonotonicFieldViolation`: `Clamp` (default, like timestamps; the payload keeps the original value) or `Reject` (`ArgumentException`, nothing written; batches are not atomic). The reader binary searches filters on these fields per segment, but only where no zone map covers the records (zone map skipping is in memory and cheaper than probe reads) and the remaining range exceeds one 64 KB index chunk. Logs written before enforcement aren't ordered (format unreleased, no migration).
+- **Secure delete** (optional): besides setting the deleted flag, overwrite payload (and header field values) with zeros in place for uncompressed segments; compressed segments are handled by compaction. No per-entry "zeroed" flag: secure delete is a segment header setting, and a deleted entry in such a segment never has its checksum verified. Write order: set deleted flag, flush index, zero payload. Recovery re-zeroes all deleted entries of secure-delete segments (idempotent; already-zero payloads are skipped). Enabling the setting for an existing segment first zeroes its deleted entries, then persists the setting. Archives/backups are out of scope.
+- **Carry-forward entries** (optional, per `Handle`/`Raw` field; decided: **copy**, not reference, so segments stay self-contained for archiving and retention): at rollover, the latest entry per field value is copied to the start of the new segment, marked with a `carried` flag (skipped by normal queries). Compromise mode: carry only values that did not occur in the previous segment → "last known value before T" needs at most one segment lookback. Bounded by table size; disabled by default.
+- **Block-wise compression instead of whole-file compression** (revised): independent blocks (default 256 KB) with the block table embedded in the compressed file; a payload read decompresses one block, so the segment size stays independent of compression. Default multi-member GZip stays readable with standard tools; see [10-compression.md](10-compression.md).
+
+### Later
+- Bloom filters per segment/block for `Handle`/`Hash` fields (extends zone maps).
+- Live tailing reader (catch-up from id, then follow new entries). Only useful where direct MessageFlow isn't enough: late-joining or restarting consumers that must replay without gaps/duplicates, consumers in other processes, or consumers that are slower than the producer and need a durable buffer.
+- Further compaction strategies (e.g. keep latest per key).
