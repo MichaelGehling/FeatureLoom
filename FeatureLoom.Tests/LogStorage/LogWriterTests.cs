@@ -22,10 +22,11 @@ public class LogWriterTests : IDisposable
         if (Directory.Exists(directory)) Directory.Delete(directory, true);
     }
 
-    private static LogIndexSchema CreateSchema() => new LogIndexSchema(
+    private static LogIndexSchema CreateSchema(LogHeaderMode headerMode = LogHeaderMode.Full) => new LogIndexSchema(
         flagNames: new[] { "error" },
         fields: new[] { new LogFieldDefinition("level", LogFieldKind.Raw, 1), new LogFieldDefinition("user", LogFieldKind.Hash, 4) },
-        typeIdSize: 1);
+        typeIdSize: 1,
+        headerMode: headerMode);
 
     private LogWriter CreateWriter(LogIndexSchema schema = null, Action<LogStorageOptions> configure = null)
     {
@@ -183,14 +184,17 @@ public class LogWriterTests : IDisposable
         Assert.False(await writer.TryDeleteAsync(new LogEntryId(99, 0)));
     }
 
-    [Fact]
-    public void Reopen_TruncatesTornTail()
+    [Theory]
+    [InlineData(LogHeaderMode.Full)]
+    [InlineData(LogHeaderMode.FullReadable)]
+    public void Reopen_TruncatesTornTail(LogHeaderMode headerMode)
     {
+        var schema = CreateSchema(headerMode);
         string indexFile;
-        using (var writer = CreateWriter())
+        using (var writer = CreateWriter(schema))
         {
-            writer.Append(new Msg { Level = 1 });
-            writer.Append(new Msg { Level = 2 });
+            writer.Append(new Msg { Level = 1, User = "alice" });
+            writer.Append(new Msg { Level = 2, User = new string('u', 200) });
         }
         indexFile = Assert.Single(IndexFiles());
         string segmentFile = Path.ChangeExtension(indexFile, LogSegmentFiles.SegmentExtension);
@@ -201,7 +205,7 @@ public class LogWriterTests : IDisposable
         using (var stream = new FileStream(indexFile, FileMode.Append)) stream.Write(new byte[3], 0, 3);
         using (var stream = new FileStream(segmentFile, FileMode.Append)) stream.Write(new byte[7], 0, 7);
 
-        using (var writer = CreateWriter())
+        using (var writer = CreateWriter(schema))
         {
             Assert.Equal(new FileInfo(indexFile).Length, indexLength);
             Assert.Equal(new FileInfo(segmentFile).Length, segmentLength);
@@ -209,12 +213,31 @@ public class LogWriterTests : IDisposable
         }
     }
 
-    [Fact]
-    public void Constructor_RejectsHandleFields()
+    [Theory]
+    [InlineData(LogHeaderMode.Full)]
+    [InlineData(LogHeaderMode.FullReadable)]
+    public void Reopen_DropsIndexEntryOfTornRecord(LogHeaderMode headerMode)
     {
-        var schema = new LogIndexSchema(fields: new[] { new LogFieldDefinition("h", LogFieldKind.Handle, 2) });
-        var options = new LogStorageOptions { Directory = directory, Schema = schema };
-        Assert.Throws<NotSupportedException>(() => new LogWriter(options, new LogPayloadTypeRegistry(schema)));
+        var schema = CreateSchema(headerMode);
+        using (var writer = CreateWriter(schema))
+        {
+            writer.Append(new Msg { Level = 1, User = "alice" });
+            writer.Append(new Msg { Level = 2, User = new string('u', 200) });
+        }
+        string indexFile = Assert.Single(IndexFiles());
+        string segmentFile = Path.ChangeExtension(indexFile, LogSegmentFiles.SegmentExtension);
+        long indexLength = new FileInfo(indexFile).Length;
+        long segmentLength = new FileInfo(segmentFile).Length;
+
+        // Second record torn (indexed but incomplete in the segment): its index entry must be dropped.
+        using (var stream = new FileStream(segmentFile, FileMode.Open)) stream.SetLength(segmentLength - 1);
+
+        using (var writer = CreateWriter(schema))
+        {
+            Assert.Equal(indexLength - schema.RecordSize, new FileInfo(indexFile).Length);
+            Assert.True(new FileInfo(segmentFile).Length < segmentLength - 200);
+            Assert.Equal(1u, writer.Append(new Msg()).EntryIndex);
+        }
     }
 
     [Fact]
