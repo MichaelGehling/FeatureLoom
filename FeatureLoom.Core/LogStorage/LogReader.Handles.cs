@@ -34,7 +34,7 @@ public sealed partial class LogReader
     /// <summary>
     /// Maximum delay until segments created or removed by another process (or a writer using a differently resolved path)
     /// become visible to queries. Within this interval, queries reuse the cached segment list instead of checking the folder's
-    /// last-write time (a comparatively expensive file system call). Segments created by a <see cref="LogWriter"/> of the same
+    /// last-write time and probing for the next segment (comparatively expensive file system calls). Segments created by a <see cref="LogWriter"/> of the same
     /// process are visible immediately, as are new entries in existing segments.
     /// Default: 1 second. <see cref="TimeSpan.Zero"/> checks on every query; <see cref="Timeout.InfiniteTimeSpan"/> never checks
     /// (only same-process writers and segments found missing trigger a refresh).
@@ -58,7 +58,8 @@ public sealed partial class LogReader
     /// <summary>
     /// Returns the sorted sequences of existing segments with their valid summaries. The list is cached and refreshed when a writer of this process
     /// signals a change, a segment was found missing, or (throttled by <see cref="SegmentListRefreshInterval"/>) the folder's
-    /// last-write time changed (creating or deleting files updates it), so queries usually avoid any file system call.
+    /// last-write time changed (creating or deleting files updates it) or a segment following the newest known one exists,
+    /// so queries usually avoid any file system call.
     /// </summary>
     private SegmentList GetSegmentList()
     {
@@ -74,7 +75,7 @@ public sealed partial class LogReader
             var stamp = System.IO.Directory.GetLastWriteTimeUtc(Directory);
             ScheduleNextSegmentListCheck(now);
             segmentListChangeVersion = version;
-            if (!forced && stamp == segmentListStamp) return segmentList;
+            if (!forced && stamp == segmentListStamp && !MayHaveNewSegment(stamp)) return segmentList;
 
             segmentListStamp = stamp;
             segmentListValid = true;
@@ -90,6 +91,28 @@ public sealed partial class LogReader
             for (int i = 0; i < sequences.Length; i++) sequences[i] = list[i].Key;
             // Loaded after listing: the writer appends a segment's summary before it creates the next segment.
             return segmentList = new SegmentList(sequences, GetValidSummaries(list));
+        }
+    }
+
+    /// <summary>
+    /// Checks for a segment following the newest known one although the folder's last-write time did not change: on Windows the
+    /// time is read from the parent folder's entry, which NTFS may update lazily, so a rollover of another process could stay
+    /// unnoticed. Name lookups are always current. Must be called under handleLock.
+    /// </summary>
+    private bool MayHaveNewSegment(DateTime stamp)
+    {
+        if (stamp == MissingFileTime) return false;
+        var sequences = segmentList.Sequences;
+        // Listing an empty log folder is as cheap as probing.
+        if (sequences.Length == 0) return true;
+        try
+        {
+            return System.IO.Directory.GetFiles(Directory, LogSegmentFiles.GetIndexSearchPattern(unchecked(sequences[sequences.Length - 1] + 1))).Length != 0;
+        }
+        catch (DirectoryNotFoundException)
+        {
+            // Removed since the check: the next check sees the missing folder.
+            return false;
         }
     }
 
@@ -554,15 +577,9 @@ public sealed partial class LogReader
             Microsoft.Win32.SafeHandles.SafeFileHandle index = null, segment = null;
             try
             {
-                LogIndexFileHeader header;
-                int headerSize;
-                // Header parsing needs a Stream; a FileStream would own (and close) a passed-in handle, so use a separate one.
-                using (var stream = new FileStream(indexFile, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
-                {
-                    header = LogIndexFileHeader.Read(stream);
-                    headerSize = (int)stream.Position;
-                }
+                // The header is read through the read handle itself: a separate stream would cost another file open.
                 index = OpenRead(indexFile);
+                var header = ReadHeader(index, out int headerSize);
                 if (header.SegmentSequence != sequence) throw new InvalidDataException($"Index file '{indexFile}' has sequence {header.SegmentSequence}, expected {sequence}.");
                 segment = OpenRead(Path.ChangeExtension(indexFile, LogSegmentFiles.SegmentExtension));
                 return new SegmentHandle(index, segment, header, headerSize) { zoneMapFile = Path.ChangeExtension(indexFile, LogSegmentFiles.ZoneMapExtension) };
@@ -580,13 +597,37 @@ public sealed partial class LogReader
             }
         }
 
+        // Typical headers are a few hundred bytes, so one read usually suffices.
+        private const int InitialHeaderRead = 1024;
+
+        private static LogIndexFileHeader ReadHeader(Microsoft.Win32.SafeHandles.SafeFileHandle handle, out int headerSize)
+        {
+            var buffer = new byte[InitialHeaderRead];
+            int read = ReadAtMost(handle, buffer, 0);
+            // Bytes 6..9 hold the header size; Parse validates it (and everything else) against the bytes actually read.
+            if (read >= 10)
+            {
+                uint size = LittleEndian.ReadUInt32(buffer, 6);
+                if (size > read && size <= LogIndexFileHeader.MaxSize)
+                {
+                    Array.Resize(ref buffer, (int)size);
+                    read += ReadAtMost(handle, buffer.AsSpan(read), read);
+                }
+                else if (size < read) read = (int)size;
+            }
+            if (read != buffer.Length) Array.Resize(ref buffer, read);
+            var header = LogIndexFileHeader.Parse(buffer);
+            headerSize = buffer.Length;
+            return header;
+        }
+
         // FileOptions.RandomAccess is only an access-pattern hint and is ignored where unsupported.
         // FileShare is advisory on Unix; ReadWrite|Delete lets the writer append and maintenance delete files while we read.
         // On Unix a deleted file stays readable through an open handle until it is disposed.
         private static Microsoft.Win32.SafeHandles.SafeFileHandle OpenRead(string file) =>
             File.OpenHandle(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, FileOptions.RandomAccess);
 
-        public bool TryRead<T>(uint entryIndex, LogPayloadType<T> payloadType, out LogEntry<T> entry)
+        public bool TryRead<T>(uint entryIndex, LogPayloadType<T> payloadType, ushort expectedTypeId, out LogEntry<T> entry)
         {
             entry = default;
             var schema = header.Schema;
@@ -604,7 +645,7 @@ public sealed partial class LogReader
             ulong flags = LogIndexRecordCodec.ReadFlags(schema, recordBuffer, 0);
             if ((flags & LogReservedFlags.Deleted) != 0) return false;
             ushort typeId = LogIndexRecordCodec.ReadTypeId(schema, recordBuffer, 0);
-            if (typeId != payloadType.TypeId) return false;
+            if (typeId != expectedTypeId) return false;
 
             long position = (long)LogIndexRecordCodec.ReadPosition(schema, recordBuffer, 0);
             // Records are contiguous: the next indexed position (or the file end) bounds this record.
@@ -693,7 +734,7 @@ public sealed partial class LogReader
         private static FileStream OpenRead(string file) =>
             new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1, FileOptions.RandomAccess);
 
-        public bool TryRead<T>(uint entryIndex, LogPayloadType<T> payloadType, out LogEntry<T> entry)
+        public bool TryRead<T>(uint entryIndex, LogPayloadType<T> payloadType, ushort expectedTypeId, out LogEntry<T> entry)
         {
             entry = default;
             var schema = header.Schema;
@@ -709,7 +750,7 @@ public sealed partial class LogReader
                 ulong flags = LogIndexRecordCodec.ReadFlags(schema, recordBuffer, 0);
                 if ((flags & LogReservedFlags.Deleted) != 0) return false;
                 ushort typeId = LogIndexRecordCodec.ReadTypeId(schema, recordBuffer, 0);
-                if (typeId != payloadType.TypeId) return false;
+                if (typeId != expectedTypeId) return false;
 
                 long position = (long)LogIndexRecordCodec.ReadPosition(schema, recordBuffer, 0);
                 // Records are contiguous: the next indexed position (or the file end) bounds this record.

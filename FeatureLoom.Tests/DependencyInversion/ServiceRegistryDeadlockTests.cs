@@ -123,6 +123,8 @@ internal static partial class ServiceRegistryTestProcess
 
     public static int Main(string[] args)
     {
+        // The test executable hosts the child-process scenarios of several test classes.
+        if (args.Length > 0 && args[0] == FeatureLoom.Tests.LogStorage.LogStorageTestProcess.Argument) return FeatureLoom.Tests.LogStorage.LogStorageTestProcess.Main(args);
         if (args.Length != 2 || args[0] != "--service-registry-scenario") return 2;
         try
         {

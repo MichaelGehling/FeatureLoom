@@ -27,6 +27,8 @@ public sealed class LogIndexFileHeader
 
     private const ushort SecureDeleteSetting = 1 << 0;
     private const int FixedSize = 4 + 2 + 4 + 2 + 16 + 4 + 8;
+    // Upper bound of the stored header size; bounds allocations for corrupt files.
+    internal const uint MaxSize = 16 * 1024 * 1024;
 
     /// <summary>Creates a header.</summary>
     public LogIndexFileHeader(LogIndexSchema schema, uint segmentSequence, DateTime baseTime, bool secureDelete, Guid logId = default, ushort version = CurrentVersion)
@@ -100,7 +102,7 @@ public sealed class LogIndexFileHeader
         ushort version = LittleEndian.ReadUInt16(prefix, 4);
         if (version != CurrentVersion) throw new InvalidDataException($"Unsupported index file version {version}.");
         uint size = LittleEndian.ReadUInt32(prefix, 6);
-        if (size < FixedSize + 4 || size > 16 * 1024 * 1024) throw new InvalidDataException($"Invalid index header size {size}.");
+        if (size < FixedSize + 4 || size > MaxSize) throw new InvalidDataException($"Invalid index header size {size}.");
 
         var buffer = new byte[size];
         Array.Copy(prefix, buffer, prefix.Length);

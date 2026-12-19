@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using FeatureLoom.LogStorage;
 using Xunit;
 
@@ -146,6 +147,26 @@ public class LogPayloadTypeTests
     }
 
     [Fact]
+    public void JsonCodec_CreatesSerializersLazily_AndIsThreadSafe()
+    {
+        // A decode-only codec (reader) and an encode-only codec (writer) work without the other side.
+        var reader = new JsonLogEntryCodec<JsonPayload>();
+        Assert.True(reader.TryDecode(new ArraySegment<byte>(System.Text.Encoding.UTF8.GetBytes("{\"number\":3,\"text\":\"x\"}")), out var fromJson));
+        Assert.Equal(3, fromJson.number);
+
+        var codec = new JsonLogEntryCodec<JsonPayload>();
+        var results = new int[64];
+        System.Threading.Tasks.Parallel.For(0, results.Length, i =>
+        {
+            var stream = new MemoryStream();
+            codec.Encode(new JsonPayload { number = i, text = "t" + i }, stream);
+            Assert.True(codec.TryDecode(new ArraySegment<byte>(stream.ToArray()), out var decoded));
+            results[i] = decoded.number;
+        });
+        Assert.Equal(System.Linq.Enumerable.Range(0, results.Length), results);
+    }
+
+    [Fact]
     public void DelegateCodec_RoundTripsAndMapsExceptions()
     {
         var type = new LogPayloadType<string>(
@@ -208,9 +229,57 @@ public class LogPayloadTypeTests
         var map = new LogPayloadTypeMap();
         map.TryAdd("abc", 255, out _);
         var bytes = map.ToBytes();
-        bytes[12] ^= 1;
-        Assert.Throws<InvalidDataException>(() => LogPayloadTypeMap.Parse(bytes));
+        var header = (byte[])bytes.Clone();
+        header[4] ^= 1;
+        Assert.Throws<InvalidDataException>(() => LogPayloadTypeMap.Parse(header));
         Assert.Throws<InvalidDataException>(() => LogPayloadTypeMap.Parse(new byte[5]));
+
+        // A damaged or incomplete last entry is a torn append: ignored, like the entries behind it.
+        map.TryAdd("de", 255, out _);
+        var two = map.ToBytes();
+        var damaged = (byte[])two.Clone();
+        damaged[damaged.Length - 6] ^= 1;
+        Assert.Equal(new[] { "abc" }, LogPayloadTypeMap.Parse(damaged).Entries.Select(e => e.Key));
+        Assert.Equal(new[] { "abc" }, LogPayloadTypeMap.Parse(two.Take(two.Length - 1).ToArray()).Entries.Select(e => e.Key));
+        Assert.Equal(new[] { "abc", "de" }, LogPayloadTypeMap.Parse(two).Entries.Select(e => e.Key));
+    }
+
+    [Fact]
+    public void TypeMap_AppendsToTheFile_AndTruncatesATornTail()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "FeatureLoomTypeMap_" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        try
+        {
+            string path = Path.Combine(dir, LogPayloadTypeMap.FileName);
+            var map = new LogPayloadTypeMap();
+            map.TryAdd("x", 255, out _);
+            map.Write(dir);
+            var first = File.ReadAllBytes(path);
+
+            // Torn append of an interrupted writer (entry with a 40-byte name, cut off), longer than the entry appended below.
+            var torn = new byte[24];
+            torn[0] = 1;
+            torn[2] = 40;
+            using (var stream = new FileStream(path, FileMode.Append)) stream.Write(torn, 0, torn.Length);
+            Assert.Equal(new[] { "x" }, LogPayloadTypeMap.Load(dir).Entries.Select(e => e.Key));
+
+            var reloaded = LogPayloadTypeMap.Load(dir);
+            reloaded.TryAdd("y", 255, out _);
+            reloaded.Write(dir);
+            var second = File.ReadAllBytes(path);
+            // Appended in place: the existing bytes are kept, the torn tail is replaced.
+            Assert.Equal(first, second.Take(first.Length));
+            Assert.Equal(reloaded.ToBytes(), second);
+            Assert.Equal(new[] { "x", "y" }, LogPayloadTypeMap.Load(dir).Entries.Select(e => e.Key));
+
+            // A map not created from the file must not append contradicting ids.
+            var foreign = new LogPayloadTypeMap();
+            foreign.TryAdd("z", 255, out _);
+            Assert.Throws<InvalidOperationException>(() => foreign.Write(dir));
+            Assert.Equal(second, File.ReadAllBytes(path));
+        }
+        finally { Directory.Delete(dir, true); }
     }
 
     [Fact]

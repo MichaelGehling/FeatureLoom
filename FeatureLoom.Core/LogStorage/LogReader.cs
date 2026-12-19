@@ -6,6 +6,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using FeatureLoom.Collections;
 using FeatureLoom.Helpers;
+using FeatureLoom.Synchronization;
 
 namespace FeatureLoom.LogStorage;
 /// <summary>
@@ -26,6 +27,9 @@ namespace FeatureLoom.LogStorage;
 /// (up to 64 KB), so dense queries need few file reads.</item>
 /// <item>The segment list is cached. New entries and segments created by a <see cref="LogWriter"/> of the same process are visible
 /// immediately; segments created by other processes become visible within <see cref="SegmentListRefreshInterval"/>.</item>
+/// <item>Readers may run in other processes than the (single) <see cref="LogWriter"/>, on a local file system. Payload type ids are
+/// resolved by name from the log's type map (<c>types.map</c>), which is reloaded when it grew, so types the writer registers later
+/// are found. Follow new entries with <see cref="GetEndId"/> and <see cref="WaitForEntriesAsync"/> (as <c>MessageLogReader</c> does).</item>
 /// <item>Flag, type id and field filters (incl. <see cref="LogFieldFilter.ValueRange"/>) skip blocks of index records whose zone map
 /// summary (see <see cref="LogZoneMap"/>) rules out a match. Zone maps never change results; missing or corrupt ones only disable skipping.</item>
 /// <item>Closed segments are skipped without opening their files if their summary (see <see cref="LogSegmentSummaryFile"/>) rules out
@@ -44,8 +48,8 @@ public sealed partial class LogReader : ILogReader
     /// <summary>Opens the log in <paramref name="directory"/> for reading. Also works on read-only archives.</summary>
     /// <param name="directory">Folder of the log.</param>
     /// <param name="payloadTypes">
-    /// Prepared payload types used to decode payloads. Its type map should be loaded from the log folder
-    /// (<see cref="LogPayloadTypeMap.Load"/>) so that type ids match.
+    /// Prepared payload types used to decode payloads. Type ids are resolved by name from the log's type map, so ids the registry
+    /// assigned itself don't matter; persisted ids it doesn't know yet are imported, so types it registers later get the log's ids.
     /// </param>
     public LogReader(string directory, LogPayloadTypeRegistry payloadTypes)
     {
@@ -70,12 +74,12 @@ public sealed partial class LogReader : ILogReader
     {
         cancellationToken.ThrowIfCancellationRequested();
         CheckNotDisposed();
-        if (!TryResolveType(out LogPayloadType<T> payloadType)) return NotFound<T>.Task;
+        if (!TryResolveType(out LogPayloadType<T> payloadType, out ushort typeId)) return NotFound<T>.Task;
         var handle = AcquireHandle(id.SegmentSequence);
         if (handle == null) return NotFound<T>.Task;
         try
         {
-            if (!handle.TryRead(id.EntryIndex, payloadType, out var entry)) return NotFound<T>.Task;
+            if (!handle.TryRead(id.EntryIndex, payloadType, typeId, out var entry)) return NotFound<T>.Task;
             return Task.FromResult((true, entry));
         }
         finally
@@ -108,6 +112,92 @@ public sealed partial class LogReader : ILogReader
         return Task.FromResult(count);
     }
 
+    /// <summary>
+    /// Returns the id following the last entry visible to this reader: <c>(sequence of the last segment, its entry count)</c>,
+    /// or the default id for an empty log. All existing entries have smaller ids; entries appended later have equal or larger ids.
+    /// Use it as <see cref="LogQuery.ToId"/> to read a stable range, or as start position to read only new entries.
+    /// </summary>
+    /// <remarks>Segments created by other processes become visible within <see cref="SegmentListRefreshInterval"/>.</remarks>
+    public LogEntryId GetEndId()
+    {
+        CheckNotDisposed();
+        var sequences = GetSegmentList().Sequences;
+        for (int i = sequences.Length - 1; i >= 0; i--)
+        {
+            var handle = AcquireHandle(sequences[i]);
+            if (handle == null)
+            {
+                // Removed since the segment list was built.
+                InvalidateSegmentList();
+                continue;
+            }
+            try
+            {
+                return new LogEntryId(sequences[i], handle.GetCount());
+            }
+            finally
+            {
+                handle.Release();
+            }
+        }
+        return default;
+    }
+
+    private TimeSpan externalWritePollInterval = TimeSpan.FromMilliseconds(100);
+
+    /// <summary>
+    /// How often <see cref="WaitForEntriesAsync"/> checks for entries written by other processes. Writers of the same process wake
+    /// waiting readers immediately. Default: 100 ms. <see cref="Timeout.InfiniteTimeSpan"/> only reacts to writers of this process.
+    /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">Zero or negative value other than <see cref="Timeout.InfiniteTimeSpan"/>, or above <see cref="int.MaxValue"/> milliseconds.</exception>
+    public TimeSpan ExternalWritePollInterval
+    {
+        get => externalWritePollInterval;
+        set
+        {
+            if ((value <= TimeSpan.Zero && value != Timeout.InfiniteTimeSpan) || value.TotalMilliseconds > int.MaxValue) throw new ArgumentOutOfRangeException(nameof(value));
+            externalWritePollInterval = value;
+        }
+    }
+
+    /// <summary>
+    /// Waits until the log contains an entry with an id of at least <paramref name="fromId"/> (<c><see cref="GetEndId"/> &gt; fromId</c>),
+    /// e.g. to follow a log after reading it up to <paramref name="fromId"/>. Completes immediately if such an entry exists.
+    /// </summary>
+    /// <remarks>
+    /// Any entry counts, including deleted entries and entries of other payload types. Writers of the same process wake the reader
+    /// immediately after flushing; entries of other processes are detected within <see cref="ExternalWritePollInterval"/>
+    /// (new segments of other processes within <see cref="SegmentListRefreshInterval"/>).
+    /// </remarks>
+    /// <param name="fromId">Id to wait for.</param>
+    /// <param name="timeout">Maximum wait time; <see cref="Timeout.InfiniteTimeSpan"/> waits without limit.</param>
+    /// <param name="cancellationToken">Cancels the wait.</param>
+    /// <returns>True if an entry exists, false if the timeout elapsed.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">Negative timeout other than <see cref="Timeout.InfiniteTimeSpan"/>, or above <see cref="int.MaxValue"/> milliseconds.</exception>
+    /// <exception cref="OperationCanceledException">Cancellation was requested.</exception>
+    public async Task<bool> WaitForEntriesAsync(LogEntryId fromId, TimeSpan timeout, CancellationToken cancellationToken = default)
+    {
+        if ((timeout < TimeSpan.Zero && timeout != Timeout.InfiniteTimeSpan) || timeout.TotalMilliseconds > int.MaxValue) throw new ArgumentOutOfRangeException(nameof(timeout));
+        bool infinite = timeout == Timeout.InfiniteTimeSpan;
+        long deadline = infinite ? long.MaxValue : NowMs() + (long)Math.Ceiling(timeout.TotalMilliseconds);
+        while (true)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            // Read before checking, so a write in between makes the wait return immediately.
+            long version = segmentListChanges.WriteVersion;
+            if (GetEndId() > fromId) return true;
+
+            var wait = externalWritePollInterval;
+            if (!infinite)
+            {
+                long remainingMs = deadline - NowMs();
+                if (remainingMs <= 0) return false;
+                if (wait == Timeout.InfiniteTimeSpan || remainingMs < wait.TotalMilliseconds) wait = TimeSpan.FromMilliseconds(remainingMs);
+            }
+            await segmentListChanges.WaitForWriteAsync(version, wait, cancellationToken).ConfiguredAwait();
+        }
+    }
+
 #if NETSTANDARD2_1_OR_GREATER || NET
 #pragma warning disable CS1998 // File access is synchronous for now; the async signature keeps the contract stable.
     /// <inheritdoc/>
@@ -129,10 +219,10 @@ public sealed partial class LogReader : ILogReader
     private IEnumerable<LogEntry<T>> Query<T>(LogQuery query, CancellationToken cancellationToken)
     {
         CheckNotDisposed();
-        if (!TryResolveType(out LogPayloadType<T> payloadType)) yield break;
-        if (query?.TypeIds != null && !Contains(query.TypeIds, payloadType.TypeId)) yield break;
+        if (!TryResolveType(out LogPayloadType<T> payloadType, out ushort typeId)) yield break;
+        if (query?.TypeIds != null && !Contains(query.TypeIds, typeId)) yield break;
 
-        foreach (var cursor in Scan(query, payloadType.TypeId, cancellationToken))
+        foreach (var cursor in Scan(query, typeId, cancellationToken))
         {
             var record = new LogRecord();
             // Entries that can't be decoded (e.g. torn tail being written) are skipped.
@@ -144,14 +234,86 @@ public sealed partial class LogReader : ILogReader
         }
     }
 
-    private bool TryResolveType<T>(out LogPayloadType<T> payloadType)
+    /// <summary>
+    /// Resolves the payload type definition and the type id the log uses for it. The id is looked up by name in the log's
+    /// persisted type map, not taken from the registry: a registry created before the writer persisted a type assigned a
+    /// local id that may differ, and types the writer registered later are not known to the registry at all.
+    /// </summary>
+    private bool TryResolveType<T>(out LogPayloadType<T> payloadType, out ushort typeId)
     {
-        if (PayloadTypes.TryGet(out payloadType)) return true;
-        // Implicit types are only resolved if the log already knows them; a reader must never assign new ids.
-        if (!PayloadTypes.AllowImplicitTypes) return false;
-        if (!PayloadTypes.TypeMap.TryGetId(TypeNameHelper.Shared.GetSimplifiedTypeName(typeof(T)), out _)) return false;
-        payloadType = PayloadTypes.GetOrRegister<T>();
+        typeId = 0;
+        if (!PayloadTypes.TryGet(out payloadType) && !PayloadTypes.AllowImplicitTypes) return false;
+        string name = payloadType?.Name ?? TypeNameHelper.Shared.GetSimplifiedTypeName(typeof(T));
+        // Unknown to the log: no entries of this type exist (yet).
+        if (!TryGetPersistedTypeId(name, out typeId)) return false;
+        // Implicit types are only registered once the log knows them; the registry got the persisted id imported before.
+        payloadType ??= PayloadTypes.GetOrRegister<T>();
         return true;
+    }
+
+    private sealed class PersistedTypeMap
+    {
+        public PersistedTypeMap(LogPayloadTypeMap map, long fileLength)
+        {
+            Map = map;
+            FileLength = fileLength;
+        }
+
+        public LogPayloadTypeMap Map { get; }
+        public long FileLength { get; }
+    }
+
+    // Snapshot of the log's types.map; replaced (never mutated) when the writer added types.
+    private PersistedTypeMap persistedTypes;
+
+    private bool TryGetPersistedTypeId(string name, out ushort typeId)
+    {
+        var snapshot = Volatile.Read(ref persistedTypes);
+        // Persisted ids never change, so a hit needs no file access.
+        if (snapshot != null && snapshot.Map.TryGetId(name, out typeId)) return true;
+        return RefreshPersistedTypes(snapshot).Map.TryGetId(name, out typeId);
+    }
+
+    private static readonly PersistedTypeMap NoTypeMap = new PersistedTypeMap(new LogPayloadTypeMap(), 0);
+    private const int TypeMapLoadAttempts = 10;
+
+    private PersistedTypeMap RefreshPersistedTypes(PersistedTypeMap current)
+    {
+        // The map file is append-only (ids are never removed or reused), so an unchanged file length means an unchanged map
+        // and a miss costs one file system stat.
+        var info = new FileInfo(Path.Combine(Directory, LogPayloadTypeMap.FileName));
+        if (current != null && info.Exists && current.FileLength == info.Length) return current;
+        // Once created, the map is never replaced or removed, and the writer creates it before the first entry. So if it existed
+        // before or the log has entries, a missing map is transient (e.g. delayed visibility on a share) or the log is damaged.
+        // Silently returning no types would make followers like MessageLogReader skip entries.
+        bool mustExist = info.Exists || (current != null && current.FileLength > 0);
+        for (int attempt = 1; ; attempt++)
+        {
+            try
+            {
+                if (LogPayloadTypeMap.TryLoadExisting(Directory, out var map, out long length))
+                {
+                    var loaded = new PersistedTypeMap(map, length);
+                    PayloadTypes.ImportTypeIds(map);
+                    Interlocked.CompareExchange(ref persistedTypes, loaded, current);
+                    return loaded;
+                }
+                if (!mustExist && !(mustExist = HasEntries())) return current ?? NoTypeMap;
+            }
+            catch (Exception e) when ((e is IOException || e is UnauthorizedAccessException) && attempt < TypeMapLoadAttempts)
+            {
+                // Transient, e.g. a sharing conflict with another tool holding the file.
+            }
+            if (attempt >= TypeMapLoadAttempts) throw new IOException($"The type map '{LogPayloadTypeMap.FileName}' of the log in '{Directory}' is missing.");
+            Thread.Sleep(attempt);
+        }
+    }
+
+    // Any segment but the newest one has entries: a writer only rolls over after writing to the active segment.
+    private bool HasEntries()
+    {
+        var end = GetEndId();
+        return end.EntryIndex > 0 || GetSegmentList().Sequences.Length > 1;
     }
 
     /// <summary>
@@ -170,6 +332,9 @@ public sealed partial class LogReader : ILogReader
         long remaining = query.Limit ?? long.MaxValue;
         DateTime? from = query.From?.ToUniversalTime();
         DateTime? to = query.To?.ToUniversalTime();
+        LogEntryId fromId = query.FromId ?? default;
+        LogEntryId? toId = query.ToId;
+        if (toId.HasValue && toId.Value <= fromId) yield break;
         // Filter for the schema of the last summary; consecutive segments usually share one schema instance.
         LogIndexSchema summarySchema = null;
         SegmentFilter summaryFilter = null;
@@ -182,6 +347,7 @@ public sealed partial class LogReader : ILogReader
                 cancellationToken.ThrowIfCancellationRequested();
                 int listIndex = query.Reverse ? sequences.Length - 1 - s : s;
                 uint sequence = sequences[listIndex];
+                if (sequence < fromId.SegmentSequence || (toId.HasValue && !IsBelow(sequence, 0, toId.Value))) continue;
                 // Closed segments whose summary rules out a match are skipped without opening their files.
                 var summary = segments.Summaries?[listIndex];
                 if (summary != null)
@@ -210,11 +376,17 @@ public sealed partial class LogReader : ILogReader
                     uint count = handle.GetCount();
                     if (count == 0) continue;
 
+                    // Id bounds map directly to entry indexes.
+                    uint idStart = sequence == fromId.SegmentSequence ? Math.Min(fromId.EntryIndex, count) : 0;
+                    uint idEnd = toId.HasValue && sequence == toId.Value.SegmentSequence ? Math.Min(toId.Value.EntryIndex, count) : count;
+                    if (idStart >= idEnd) continue;
                     // The writer keeps timestamps non-decreasing within a segment, so time bounds can be binary searched.
                     // If a probe read fails, the full range is scanned; the filter still checks timestamps.
                     uint start = 0, end = count;
                     if (from.HasValue && !handle.TryFindFirstAtOrAfter(from.Value, count, cursor.GetProbeBuffer(handle.Schema.RecordSize), out start)) start = 0;
                     if (to.HasValue && !handle.TryFindFirstAtOrAfter(to.Value, count, cursor.GetProbeBuffer(handle.Schema.RecordSize), out end)) end = count;
+                    start = Math.Max(start, idStart);
+                    end = Math.Min(end, idEnd);
                     // Blocks whose zone map summary rules out a match are skipped without reading their index records.
                     var zoneMap = filter.UsesZoneMap ? handle.GetZoneMap(count, mayBeActive: sequence == sequences[sequences.Length - 1]) : null;
                     if (start < end && filter.HasMonotonicFilters)
@@ -251,6 +423,8 @@ public sealed partial class LogReader : ILogReader
             Volatile.Write(ref cachedCursor, cursor);
         }
     }
+
+    private static bool IsBelow(uint sequence, uint entryIndex, LogEntryId bound) => new LogEntryId(sequence, entryIndex) < bound;
 
     private static bool Contains(IReadOnlyList<ushort> list, ushort value)
     {

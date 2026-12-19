@@ -17,5 +17,5 @@ Parent: [log-storage.md](../log-storage.md)
 
 ### Later
 - Bloom filters per segment/block for `Handle`/`Hash` fields (extends zone maps).
-- Live tailing reader (catch-up from id, then follow new entries). Only useful where direct MessageFlow isn't enough: late-joining or restarting consumers that must replay without gaps/duplicates, consumers in other processes, or consumers that are slower than the producer and need a durable buffer.
+- ✅ Live tailing reader (catch-up from id, then follow new entries), also from other processes: `LogReader.GetEndId` / `WaitForEntriesAsync`, `MessageLogReader<T>` storage mode (see [13-messageflow.md](13-messageflow.md)). Only useful where direct MessageFlow isn't enough: late-joining or restarting consumers that must replay without gaps/duplicates, consumers in other processes, or consumers that are slower than the producer and need a durable buffer.
 - Further compaction strategies (e.g. keep latest per key).

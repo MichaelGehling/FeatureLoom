@@ -165,6 +165,15 @@ public sealed class LogQuery
     /// <summary>Exclusive upper time bound.</summary>
     public DateTime? To { get; set; }
 
+    /// <summary>
+    /// Inclusive lower id bound. Ids need not exist: <c>new LogEntryId(last.SegmentSequence, last.EntryIndex + 1)</c> continues after <c>last</c>.
+    /// Ids are per log; <see cref="MultiLogReader"/> applies the bound to each log.
+    /// </summary>
+    public LogEntryId? FromId { get; set; }
+
+    /// <summary>Exclusive upper id bound (e.g. <see cref="LogReader.GetEndId"/>). Ids are per log, like <see cref="FromId"/>.</summary>
+    public LogEntryId? ToId { get; set; }
+
     /// <summary>Flag bits that must all be set.</summary>
     public ulong RequiredFlags { get; set; }
 

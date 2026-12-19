@@ -10,13 +10,14 @@ using FeatureLoom.Helpers;
 namespace FeatureLoom.LogStorage;
 
 /// <summary>
-/// Default file-based log writer. Exactly one writer per log folder.
+/// Default file-based log writer. Exactly one writer per log folder (enforced via <see cref="WriterLockFileName"/>); any number of
+/// <see cref="LogReader"/>s, also in other processes, may read concurrently.
 /// </summary>
 /// <remarks>
 /// <list type="bullet">
 /// <item>On open, the current schema is persisted as <c>schema.def</c>; if the active segment was written with a different
 /// schema, a new segment is started (the schema only changes at rollover).</item>
-/// <item>Append order: resolve payload type, persist <c>types.map</c> if new type ids were assigned, write the segment record,
+/// <item>Append order: resolve payload type, append new type ids to <c>types.map</c>, write the segment record,
 /// then the index record. All encoding and validation happens before anything is written.</item>
 /// <item>The index timestamp is forced monotonic (never smaller than the previous entry) so time queries can binary search;
 /// the full record header keeps the original timestamp.</item>
@@ -75,6 +76,7 @@ public sealed partial class LogWriter : ILogWriter
     /// (create it with <see cref="LogPayloadTypeMap.Load"/>).
     /// </param>
     /// <exception cref="ArgumentException">Options and payload types don't match or the type map is inconsistent with the log folder.</exception>
+    /// <exception cref="InvalidOperationException">Another writer (of this or another process) has the log open; see <see cref="WriterLockFileName"/>.</exception>
     /// <exception cref="NotSupportedException">The schema uses features that are not implemented yet.</exception>
     public LogWriter(LogStorageOptions options, LogPayloadTypeRegistry payloadTypes)
     {
@@ -96,13 +98,14 @@ public sealed partial class LogWriter : ILogWriter
         InitHandleFields();
 
         System.IO.Directory.CreateDirectory(directory);
+        writerLock = AcquireWriterLock(directory);
         segmentListChanges = LogSegmentListChanges.Get(directory);
-        VerifyTypeMap();
-        logId = LogSchemaFile.TryLoad(directory, out var storedSchema, out var storedId) ? storedId : Guid.NewGuid();
-        if (storedSchema == null || !LogIndexSchemaCodec.AreEqual(storedSchema, schema)) LogSchemaFile.Write(directory, schema, logId);
-
         try
         {
+            VerifyTypeMap();
+            logId = LogSchemaFile.TryLoad(directory, out var storedSchema, out var storedId) ? storedId : Guid.NewGuid();
+            if (storedSchema == null || !LogIndexSchemaCodec.AreEqual(storedSchema, schema)) LogSchemaFile.Write(directory, schema, logId);
+
             OpenActiveSegment();
             ReplayZeroingJournal();
         }
@@ -110,7 +113,27 @@ public sealed partial class LogWriter : ILogWriter
         {
             CloseStreams();
             CloseHandleTable();
+            writerLock.Dispose();
             throw;
+        }
+    }
+
+    /// <summary>File in the log folder that the active writer holds open exclusively, see <see cref="LogWriter(LogStorageOptions, LogPayloadTypeRegistry)"/>.</summary>
+    public const string WriterLockFileName = "writer.lock";
+
+    // Held open with FileShare.None for the writer's lifetime. The OS releases it when the process ends, even after a crash,
+    // so a stale file never blocks a new writer. On Unix .NET maps FileShare.None to an exclusive advisory lock (flock).
+    private readonly FileStream writerLock;
+
+    private static FileStream AcquireWriterLock(string directory)
+    {
+        try
+        {
+            return new FileStream(Path.Combine(directory, WriterLockFileName), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 1);
+        }
+        catch (IOException e)
+        {
+            throw new InvalidOperationException($"The log in '{directory}' is already opened by another {nameof(LogWriter)} (in this or another process). A log supports a single writer and any number of readers.", e);
         }
     }
 
@@ -330,6 +353,8 @@ public sealed partial class LogWriter : ILogWriter
             CloseStreams();
             CloseHandleTable();
             payloadStream.Dispose();
+            // Released last, so a new writer never sees files still being closed.
+            writerLock.Dispose();
         }
     }
 
@@ -531,6 +556,8 @@ public sealed partial class LogWriter : ILogWriter
         segmentStream.Flush(toDisk);
         indexStream.Flush(toDisk);
         FlushZoneMap(toDisk);
+        // Wakes readers of this process waiting for new entries.
+        segmentListChanges.NotifyWritten();
     }
 
     private static void TryTruncate(FileStream stream, long length)

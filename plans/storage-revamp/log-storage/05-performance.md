@@ -82,7 +82,7 @@ Primary design goal: high throughput, minimal allocations on append and query ho
 | `ColdCountBatch` (new reader + registry per call) | 148.7 ms / 1.4 MB | 4.4 ms / 633 KB |
 - Without summaries a warm reader still checks every segment (cached handles + zone maps, ~2.5 µs/segment); a cold reader has to open all of them (~1.4 ms/segment: four file opens of ~0.16 ms each, header parse, zone map load, time binary search).
 - Cold remainder (probe, net10): ~0.6 ms / 463 KB is the `LogPayloadTypeRegistry` with the default `JsonLogEntryCodec` (one `JsonSerializer` + one `JsonDeserializer` per payload type, LOH buffers); the rest is opening the matching and the active segment.
-- Open levers: `SegmentHandle.TryOpen` opens the index file twice (a `FileStream` for the header plus the read handle); `JsonLogEntryCodec` could create its serializer / deserializer lazily (readers never encode, writers never decode).
+- Cold-open levers done: `SegmentHandle.TryOpen` opens the index file once (header read through the read handle, 1 KB first read, second read only for larger headers); `JsonLogEntryCodec` creates serializer / deserializer lazily (settings are compiled on first use, not in the constructor). `ColdCountBatch` (net10, short job) before -> after: Summaries=False 140.5 ms / 1,353 KB -> 106.1 ms / 557 KB; Summaries=True 4.03 ms / 619 KB -> 3.23 ms / 158 KB.
 
 ### Buffer / pooling tool choice (FeatureLoom first)
 If a needed helper is missing (e.g. pooled `MemoryStream`, bit set, span-based binary field reader/writer, large-buffer pool), build it as a **general reusable helper** in the fitting FeatureLoom namespace (`FeatureLoom.Helpers`, `FeatureLoom.Collections`, `FeatureLoom.Extensions`), with its own XML docs and tests; not as storage-internal code.

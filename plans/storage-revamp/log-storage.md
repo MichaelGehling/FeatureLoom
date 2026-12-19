@@ -19,6 +19,7 @@ Embedded, file-based append-only log: segment files with framed records plus a f
 | [10-compression.md](log-storage/10-compression.md) | Sub-plan: block-wise segment compression (embedded block table, GZip default, optional Zstandard) |
 | [11-handle-fields.md](log-storage/11-handle-fields.md) | Sub-plan (done): `Handle` fields with per-log lookup table (`handles.tbl`), overflow handle, predicate filters |
 | [12-secure-delete.md](log-storage/12-secure-delete.md) | Sub-plan (done): secure delete zeroing with pending-zeroing journal (`zeroing.jnl`) |
+| [13-messageflow.md](log-storage/13-messageflow.md) | Sub-plan (done): `MessageLog<T>` / `MessageLogReader<T>` on LogStorage, single writer with parallel reader processes |
 | [FileFormats.md](../../FeatureLoom.Core/LogStorage/FileFormats.md) | Reference: byte-level specification of all files of a log folder (kept next to the code) |
 
 ## Steps and status
@@ -32,16 +33,16 @@ Status: ✅ done, 🟡 partly done, ⬜ open.
 6. 🟡 Recovery of torn tails on open. Open: index rebuild from the segment.
 7. 🟡 Lifecycle: rotation done. Open: carry-forward entries, compaction (id-stable), block-wise compression ([10-compression.md](log-storage/10-compression.md)), retention (reader-safe); `LogRetentionPolicy` / `LogMaintenancePolicy` options exist but are not used yet.
 7a. ⬜ Archiving: snapshot API, retention `MoveTo`, read-only open of archive folders.
-7b. 🟡 MessageFlow: `LogWriterSink` done. Open: "flushed up to id" notifications.
+7b. ✅ MessageFlow: `LogWriterSink`, `MessageLog<T>` / `MessageLogReader<T>` backed by a log incl. position store, one writer process with parallel reader processes ([13-messageflow.md](log-storage/13-messageflow.md)). Open (optional): cross-process wake-up without polling, "flushed up to id" notifications.
 8. 🟡 Tests: implemented parts covered (round trips, queries, multi-log merge, recovery, concurrency, read-ahead, segment list refresh, zone maps, monotonic fields, segment summaries, handle fields incl. lookup table overflow and repair, secure delete incl. journal replay). Open: compression/retention limits, snapshot/archive round trip, randomized crash tests (see [overview.md](overview.md)).
 9. 🟡 Benchmarks: append (`LogWriterAppendBenchmark`, `LogWriterCpuBenchmark`) and query (`LogReaderQueryBenchmark`, `LogReaderCpuBenchmark`, `LogReaderZoneMapBenchmark`, `LogReaderSegmentSummaryBenchmark`, `LogHandleFieldBenchmark`) done. Open: compressed segments, multi-log merge.
 10. ⬜ Skill file `.github/skills/storage`.
 
 ## Next
-1. Cold-open costs (see [05-performance.md](log-storage/05-performance.md)): single index file open in `SegmentHandle.TryOpen`, lazy serializer / deserializer in `JsonLogEntryCodec`.
+1. Commit the MessageFlow / multi-process work; then block-wise compression ([10-compression.md](log-storage/10-compression.md)) or retention.
 
 ## Non-goals / limitations
-- Single writer process per log; no replication, partitioning or HA.
+- Single writer process per log (enforced by `writer.lock`; readers may run in other processes on the same machine); no replication, partitioning or HA.
 - Embedded API only; no network protocol, query language or general aggregations beyond index-only queries.
 - Non-monotonic field filters are scans (mitigated by zone maps, later bloom filters).
 - Batched flush can lose the last unflushed batch on crash; no cross-log transactions, no exactly-once.

@@ -10,7 +10,7 @@ namespace FeatureLoom.LogStorage;
 /// Persisted name-to-id map of the payload types of a log (file <see cref="FileName"/> in the log folder).
 /// Ids are assigned once per name and never reused, so stored entries keep their meaning even if
 /// registration order changes or types are no longer registered.
-/// <para>Binary layout: magic "FLTM" | u16 version | u16 count | per entry: u16 id, u16 name length, UTF-8 name | u32 CRC32.</para>
+/// <para>Binary layout (append-only): magic "FLTM" | u16 version | u16 reserved | per entry: u16 id, u16 name length, UTF-8 name, u32 CRC-32C over the entry.</para>
 /// </summary>
 public sealed class LogPayloadTypeMap
 {
@@ -18,7 +18,8 @@ public sealed class LogPayloadTypeMap
     public const string FileName = "types.map";
 
     /// <summary>Current format version.</summary>
-    public const ushort CurrentVersion = 1;
+    /// <remarks>Version 2: append-only with a checksum per entry, so the file is never replaced while readers load it.</remarks>
+    public const ushort CurrentVersion = 2;
 
     private static readonly byte[] Magic = { (byte)'F', (byte)'L', (byte)'T', (byte)'M' };
 
@@ -65,83 +66,186 @@ public sealed class LogPayloadTypeMap
         if (id >= nextId) nextId = id + 1;
     }
 
-    /// <summary>Serializes the map and resets <see cref="IsDirty"/>.</summary>
+    private const int HeaderSize = 8;
+    private const int EntryOverhead = 8;
+
+    /// <summary>Serializes the map (header and all entries) and resets <see cref="IsDirty"/>.</summary>
     public byte[] ToBytes()
     {
+        var bytes = Encode(true, new List<KeyValuePair<string, ushort>>(idsByName));
+        IsDirty = false;
+        return bytes;
+    }
+
+    private static byte[] Encode(bool withHeader, List<KeyValuePair<string, ushort>> entries)
+    {
         var utf8 = Encoding.UTF8;
-        int size = Magic.Length + 2 + 2 + 4;
-        foreach (var pair in idsByName) size += 4 + utf8.GetByteCount(pair.Key);
+        int size = withHeader ? HeaderSize : 0;
+        foreach (var pair in entries)
+        {
+            int length = utf8.GetByteCount(pair.Key);
+            if (length > ushort.MaxValue) throw new InvalidOperationException($"Payload type name '{pair.Key}' is too long.");
+            size += EntryOverhead + length;
+        }
 
         var buffer = new byte[size];
-        Array.Copy(Magic, buffer, Magic.Length);
-        int pos = Magic.Length;
-        LittleEndian.WriteUInt16(buffer, pos, CurrentVersion); pos += 2;
-        LittleEndian.WriteUInt16(buffer, pos, (ushort)idsByName.Count); pos += 2;
-        foreach (var pair in idsByName)
+        int pos = 0;
+        if (withHeader)
+        {
+            // Bytes 6..7 are reserved (0).
+            Array.Copy(Magic, buffer, Magic.Length);
+            LittleEndian.WriteUInt16(buffer, Magic.Length, CurrentVersion);
+            pos = HeaderSize;
+        }
+        foreach (var pair in entries)
         {
             int length = utf8.GetBytes(pair.Key, 0, pair.Key.Length, buffer, pos + 4);
-            if (length > ushort.MaxValue) throw new InvalidOperationException($"Payload type name '{pair.Key}' is too long.");
             LittleEndian.WriteUInt16(buffer, pos, pair.Value);
             LittleEndian.WriteUInt16(buffer, pos + 2, (ushort)length);
-            pos += 4 + length;
+            int end = pos + 4 + length;
+            LittleEndian.WriteUInt32(buffer, end, Crc32C.Compute(buffer, pos, end - pos));
+            pos = end + 4;
         }
-        LittleEndian.WriteUInt32(buffer, pos, Crc32.Compute(buffer, 0, pos));
-        IsDirty = false;
         return buffer;
     }
 
-    /// <summary>Parses a serialized map.</summary>
-    /// <exception cref="InvalidDataException">The data is corrupt, truncated or of an unsupported version.</exception>
+    /// <summary>Parses a serialized map. Entries from the first incomplete or invalid one on (a torn append) are ignored.</summary>
+    /// <exception cref="InvalidDataException">The header is missing, corrupt or of an unsupported version, or entries are duplicated.</exception>
     public static LogPayloadTypeMap Parse(byte[] data)
     {
         if (data == null) throw new ArgumentNullException(nameof(data));
-        int headerSize = Magic.Length + 4;
-        if (data.Length < headerSize + 4) throw new InvalidDataException("Type map is truncated.");
+        return Parse(data, out _);
+    }
+
+    /// <param name="data">Serialized map.</param>
+    /// <param name="validLength">Length of the header and the valid entries; anything behind is a torn tail.</param>
+    private static LogPayloadTypeMap Parse(byte[] data, out int validLength)
+    {
+        if (data.Length < HeaderSize) throw new InvalidDataException("Type map is truncated.");
         for (int i = 0; i < Magic.Length; i++)
         {
             if (data[i] != Magic[i]) throw new InvalidDataException("Not a type map.");
         }
-        int crcPos = data.Length - 4;
-        if (Crc32.Compute(data, 0, crcPos) != LittleEndian.ReadUInt32(data, crcPos)) throw new InvalidDataException("Type map checksum mismatch.");
-        int pos = Magic.Length;
-        ushort version = LittleEndian.ReadUInt16(data, pos); pos += 2;
+        ushort version = LittleEndian.ReadUInt16(data, Magic.Length);
         if (version != CurrentVersion) throw new InvalidDataException($"Unsupported type map version {version}.");
-        int count = LittleEndian.ReadUInt16(data, pos); pos += 2;
 
         var map = new LogPayloadTypeMap();
-        for (int i = 0; i < count; i++)
+        int pos = HeaderSize;
+        while (pos + EntryOverhead <= data.Length)
         {
-            if (pos + 4 > crcPos) throw new InvalidDataException("Type map is truncated.");
-            ushort id = LittleEndian.ReadUInt16(data, pos);
             int length = LittleEndian.ReadUInt16(data, pos + 2);
-            pos += 4;
-            if (pos + length > crcPos) throw new InvalidDataException("Type map is truncated.");
-            string name = Encoding.UTF8.GetString(data, pos, length);
-            pos += length;
+            int end = pos + 4 + length;
+            if (end + 4 > data.Length || Crc32C.Compute(data, pos, end - pos) != LittleEndian.ReadUInt32(data, end)) break;
+            ushort id = LittleEndian.ReadUInt16(data, pos);
+            string name = Encoding.UTF8.GetString(data, pos + 4, length);
             if (map.idsByName.ContainsKey(name) || map.namesById.ContainsKey(id)) throw new InvalidDataException("Type map contains duplicate entries.");
             map.Add(name, id);
+            pos = end + 4;
         }
-        if (pos != crcPos) throw new InvalidDataException("Type map size mismatch.");
+        validLength = pos;
         return map;
     }
 
     /// <summary>Loads the map from <paramref name="directory"/>; returns an empty map if the file does not exist.</summary>
-    public static LogPayloadTypeMap Load(string directory)
+    public static LogPayloadTypeMap Load(string directory) => TryLoadExisting(directory, out var map, out _) ? map : new LogPayloadTypeMap();
+
+    /// <summary>Loads the map from <paramref name="directory"/>; false if the file does not exist.</summary>
+    /// <param name="directory">Log folder.</param>
+    /// <param name="map">The loaded map.</param>
+    /// <param name="validLength">
+    /// Length of the valid part of the file. The file only grows, so a different file length means changed content
+    /// (an appended entry, or completion of an entry that was torn while loading).
+    /// </param>
+    internal static bool TryLoadExisting(string directory, out LogPayloadTypeMap map, out long validLength)
     {
-        string path = Path.Combine(directory, FileName);
-        return File.Exists(path) ? Parse(File.ReadAllBytes(path)) : new LogPayloadTypeMap();
+        byte[] data;
+        try
+        {
+            // Read|Write|Delete sharing: the writer appends while readers (also of other processes) load the map.
+            using (var stream = new FileStream(Path.Combine(directory, FileName), FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1))
+            {
+                data = ReadAll(stream);
+            }
+        }
+        catch (Exception e) when (e is FileNotFoundException || e is DirectoryNotFoundException)
+        {
+            map = null;
+            validLength = 0;
+            return false;
+        }
+        map = Parse(data, out int length);
+        validLength = length;
+        return true;
+    }
+
+    private static byte[] ReadAll(FileStream stream)
+    {
+        // Reads up to the length seen when starting: an entry appended meanwhile is read with the next load.
+        var data = new byte[stream.Length];
+        int read = 0;
+        while (read < data.Length)
+        {
+            int n = stream.Read(data, read, data.Length - read);
+            if (n == 0) break;
+            read += n;
+        }
+        if (read < data.Length) Array.Resize(ref data, read);
+        return data;
+    }
+
+    /// <summary>Adds an entry of the persisted map unless its name or id is already mapped. Does not set <see cref="IsDirty"/>.</summary>
+    internal bool TryImport(string name, ushort id)
+    {
+        if (idsByName.ContainsKey(name) || namesById.ContainsKey(id)) return false;
+        Add(name, id);
+        return true;
     }
 
     /// <summary>
-    /// Writes the map to <paramref name="directory"/> via a temp file and replace, so a crash never leaves a torn map.
+    /// Persists the map to <paramref name="directory"/>: creates the file, or appends the entries it lacks.
     /// Must happen before the first entry with a newly assigned id is written.
     /// </summary>
+    /// <remarks>
+    /// The file is append-only, so readers (also of other processes) can load it at any time: it is never replaced or missing once
+    /// created, and an entry being appended is ignored until it is complete. A new file is created via a temp file and rename, so it
+    /// never appears without its header. A torn tail of an interrupted append is truncated before appending.
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">The file maps a name differently or contains names unknown to this map.</exception>
     public void Write(string directory)
     {
         string path = Path.Combine(directory, FileName);
-        string tempPath = path + ".tmp";
-        File.WriteAllBytes(tempPath, ToBytes());
-        if (File.Exists(path)) File.Replace(tempPath, path, null);
-        else File.Move(tempPath, path);
+        if (!File.Exists(path))
+        {
+            string tempPath = path + ".tmp";
+            File.WriteAllBytes(tempPath, ToBytes());
+            File.Move(tempPath, path);
+            return;
+        }
+
+        using (var stream = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete, 1))
+        {
+            var persisted = Parse(ReadAll(stream), out int validLength);
+            foreach (var pair in persisted.idsByName)
+            {
+                // Appending must never contradict the file: ids are only assigned by a map containing all persisted entries.
+                if (!idsByName.TryGetValue(pair.Key, out ushort id) || id != pair.Value)
+                    throw new InvalidOperationException($"'{path}' maps payload type '{pair.Key}' differently. Create the map with {nameof(Load)}.");
+            }
+            var missing = new List<KeyValuePair<string, ushort>>();
+            foreach (var pair in idsByName)
+            {
+                if (!persisted.idsByName.ContainsKey(pair.Key)) missing.Add(pair);
+            }
+            if (stream.Length > validLength) stream.SetLength(validLength);
+            if (missing.Count > 0)
+            {
+                missing.Sort((a, b) => a.Value.CompareTo(b.Value));
+                var bytes = Encode(false, missing);
+                stream.Position = validLength;
+                stream.Write(bytes, 0, bytes.Length);
+                stream.Flush(true);
+            }
+        }
+        IsDirty = false;
     }
 }

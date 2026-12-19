@@ -38,9 +38,9 @@ public partial class LogReaderTests : IDisposable
         typeIdSize: 1,
         headerMode: headerMode);
 
-    private LogPayloadTypeRegistry CreateRegistry(LogIndexSchema schema)
+    private LogPayloadTypeRegistry CreateRegistry(LogIndexSchema schema, string logDirectory = null)
     {
-        var registry = new LogPayloadTypeRegistry(schema, LogPayloadTypeMap.Load(directory));
+        var registry = new LogPayloadTypeRegistry(schema, LogPayloadTypeMap.Load(logDirectory ?? directory));
         if (!registry.TryGet<Msg>(out _))
         {
             var type = new LogPayloadType<Msg>(name: "msg")
@@ -165,6 +165,56 @@ public partial class LogReaderTests : IDisposable
         Assert.False((await reader.TryReadAsync<Msg>(otherId)).found);
         Assert.False((await reader.TryReadAsync<Msg>(new LogEntryId(id.SegmentSequence, 99))).found);
         Assert.False((await reader.TryReadAsync<Msg>(new LogEntryId(99, 0))).found);
+    }
+
+    // Long flag names make the index header larger than the reader's first header read (1 KB).
+    private static LogIndexSchema CreateLargeHeaderSchema() => new LogIndexSchema(
+        flagNames: new[] { "error" }.Concat(Enumerable.Range(0, LogIndexSchema.MaxUserFlags - 1).Select(i => $"flag-with-a-rather-long-descriptive-name-{i:D2}")).ToArray(),
+        fields: new[] { new LogFieldDefinition("level", LogFieldKind.Raw, 1), new LogFieldDefinition("user", LogFieldKind.Hash, 4) },
+        typeIdSize: 1,
+        headerMode: LogHeaderMode.Full);
+
+    [Fact]
+    public async Task Query_ReadsIndexHeaderLargerThanFirstRead()
+    {
+        var schema = CreateLargeHeaderSchema();
+        Assert.True(new LogIndexFileHeader(schema, 1, T0, false).ToBytes().Length > 1024);
+        LogEntryId id;
+        using (var writer = CreateWriter(schema))
+        {
+            writer.Append(new Msg { Time = T0, Level = 1, User = "a" });
+            id = writer.Append(new Msg { Time = T0.AddSeconds(1), Level = 5, User = "b" });
+        }
+        using var reader = CreateReader(schema);
+        Assert.Equal(new[] { 1, 5 }, (await reader.QueryAsync<Msg>(new LogQuery())).Select(e => e.Payload.Level));
+        // "error" is the first user flag (Level > 3).
+        Assert.Equal(1, await reader.CountAsync(new LogQuery { RequiredFlags = 1UL << LogReservedFlags.Count }));
+        Assert.Equal(5, (await reader.TryReadAsync<Msg>(id)).entry.Payload.Level);
+    }
+
+    [Theory]
+    [InlineData("truncatedPrefix")]
+    [InlineData("truncatedHeader")]
+    [InlineData("checksum")]
+    [InlineData("hugeSize")]
+    public async Task Query_CorruptIndexHeader_Throws(string corruption)
+    {
+        var schema = CreateLargeHeaderSchema();
+        using (var writer = CreateWriter(schema)) writer.Append(new Msg { Time = T0, Level = 1, User = "a" });
+        string indexFile = Assert.Single(Directory.GetFiles(directory, LogSegmentFiles.IndexSearchPattern));
+        var bytes = File.ReadAllBytes(indexFile);
+        switch (corruption)
+        {
+            case "truncatedPrefix": bytes = bytes.Take(5).ToArray(); break;
+            // Cut inside the header but behind the first read, so the second read comes up short.
+            case "truncatedHeader": bytes = bytes.Take(1500).ToArray(); break;
+            case "checksum": bytes[1200] ^= 0xFF; break;
+            case "hugeSize": BitConverter.GetBytes(uint.MaxValue).CopyTo(bytes, 6); break;
+        }
+        File.WriteAllBytes(indexFile, bytes);
+
+        using var reader = CreateReader(schema);
+        await Assert.ThrowsAsync<InvalidDataException>(() => reader.CountAsync(new LogQuery()));
     }
 
     [Fact]

@@ -1,7 +1,7 @@
 # LogStorage – File Formats
 
 Reference for all files of a log folder written by `LogWriter` and read by `LogReader`. Describes the formats as implemented
-(index format version 2, all other files version 1). Code references are in `FeatureLoom.Core/LogStorage`.
+(index file and type map format version 2, all other files version 1). Code references are in `FeatureLoom.Core/LogStorage`.
 
 ## 1. Conventions
 
@@ -13,7 +13,7 @@ Reference for all files of a log folder written by `LogWriter` and read by `LogR
 - **GUIDs** (log id, file id): 16 bytes in .NET `Guid.ToByteArray()` order (first three groups little-endian, last 8 bytes as written).
 - **Checksums**:
   - **CRC-32** (IEEE 802.3, reflected polynomial `0xEDB88320`, as zip/gzip/PNG): file headers and small whole-file formats.
-  - **CRC-32C** (Castagnoli, reflected polynomial `0x82F63B78`): records and entries (segment records, zone map entries, summary entries, lookup table entries).
+  - **CRC-32C** (Castagnoli, reflected polynomial `0x82F63B78`): records and entries (segment records, zone map entries, summary entries, lookup table entries, type map entries).
   - Both use the standard init `0xFFFFFFFF` and final XOR `0xFFFFFFFF`. A checksum always covers all preceding bytes of its header/entry unless stated otherwise.
 - **Magic numbers** are 4 ASCII characters stored in file order (as u32 little-endian, e.g. `"FLIX"` = `0x58494C46`).
 - **Versions**: every file carries a u16 version. Readers reject unknown versions: for mandatory files with an error, for optional accelerator files by ignoring the file.
@@ -25,14 +25,15 @@ One folder per log; a log is fully self-contained in its folder.
 | File | Required | Content |
 |---|---|---|
 | `schema.def` | yes | Current schema and log id ([§4](#4-schemadef--schema-file)) |
-| `types.map` | yes (written before the first entry of a newly registered type) | Payload type name ↔ id ([§5](#5-typesmap--payload-type-map)) |
+| `types.map` | yes (created before the first entry; append-only) | Payload type name ↔ id ([§5](#5-typesmap--payload-type-map)) |
 | `segment.<seq>.<start>.log` | yes | Segment file: framed payload records ([§6](#6-log--segment-file)) |
 | `segment.<seq>.<start>.idx` | yes | Index file of the segment: header + fixed-size records ([§7](#7-idx--index-file)) |
 | `segment.<seq>.<start>.zmp` | no (accelerator) | Zone map: block summaries of the index ([§8](#8-zmp--zone-map-file)) |
 | `segments.sum` | no (accelerator) | One summary per closed segment ([§9](#9-segmentssum--segment-summary-file)) |
 | `handles.tbl` | yes, if the schema has `Handle` fields | Lookup table: source value ↔ handle ([§10](#10-handlestbl--lookup-table-file)) |
 | `zeroing.jnl` | transient | Pending-zeroing journal of a secure delete in progress ([§6.6](#66-zeroed-records-secure-delete)); replayed and deleted on open |
-| `schema.def.tmp`, `types.map.tmp` | – | Transient files of an atomic replace; can be deleted |
+| `writer.lock` | – | Held open exclusively by the active writer ([§11](#11-write-order-and-recovery)); content unused, may be left behind |
+| `schema.def.tmp`, `types.map.tmp` | – | Transient files of an atomic replace (schema) or creation (type map); can be deleted |
 
 **Segment file names**: `segment.<seq>.<start>.<ext>`
 - `<seq>`: segment sequence, u32, 10 decimal digits with leading zeros (`D10`). Starts at 1, increases by 1 per segment.
@@ -85,17 +86,29 @@ The schema must fill exactly the space up to the CRC. The log id ties all other 
 
 ## 5. `types.map` – payload type map
 
-Persisted name ↔ id map of payload types. Ids are assigned once (from 0, in order of first use) and never reused. Rewritten completely via `types.map.tmp` + atomic replace before the first record with a new id is written. With type id size 0 all records have type id 0.
+Persisted name ↔ id map of payload types. Ids are assigned once (from 0, in order of first use) and never reused. With type id size 0 all records have type id 0.
+
+The file is append-only, so readers (also of other processes) can load it at any time: created via `types.map.tmp` + rename before the first record, it is never replaced or removed afterwards. Entries with new ids are appended (and fsynced) before the first record with such an id is written.
 
 | Offset | Size | Content |
 |---|---|---|
 | 0 | 4 | Magic `"FLTM"` |
-| 4 | 2 | u16 version = 1 |
-| 6 | 2 | u16 entry count |
-| 8 | var | Entries: u16 id, u16 name length, UTF-8 name |
-| end − 4 | 4 | CRC-32 over all preceding bytes |
+| 4 | 2 | u16 version = 2 |
+| 6 | 2 | Reserved (0) |
+| 8 | var | Entries |
 
-Names and ids must be unique; the entries must fill exactly the space up to the CRC.
+Entry:
+
+| Offset | Size | Content |
+|---|---|---|
+| 0 | 2 | u16 type id |
+| 2 | 2 | u16 name length `n` |
+| 4 | n | UTF-8 name |
+| 4 + n | 4 | CRC-32C over the preceding bytes of the entry |
+
+- Names and ids must be unique; duplicates make the file invalid.
+- Loading stops at the first incomplete entry or entry with a checksum mismatch (an append in progress, or torn by a crash). The writer truncates such a tail before appending.
+- Readers detect changes by the file length, since the file only grows.
 
 ## 6. `.log` – segment file
 
@@ -347,7 +360,7 @@ Ordering guarantees the writer relies on:
 | Step | Order |
 |---|---|
 | New segment | `.log` created → `.zmp` header written and flushed → `.idx` created with header and fsynced |
-| New payload type | `types.map` replaced before the first record with the new id |
+| New payload type | `types.map` created or the new entries appended before the first record with the new id |
 | Schema change | `schema.def` replaced when the writer is constructed, before segments are opened; a schema differing from the active segment's starts a new segment |
 | Append | segment record and index record are written (after a new `handles.tbl` entry, if any); zone map entry when a block completes |
 | Rollover | `handles.tbl` fsync → final partial zone map entry → `segments.sum` entry → next segment |
@@ -361,6 +374,13 @@ Recovery of the active (last) segment on open:
 5. Pending-zeroing journal: replayed as described in [§6.6](#66-zeroed-records-secure-delete); this may also zero records of closed segments.
 
 Apart from step 5, closed segments are not modified by recovery.
+
+### Single writer, concurrent readers
+
+- The writer holds `writer.lock` open with exclusive sharing (`FileShare.None`; on Unix an advisory `flock`) for its lifetime; a second writer, in the same or another process, fails to open the log. The OS releases the lock when the process ends, so a left-behind file never blocks a new writer.
+- Readers open all files with read/write/delete sharing and never write. They may run in other processes on the same machine; network shares are not supported for concurrent use (locking and change visibility depend on the share).
+- Readers resolve type ids by name from `types.map` and reload it when it grew. A missing `types.map` is only accepted for a log without entries.
+- Readers find segments created by other processes by the folder's last-write time and by probing for the file of the segment following the newest known one (on Windows the folder time may be updated lazily).
 
 ## 12. Planned changes
 

@@ -309,4 +309,17 @@ public sealed class LogPayloadTypeRegistry
 
     /// <summary>Gets a payload type by its name.</summary>
     public bool TryGet(string name, out LogPayloadType payloadType) => byName.TryGetValue(name, out payloadType);
+
+    /// <summary>
+    /// Adds the entries of the log's persisted map (loaded by a reader) that are unknown to <see cref="TypeMap"/>, so types registered
+    /// later get the log's id. Entries conflicting with ids assigned locally before the writer persisted them are skipped;
+    /// readers resolve ids by name from the persisted map anyway.
+    /// </summary>
+    internal void ImportTypeIds(LogPayloadTypeMap persisted)
+    {
+        using (registerLock.Lock())
+        {
+            foreach (var entry in persisted.Entries) TypeMap.TryImport(entry.Key, entry.Value);
+        }
+    }
 }
