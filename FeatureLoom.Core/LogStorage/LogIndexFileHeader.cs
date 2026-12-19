@@ -54,7 +54,7 @@ public sealed class LogIndexFileHeader
     /// <summary>Reference time; index time offsets are relative to it.</summary>
     public DateTime BaseTime { get; }
 
-    /// <summary>Payloads of deleted entries are zeroed (see <see cref="LogReservedFlags.Deleted"/>).</summary>
+    /// <summary>Segment records of deleted entries are zeroed (see <see cref="LogReservedFlags.Deleted"/>).</summary>
     public bool SecureDelete { get; set; }
 
     /// <summary>Converts a timestamp to an index time offset.</summary>

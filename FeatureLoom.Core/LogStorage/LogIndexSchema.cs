@@ -44,8 +44,9 @@ public enum LogPositionSize : byte
 public static class LogReservedFlags
 {
     /// <summary>
-    /// Entry is deleted. If the segment header marks secure delete, the payload of every deleted entry is (or, after a crash,
-    /// will be during recovery) overwritten with zeros; there is no per-entry "zeroed" flag because zeroing is idempotent.
+    /// Entry is deleted. If the segment header marks secure delete, the segment record of every deleted entry is (or, after a crash,
+    /// will be on the next writer open) overwritten with zeros except its length information; readers never decode such records.
+    /// There is no per-entry "zeroed" flag because zeroing is idempotent. The index record itself keeps its values.
     /// </summary>
     public const ulong Deleted = 1UL << 0;
     /// <summary>Entry was carried forward from a previous segment.</summary>

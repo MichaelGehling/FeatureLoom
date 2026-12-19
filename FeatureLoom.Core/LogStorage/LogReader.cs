@@ -784,9 +784,13 @@ public sealed partial class LogReader : ILogReader
                 LogIndexRecordCodec.ReadTypeId(Schema, chunk, Offset));
         }
 
-        /// <summary>Reads the current record; its payload refers to an internal buffer that is reused by later reads.</summary>
+        /// <summary>
+        /// Reads the current record; its payload refers to an internal buffer that is reused by later reads.
+        /// False for deleted entries of secure-delete segments: their record is (or is about to be) zeroed.
+        /// </summary>
         public bool TryReadRecord(ref LogRecord record)
         {
+            if (Handle.Header.SecureDelete && (LogIndexRecordCodec.ReadFlags(Schema, chunk, Offset) & LogReservedFlags.Deleted) != 0) return false;
             long position = ReadPosition(Offset);
             // Records are contiguous: the next indexed position (or the file end) bounds this record.
             long recordEnd = EntryIndex + 1 < count ? ReadPosition(Offset + recordSize) : Handle.GetSegmentLength();

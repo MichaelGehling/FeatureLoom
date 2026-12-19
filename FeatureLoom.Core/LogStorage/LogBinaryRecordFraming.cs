@@ -279,6 +279,10 @@ public static class LogBinaryRecordFraming
         return status;
     }
 
+    // Number of bytes in front of the meta block (payload length, CRC and meta length); used by secure delete zeroing.
+    internal static LogRecordReadStatus TryGetPrefixSize(LogHeaderMode mode, byte[] buffer, int offset, int count, out int prefixSize) =>
+        ReadPrefix(mode, buffer, offset, count, out _, out _, out prefixSize, out _);
+
     // Reads payload length, CRC and meta length; prefixSize is the number of bytes in front of the meta block.
     private static LogRecordReadStatus ReadPrefix(LogHeaderMode mode, byte[] buffer, int offset, int count, out uint payloadLength, out uint crc, out int prefixSize, out int metaSize)
     {

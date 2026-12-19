@@ -35,8 +35,10 @@ public sealed class LogMaintenancePolicy
     public TimeSpan? CompressAfter { get; set; }
 
     /// <summary>
-    /// Overwrite payloads of deleted entries with zeros. Stored as a segment header setting; when enabled for an existing
-    /// segment, its already deleted entries are zeroed before the setting is persisted.
+    /// Overwrite the segment records (payload, record header and CRC; not the length information) of deleted entries with zeros.
+    /// Stored as a segment header setting: new segments get it from this option, and the first delete in a closed segment without
+    /// the setting zeroes its already deleted entries before the setting is persisted. Once set, a segment keeps it.
+    /// Index values (time, flags, fields) and <c>handles.tbl</c> entries are not zeroed; compressed segments, backups and archives are not reached.
     /// </summary>
     public bool SecureDelete { get; set; }
 }

@@ -32,7 +32,9 @@ namespace FeatureLoom.LogStorage;
 /// <item><see cref="LogFieldKind.Handle"/> fields intern their source values in the log's lookup table (<c>handles.tbl</c>,
 /// see <see cref="LogHandleTableFile"/>). Null and empty sources are stored as handle 0. Values whose handle doesn't fit the field
 /// are stored as the overflow handle (the field's max value); readers verify those against the record header.</item>
-/// <item>Not yet supported: secure delete zeroing, schema growth.</item>
+/// <item>Secure delete (<see cref="LogMaintenancePolicy.SecureDelete"/>): a delete journals the entry id in <c>zeroing.jnl</c>, sets the
+/// deleted flag, zeroes the segment record and removes the journal; an interrupted zeroing is completed on open.</item>
+/// <item>Not yet supported: schema growth.</item>
 /// </list>
 /// Thread-safe; operations are serialized.
 /// </remarks>
@@ -102,6 +104,7 @@ public sealed partial class LogWriter : ILogWriter
         try
         {
             OpenActiveSegment();
+            ReplayZeroingJournal();
         }
         catch
         {
@@ -275,42 +278,16 @@ public sealed partial class LogWriter : ILogWriter
     }
 
     /// <inheritdoc/>
-    /// <remarks>Returns false if the entry does not exist or is already deleted. Payload zeroing (secure delete) is not implemented yet.</remarks>
-    /// <remarks>Waits for queued asynchronous appends first; cancellation applies to that wait, the delete itself is not interrupted.</remarks>
+    /// <remarks>
+    /// Returns false if the entry does not exist or is already deleted. Waits for queued asynchronous appends first; cancellation
+    /// applies to that wait, the delete itself is not interrupted. In secure-delete segments (see <see cref="LogMaintenancePolicy.SecureDelete"/>)
+    /// the segment record is overwritten with zeros, except its length information.
+    /// </remarks>
     public async Task<bool> TryDeleteAsync(LogEntryId id, CancellationToken cancellationToken = default)
     {
         await DrainAsync(cancellationToken).ConfiguredAwait();
         cancellationToken.ThrowIfCancellationRequested();
         return TryDelete(id);
-    }
-
-    private bool TryDelete(LogEntryId id)
-    {
-        using (writeLock.Lock())
-        {
-            CheckNotDisposed();
-            if (id.SegmentSequence == activeHeader.SegmentSequence)
-            {
-                if (id.EntryIndex >= entryCount) return false;
-                bool result = TrySetDeletedFlag(indexStream, activeHeader.Schema, indexHeaderSize, id.EntryIndex);
-                indexStream.Position = indexEnd;
-                FlushStreams();
-                return result;
-            }
-
-            var files = System.IO.Directory.GetFiles(directory, LogSegmentFiles.GetIndexSearchPattern(id.SegmentSequence));
-            if (files.Length != 1) return false;
-            using (var stream = new FileStream(files[0], FileMode.Open, FileAccess.ReadWrite, FileShare.Read))
-            {
-                var header = LogIndexFileHeader.Read(stream);
-                long headerSize = stream.Position;
-                long count = (stream.Length - headerSize) / header.Schema.RecordSize;
-                if (id.EntryIndex >= count) return false;
-                bool result = TrySetDeletedFlag(stream, header.Schema, headerSize, id.EntryIndex);
-                if (options.Flush.FlushToDisk) stream.Flush(true);
-                return result;
-            }
-        }
     }
 
     /// <inheritdoc/>
@@ -526,18 +503,6 @@ public sealed partial class LogWriter : ILogWriter
         indexStream.Write(headerBytes, 0, headerBytes.Length);
         indexStream.Position = indexEnd;
         activeHeader = header;
-    }
-
-    private static bool TrySetDeletedFlag(FileStream stream, LogIndexSchema segmentSchema, long headerSize, uint entryIndex)
-    {
-        var record = new byte[segmentSchema.RecordSize];
-        ReadIndexRecord(stream, headerSize, segmentSchema.RecordSize, entryIndex, record);
-        ulong flags = LogIndexRecordCodec.ReadFlags(segmentSchema, record, 0);
-        if ((flags & LogReservedFlags.Deleted) != 0) return false;
-        LogIndexRecordCodec.WriteFlags(segmentSchema, record, 0, flags | LogReservedFlags.Deleted);
-        stream.Position = headerSize + (long)entryIndex * segmentSchema.RecordSize;
-        stream.Write(record, 0, record.Length);
-        return true;
     }
 
     private static void ReadIndexRecord(FileStream stream, long headerSize, int recordSize, long entryIndex, byte[] record)

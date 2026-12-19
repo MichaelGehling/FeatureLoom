@@ -17,7 +17,8 @@ Embedded, file-based append-only log: segment files with framed records plus a f
 | [08-zone-maps.md](log-storage/08-zone-maps.md) | Sub-plan (done): zone maps (block summaries in a sidecar file) and range filters |
 | [09-segment-summaries.md](log-storage/09-segment-summaries.md) | Sub-plan (done): segment summaries (one zone map entry per closed segment in `segments.sum`) |
 | [10-compression.md](log-storage/10-compression.md) | Sub-plan: block-wise segment compression (embedded block table, GZip default, optional Zstandard) |
-| [11-handle-fields.md](log-storage/11-handle-fields.md) | Sub-plan: `Handle` fields with per-log lookup table (`handles.tbl`), overflow handle, predicate filters |
+| [11-handle-fields.md](log-storage/11-handle-fields.md) | Sub-plan (done): `Handle` fields with per-log lookup table (`handles.tbl`), overflow handle, predicate filters |
+| [12-secure-delete.md](log-storage/12-secure-delete.md) | Sub-plan (done): secure delete zeroing with pending-zeroing journal (`zeroing.jnl`) |
 | [FileFormats.md](../../FeatureLoom.Core/LogStorage/FileFormats.md) | Reference: byte-level specification of all files of a log folder (kept next to the code) |
 
 ## Steps and status
@@ -25,20 +26,19 @@ Status: ✅ done, 🟡 partly done, ⬜ open.
 1. 🟡 Primitives: segment file IO, `Binary` framing with CRC-32C, header modes (`None` / `Minimal` / `Full` / `FullReadable`), flush policy. Open: `Text` framing (optional, low priority).
 2. 🟡 Codecs: `ILogEntryCodec<T>` with `JsonLogEntryCodec<T>` and `DelegateLogEntryCodec<T>`. Open: dedicated text/bytes codecs.
 3. ✅ `LogWriter`: append (sync, async group commit, batch), rotation by size/age, `LogPayloadTypeRegistry` / `types.map`, `schema.def`.
-4. 🟡 Index: fixed-size records, `Raw` / `Hash` / `Handle` / `Ascending` / `Descending` fields, flags, type ids, global entry ids, delete flag. Open: secure delete zeroing. Zone maps (`.zmp` block summaries), segment summaries (`segments.sum`), monotonic field enforcement and `Handle` fields with lookup table (`handles.tbl`, [11-handle-fields.md](log-storage/11-handle-fields.md)) done.
+4. ✅ Index: fixed-size records, `Raw` / `Hash` / `Handle` / `Ascending` / `Descending` fields, flags, type ids, global entry ids, delete flag, secure delete zeroing ([12-secure-delete.md](log-storage/12-secure-delete.md)), zone maps (`.zmp` block summaries), segment summaries (`segments.sum`), monotonic field enforcement, `Handle` fields with lookup table (`handles.tbl`, [11-handle-fields.md](log-storage/11-handle-fields.md)).
 5. 🟡 `LogReader`: forward/reverse queries, field/flag/type/time filters (time and `Ascending` / `Descending` fields via binary search), hash source verification, index-only `CountAsync` / `QueryInfoAsync`, streaming (`QueryStreamAsync`), payload read-ahead, cached segment list, range filters (`LogFieldFilter.ValueRange`), zone-map block skipping, segment skipping via segment summaries, `Handle` source filters and predicate filters (`LogFieldFilter.SourceMatches`). Open: histograms / field value distributions, distinct-value API, batch API with continuation token (D10).
 5a. ✅ `MultiLogReader` (k-way merge across logs).
 6. 🟡 Recovery of torn tails on open. Open: index rebuild from the segment.
 7. 🟡 Lifecycle: rotation done. Open: carry-forward entries, compaction (id-stable), block-wise compression ([10-compression.md](log-storage/10-compression.md)), retention (reader-safe); `LogRetentionPolicy` / `LogMaintenancePolicy` options exist but are not used yet.
 7a. ⬜ Archiving: snapshot API, retention `MoveTo`, read-only open of archive folders.
 7b. 🟡 MessageFlow: `LogWriterSink` done. Open: "flushed up to id" notifications.
-8. 🟡 Tests: implemented parts covered (round trips, queries, multi-log merge, recovery, concurrency, read-ahead, segment list refresh, zone maps, monotonic fields, segment summaries, handle fields incl. lookup table overflow and repair). Open: compression/retention limits, snapshot/archive round trip, randomized crash tests (see [overview.md](overview.md)).
+8. 🟡 Tests: implemented parts covered (round trips, queries, multi-log merge, recovery, concurrency, read-ahead, segment list refresh, zone maps, monotonic fields, segment summaries, handle fields incl. lookup table overflow and repair, secure delete incl. journal replay). Open: compression/retention limits, snapshot/archive round trip, randomized crash tests (see [overview.md](overview.md)).
 9. 🟡 Benchmarks: append (`LogWriterAppendBenchmark`, `LogWriterCpuBenchmark`) and query (`LogReaderQueryBenchmark`, `LogReaderCpuBenchmark`, `LogReaderZoneMapBenchmark`, `LogReaderSegmentSummaryBenchmark`, `LogHandleFieldBenchmark`) done. Open: compressed segments, multi-log merge.
 10. ⬜ Skill file `.github/skills/storage`.
 
 ## Next
-1. Secure delete zeroing (last open index item of step 4).
-2. Cold-open costs (see [05-performance.md](log-storage/05-performance.md)): single index file open in `SegmentHandle.TryOpen`, lazy serializer / deserializer in `JsonLogEntryCodec`.
+1. Cold-open costs (see [05-performance.md](log-storage/05-performance.md)): single index file open in `SegmentHandle.TryOpen`, lazy serializer / deserializer in `JsonLogEntryCodec`.
 
 ## Non-goals / limitations
 - Single writer process per log; no replication, partitioning or HA.

@@ -31,6 +31,7 @@ One folder per log; a log is fully self-contained in its folder.
 | `segment.<seq>.<start>.zmp` | no (accelerator) | Zone map: block summaries of the index ([§8](#8-zmp--zone-map-file)) |
 | `segments.sum` | no (accelerator) | One summary per closed segment ([§9](#9-segmentssum--segment-summary-file)) |
 | `handles.tbl` | yes, if the schema has `Handle` fields | Lookup table: source value ↔ handle ([§10](#10-handlestbl--lookup-table-file)) |
+| `zeroing.jnl` | transient | Pending-zeroing journal of a secure delete in progress ([§6.6](#66-zeroed-records-secure-delete)); replayed and deleted on open |
 | `schema.def.tmp`, `types.map.tmp` | – | Transient files of an atomic replace; can be deleted |
 
 **Segment file names**: `segment.<seq>.<start>.<ext>`
@@ -155,6 +156,29 @@ Meta is limited to 65,535 bytes.
 - `Hash` / `Handle` fields store their source in the header and the hash or handle in the index. Readers verify hash matches and overflow handles against the header source.
 - Total record length: `8 + varint size + meta length + payload length` (`Full`), `10 + meta length + payload length` (`FullReadable`), `8 + payload length` (`Minimal`).
 
+### 6.6 Zeroed records (secure delete)
+
+In segments whose index header has the secure delete setting ([§7.1](#71-header-logindexfileheader-version-2)), the record of every deleted entry is overwritten with zeros in place, except its length information:
+
+| Mode | Kept | Zeroed |
+|---|---|---|
+| `None` | – | whole record |
+| `Minimal` | u32 payload length | CRC, payload |
+| `Full` | u32 payload length, varint meta length | CRC, meta, payload |
+| `FullReadable` | u32 payload length, u16 meta length | CRC, meta, payload |
+
+- Record lengths stay parseable, so recovery and positions of following records are unaffected. A record whose prefix can't be parsed is zeroed completely.
+- The CRC is zeroed because it could reveal small payloads. A zeroed record fails CRC and structure checks; readers never decode deleted records of secure-delete segments.
+- The index record keeps its values (time, flags, type id, field values, hashes, handles): time and `Ascending` / `Descending` values must stay ordered for binary search. `handles.tbl` entries are shared and stay as well.
+
+**`zeroing.jnl`** (pending-zeroing journal): a sequence of u64 little-endian entry ids, no header. A trailing partial id is ignored. Write order of a secure delete:
+1. Append the entry id to the journal (fsynced with `FlushToDisk`).
+2. Set the `Deleted` flag in the index and flush.
+3. Zero the record and flush the segment.
+4. Delete the journal.
+
+On open, the writer zeroes every journaled entry that is flagged deleted in a secure-delete segment (idempotent), then deletes the journal. Other ids (crash before step 2, torn or foreign content) are ignored.
+
 ## 7. `.idx` – index file
 
 File header followed by fixed-size index records, one per segment record and in the same order. The record count is `(file length − header size) / record size`; a trailing partial record is ignored.
@@ -166,7 +190,7 @@ File header followed by fixed-size index records, one per segment record and in 
 | 0 | 4 | Magic `"FLIX"` |
 | 4 | 2 | u16 version = 2 (CRC-32C segment records, compact `Full` header) |
 | 6 | 4 | u32 header size in bytes (including the CRC; at most 16 MiB) |
-| 10 | 2 | u16 settings: bit 0 = secure delete (payloads of deleted entries are zeroed; zeroing not implemented yet) |
+| 10 | 2 | u16 settings: bit 0 = secure delete (records of deleted entries are zeroed, [§6.6](#66-zeroed-records-secure-delete)) |
 | 12 | 16 | Log id |
 | 28 | 4 | u32 segment sequence |
 | 32 | 8 | i64 base time ticks (UTC) |
@@ -174,6 +198,8 @@ File header followed by fixed-size index records, one per segment record and in 
 | size − 4 | 4 | CRC-32 over all preceding header bytes |
 
 The base time is the timestamp of the segment's first entry: the header is created with the creation time and rewritten in place (same size) before the first record is written.
+
+The secure delete setting is taken from the writer options for new segments. A closed segment without it gets it (header rewritten in place) on its first delete while the option is on, after all of its already deleted records were zeroed and flushed. Once set, it is never cleared.
 
 ### 7.2 Record
 
@@ -195,7 +221,7 @@ Stored field values by kind:
 - `Hash`: 64-bit FNV-1a over the UTF-8 bytes of the source (offset basis `14695981039346656037`, prime `1099511628211`), masked with the field's max value. A null source is stored as 0. Matches are verified against the header source.
 - `Handle`: handle from `handles.tbl` ([§10](#10-handlestbl--lookup-table-file)). 0 = null or empty source. The field's max value is the **overflow handle**: it is stored for any value whose handle is ≥ max value, and records holding it are verified against the header source.
 
-The only in-place modification of a record is setting the `Deleted` flag (bit 0).
+The only in-place modification of a record is setting the `Deleted` flag (bit 0). In secure-delete segments the segment record is zeroed afterwards ([§6.6](#66-zeroed-records-secure-delete)).
 
 ## 8. `.zmp` – zone map file
 
@@ -325,19 +351,20 @@ Ordering guarantees the writer relies on:
 | Schema change | `schema.def` replaced when the writer is constructed, before segments are opened; a schema differing from the active segment's starts a new segment |
 | Append | segment record and index record are written (after a new `handles.tbl` entry, if any); zone map entry when a block completes |
 | Rollover | `handles.tbl` fsync → final partial zone map entry → `segments.sum` entry → next segment |
+| Delete | `Deleted` flag set in the index; with secure delete: `zeroing.jnl` entry → flag → zeroed record → journal deleted ([§6.6](#66-zeroed-records-secure-delete)) |
 
 Recovery of the active (last) segment on open:
 1. Walk the index records backwards and keep the last one whose segment record is complete. Its length is read from the record prefix; with `None`, the position must be within the segment file.
 2. Truncate the index file after that record and the segment file after the end of its record.
 3. Zone map: keep valid entries of complete blocks within the recovered index, truncate the rest and rebuild missing entries from the index. If the header is missing, foreign or invalid, recreate the zone map.
 4. Lookup table: repair as described in [§10](#10-handlestbl--lookup-table-file).
+5. Pending-zeroing journal: replayed as described in [§6.6](#66-zeroed-records-secure-delete); this may also zero records of closed segments.
 
-Closed segments are not modified by recovery.
+Apart from step 5, closed segments are not modified by recovery.
 
 ## 12. Planned changes
 
 - **Block-wise segment compression** (`.log` with an embedded block table, GZip default, optional Zstandard): see `plans/storage-revamp/log-storage/10-compression.md`.
-- **Secure delete zeroing**: payload bytes of deleted entries overwritten with zeros (the format is unchanged; the index header setting already exists).
 - **`Text` framing** (framing value 1): line-based, human-readable segment records.
 
 Any format change must bump the version of the affected file and keep readers compatible with older versions (see `plans/storage-revamp/overview.md`).
