@@ -13,10 +13,10 @@ Reference for all files of a log folder written by `LogWriter` and read by `LogR
 - **GUIDs** (log id, file id): 16 bytes in .NET `Guid.ToByteArray()` order (first three groups little-endian, last 8 bytes as written).
 - **Checksums**:
   - **CRC-32** (IEEE 802.3, reflected polynomial `0xEDB88320`, as zip/gzip/PNG): file headers and small whole-file formats.
-  - **CRC-32C** (Castagnoli, reflected polynomial `0x82F63B78`): records and entries (segment records, zone map entries, summary entries, lookup table entries, type map entries).
+  - **CRC-32C** (Castagnoli, reflected polynomial `0x82F63B78`): records and entries (segment records, zone map entries, summary entries, lookup table entries, type map entries) and the whole-file key state files (§11).
   - Both use the standard init `0xFFFFFFFF` and final XOR `0xFFFFFFFF`. A checksum always covers all preceding bytes of its header/entry unless stated otherwise.
 - **Magic numbers** are 4 ASCII characters stored in file order (as u32 little-endian, e.g. `"FLIX"` = `0x58494C46`).
-- **Versions**: every file carries a u16 version. Readers reject unknown versions: for mandatory files with an error, for optional accelerator files by ignoring the file.
+- **Versions**: every file carries a u16 version (the compressed segment footer and the key state files a u8 version plus u8 flags). Readers reject unknown versions: for mandatory files with an error, for optional accelerator files by ignoring the file.
 
 ## 2. Folder layout
 
@@ -27,13 +27,21 @@ One folder per log; a log is fully self-contained in its folder.
 | `schema.def` | yes | Current schema and log id ([§4](#4-schemadef--schema-file)) |
 | `types.map` | yes (created before the first entry; append-only) | Payload type name ↔ id ([§5](#5-typesmap--payload-type-map)) |
 | `segment.<seq>.<start>.log` | yes | Segment file: framed payload records ([§6](#6-log--segment-file)) |
-| `segment.<seq>.<start>.idx` | yes | Index file of the segment: header + fixed-size records ([§7](#7-idx--index-file)) |
+| `segment.<seq>.<start>.log.gz` | instead of `.log` (produced by writer maintenance, see `LogMaintenancePolicy.CompressAfter`, or `LogCompressedSegment.CompressSegment`; never for the last segment) | Block-wise compressed segment file of a closed segment ([§6.7](#67-loggz--compressed-segment-file)) |
+| `segment.<seq>.<start>.idx` | yes | Index file of the segment: header + fixed-size records ([§7](#7-idx--index-file)); of closed segments optionally block-wise compressed ([§7.3](#73-compressed-index-closed-segments)) |
 | `segment.<seq>.<start>.zmp` | no (accelerator) | Zone map: block summaries of the index ([§8](#8-zmp--zone-map-file)) |
 | `segments.sum` | no (accelerator) | One summary per closed segment ([§9](#9-segmentssum--segment-summary-file)) |
 | `handles.tbl` | yes, if the schema has `Handle` fields | Lookup table: source value ↔ handle ([§10](#10-handlestbl--lookup-table-file)) |
+| `segment.<seq>.<start>.key` | no (accelerator, only with `LogStorageOptions.KeyState`) | Key file of a closed segment: the keys changed in it ([§11.2](#112-key--key-file)) |
+| `keys.state` | yes, with `LogStorageOptions.KeyState` (created by the writer) | Merged key state: oldest / newest entry per key ([§11.3](#113-keysstate--key-state-file)) |
+| `keys.retired` | no (created by retention with key state) | Latest values of keys whose segments retention removed ([§11.4](#114-keysretired--retired-values)) |
 | `zeroing.jnl` | transient | Pending-zeroing journal of a secure delete in progress ([§6.6](#66-zeroed-records-secure-delete)); replayed and deleted on open |
-| `writer.lock` | – | Held open exclusively by the active writer ([§11](#11-write-order-and-recovery)); content unused, may be left behind |
+| `compaction.jnl` | no (created by deletes in compressed segments) | Recompaction hints: ids of entries deleted after compaction ([§6.7](#67-loggz--compressed-segment-file)); processed by maintenance passes |
+| `writer.lock` | – | Held open exclusively by the active writer ([§12](#12-write-order-and-recovery)); content unused, may be left behind |
 | `schema.def.tmp`, `types.map.tmp` | – | Transient files of an atomic replace (schema) or creation (type map); can be deleted |
+| `segment.<seq>.<start>.log.gz.tmp` | – | Transient file of a segment compression or a secure-delete rewrite of a compressed segment; deleted by the writer on open |
+| `segment.<seq>.<start>.idx.tmp` | – | Transient file of an index compression; deleted by the writer on open |
+| `segment.<seq>.<start>.key.tmp`, `keys.state.tmp`, `keys.retired.tmp` | – | Transient files of a key state file replace; on open, a valid state / retired temp file replaces an invalid or missing original, all others are deleted |
 
 **Segment file names**: `segment.<seq>.<start>.<ext>`
 - `<seq>`: segment sequence, u32, 10 decimal digits with leading zeros (`D10`). Starts at 1, increases by 1 per segment.
@@ -41,6 +49,11 @@ One folder per log; a log is fully self-contained in its folder.
 - `.log`, `.idx` and `.zmp` of one segment share the base name. The sequence and start time make names unique when archives of different times are combined.
 
 **Entry ids** (`LogEntryId`, not stored in files): u64 = `(segment sequence << 32) | index of the record in the index file`. Stable: records are never removed from an index.
+
+**Archives and snapshots** have the same layout, so a `LogReader` reads them directly:
+- Archive folder (`LogRetentionPolicy.ArchiveDirectory`): segments removed by retention (all their files) plus copies of `schema.def` (log id of the source log), `types.map` and `handles.tbl`. Its sequences are below those of the live log, so `MultiLogReader` over archive and live log yields the full history. Moving archived segment files back into the log folder re-attaches them.
+- Snapshot (`LogWriter.CreateSnapshotAsync`): all files of the closed segments, the active segment's files up to the captured end, `schema.def`, `types.map`, `handles.tbl`, `segments.sum`, `keys.state` and `keys.retired`. No `writer.lock`, `zeroing.jnl` or `compaction.jnl`. A writer can open and continue it.
+- Archives keep the `.key` files of their segments but have no `keys.state` / `keys.retired`; latest-value queries are not supported on them.
 
 ## 3. Schema encoding
 
@@ -64,7 +77,7 @@ Validation rules: flag and field names are non-empty and unique; `Hash` and `Han
 
 **Derived values**:
 - **Flag size**: total flags = 2 reserved + user flags → 1 byte (≤ 8), 2 (≤ 16), 4 (≤ 32) or 8 bytes.
-- **Flag bits**: bit 0 = `Deleted`, bit 1 = `Carried` (reserved, not used yet), user flag `i` = bit `2 + i`.
+- **Flag bits**: bit 0 = `Deleted`, bit 1 = `KeyDropped` (drop entry of `LogWriter.DropKey`, see [§11](#11-key-state-files)), user flag `i` = bit `2 + i`.
 - **Record size**: 4 + position size + flag size + type id size + sum of field sizes.
 - **Field max value** (`MaxValue`): `2^(8 × size) − 1`.
 
@@ -181,7 +194,7 @@ In segments whose index header has the secure delete setting ([§7.1](#71-header
 | `FullReadable` | u32 payload length, u16 meta length | CRC, meta, payload |
 
 - Record lengths stay parseable, so recovery and positions of following records are unaffected. A record whose prefix can't be parsed is zeroed completely.
-- The CRC is zeroed because it could reveal small payloads. A zeroed record fails CRC and structure checks; readers never decode deleted records of secure-delete segments.
+- The CRC is zeroed because it could reveal small payloads. A zeroed record fails CRC and structure checks; readers never decode deleted records of secure-delete segments (nor of compacted compressed segments, [§6.7](#67-loggz--compressed-segment-file)).
 - The index record keeps its values (time, flags, type id, field values, hashes, handles): time and `Ascending` / `Descending` values must stay ordered for binary search. `handles.tbl` entries are shared and stay as well.
 
 **`zeroing.jnl`** (pending-zeroing journal): a sequence of u64 little-endian entry ids, no header. A trailing partial id is ignored. Write order of a secure delete:
@@ -192,9 +205,70 @@ In segments whose index header has the secure delete setting ([§7.1](#71-header
 
 On open, the writer zeroes every journaled entry that is flagged deleted in a secure-delete segment (idempotent), then deletes the journal. Other ids (crash before step 2, torn or foreign content) are ignored.
 
+### 6.7 `.log.gz` – compressed segment file
+
+Block-wise compressed `.log` of a closed segment (`LogCompressedSegment`, `LogCompressedSegmentReader`, codec `GZipLogSegmentCompression`). The writer's maintenance (`LogMaintenancePolicy.CompressAfter`, `LogWriter.RunMaintenanceAsync`) or `LogCompressedSegment.CompressSegment` produces it from a closed segment (temp file `<seg>.log.gz.tmp`, flush, validate, rename, delete `.log`); the last segment of a log is never compressed. `LogReader` reads it transparently when the `.log` is missing (`.log` wins if both exist). On open, the writer deletes leftover temp files and, if both files exist, deletes the `.log` when the compressed file opens and has its length, otherwise the compressed file. Secure delete rewrites affected blocks with zeroed records via the temp file and `File.Replace`. The file is a valid multi-member gzip file: `gzip -dc` outputs the original `.log` (of a compacted file: with the records of deleted entries zeroed).
+
+**Compaction** (`LogMaintenancePolicy.CompactClosedSegments`, default on; `CompressSegment(..., compact)`): while compressing, the records of entries flagged deleted in the index are zeroed in the compressed blocks exactly like secure-deleted records ([§6.6](#66-zeroed-records-secure-delete)), so they compress to almost nothing. Positions, uncompressed length, index and zone maps are unchanged (ids stay stable); the `.log` is not modified. The footer flag `Compacted` is set; readers never decode records of deleted entries of a compacted file, also of entries deleted after compaction (their records are zeroed by recompaction or a later secure delete). Uncompressed segments are never compacted.
+
+**Recompaction** (`LogMaintenancePolicy.RecompactThreshold`, default 0.25): a non-secure delete in a closed segment without `.log` appends the entry id to `compaction.jnl` (u64 little-endian ids, no header, not flushed; a trailing partial id is ignored). A maintenance pass groups the ids by segment and, once the records of the journaled entries that are flagged deleted reach the threshold × uncompressed length of a compacted file, zeroes them like a secure delete (affected blocks rewritten via temp file and `File.Replace`). Ids of other segments stay journaled; ids of removed, uncompressed, uncompacted or damaged segments, of the active or later segments and of entries not flagged deleted are dropped. The journal is only a hint: losing or damaging it leaves records unzeroed (still never returned) and can only zero records of deleted entries.
+
+Layout: `block 0 … block n-1 | table chunk(s) | footer chunk`.
+
+- **Blocks**: the `.log` bytes split at record starts (from the index). A block ends at the first record start at or after the target block size, or at the end of the file; a record larger than the target forms one oversized block. Each block is one gzip member: 10-byte header `1F 8B 08 00 00000000 00 FF` (no flags, MTIME 0, OS 255), raw deflate data, CRC-32 of the uncompressed block, u32 uncompressed size. Readers reject members with header flags.
+- **Metadata chunk**: an empty gzip member carrying data in its extra field, ignored by gzip tools (26 bytes + data):
+
+| Offset | Size | Content |
+|---|---|---|
+| 0 | 10 | Header `1F 8B 08 04 00000000 00 FF` (flag `FEXTRA`) |
+| 10 | 2 | u16 XLEN = data length + 4 |
+| 12 | 2 | Subfield id `'F','L'` |
+| 14 | 2 | u16 data length (≤ 65,531) |
+| 16 | n | Data |
+| 16+n | 2 | Empty final deflate block `03 00` |
+| 18+n | 8 | CRC-32 = 0, size = 0 |
+
+- **Block table**: varint pairs (uncompressed size, compressed size) per block in file order, split over as many metadata chunks as needed. Both sizes are > 0; uncompressed sizes ≤ max block size.
+- **Footer**: the last metadata chunk, always 48 data bytes (74 bytes for GZip), so readers read a fixed number of bytes at the end of the file:
+
+| Offset | Size | Content |
+|---|---|---|
+| 0 | 4 | Magic `"FLCB"` |
+| 4 | 1 | u8 version = 1 |
+| 5 | 1 | u8 flags: bit 0 `Compacted`; other bits must be 0 (rejected) |
+| 6 | 2 | u16 codec id (1 = GZip, 2 = Zstandard; 0 invalid) |
+| 8 | 4 | u32 target block size (1 … 64 MB) |
+| 12 | 4 | u32 max block size (largest uncompressed block) |
+| 16 | 8 | i64 uncompressed length (length of the original `.log`) |
+| 24 | 4 | u32 block count |
+| 28 | 8 | i64 table offset (= total size of the blocks) |
+| 36 | 4 | u32 table length (bytes of the table chunks) |
+| 40 | 4 | CRC-32C of the table data (concatenated chunk data) |
+| 44 | 4 | CRC-32C over bytes 0–43 |
+
+- **Validation on open**: footer framing, magic, CRC, version, flags and codec; table offset + table length = file length − footer chunk size; table chunks parse back to back and match the table CRC; the varints consume the table data exactly; uncompressed sizes sum to the uncompressed length and compressed sizes to the table offset. Every block read checks gzip header, size and CRC-32.
+- An empty segment has no blocks and no table chunk (table length 0); the file is only the footer chunk.
+- Codecs are resolved by codec id or file extension from `LogSegmentCompressions`. Other codecs (e.g. Zstandard, `.log.zst`, §6.8) use the same footer and table data in their own block and metadata framing.
+
+### 6.8 `.log.zst` – Zstandard compressed segment file (.NET 11+)
+
+Same container as §6.7 (layout, block split, table, footer with codec id 2, validation, maintenance and recovery), produced by codec `ZstdLogSegmentCompression` (`LogSegmentCompressions.Zstd`, the default codec of the .NET 11+ build). Only the .NET 11+ build of FeatureLoom can read and write it. The file is a valid sequence of zstd frames: `zstd -dc` outputs the original `.log` (of a compacted file: with the records of deleted entries zeroed).
+
+- **Blocks**: each block is one zstd frame (magic `28 B5 2F FD`) with the content size in the frame header and the content checksum (XXH64, low 4 bytes) at the end. Readers reject blocks that don't start with the frame magic, don't end exactly with the frame, don't decode to exactly the block size or fail the checksum.
+- **Metadata chunk**: a skippable frame, ignored by zstd tools (10 bytes + data):
+
+| Offset | Size | Content |
+|---|---|---|
+| 0 | 4 | u32 magic `0x184D2A5C` (skippable frame variant 0xC) |
+| 4 | 4 | u32 frame size = data length + 2 |
+| 8 | 2 | Tag `'F','L'` |
+| 10 | n | Data (≤ 16 MB) |
+
+- **Footer**: the last metadata chunk with the 48-byte footer of §6.7 (58 bytes for Zstandard).
+
 ## 7. `.idx` – index file
 
-File header followed by fixed-size index records, one per segment record and in the same order. The record count is `(file length − header size) / record size`; a trailing partial record is ignored.
+File header followed by fixed-size index records, one per segment record and in the same order. The record count is `(file length − header size) / record size`; a trailing partial record is ignored. A compressed index ([§7.3](#73-compressed-index-closed-segments)) stores the records in blocks instead and holds its record count in the descriptor.
 
 ### 7.1 Header (`LogIndexFileHeader`, version 2)
 
@@ -203,7 +277,7 @@ File header followed by fixed-size index records, one per segment record and in 
 | 0 | 4 | Magic `"FLIX"` |
 | 4 | 2 | u16 version = 2 (CRC-32C segment records, compact `Full` header) |
 | 6 | 4 | u32 header size in bytes (including the CRC; at most 16 MiB) |
-| 10 | 2 | u16 settings: bit 0 = secure delete (records of deleted entries are zeroed, [§6.6](#66-zeroed-records-secure-delete)) |
+| 10 | 2 | u16 settings: bit 0 = secure delete (records of deleted entries are zeroed, [§6.6](#66-zeroed-records-secure-delete)); bit 1 = compressed records ([§7.3](#73-compressed-index-closed-segments)). Unknown bits are rejected. |
 | 12 | 16 | Log id |
 | 28 | 4 | u32 segment sequence |
 | 32 | 8 | i64 base time ticks (UTC) |
@@ -235,6 +309,42 @@ Stored field values by kind:
 - `Handle`: handle from `handles.tbl` ([§10](#10-handlestbl--lookup-table-file)). 0 = null or empty source. The field's max value is the **overflow handle**: it is stored for any value whose handle is ≥ max value, and records holding it are verified against the header source.
 
 The only in-place modification of a record is setting the `Deleted` flag (bit 0). In secure-delete segments the segment record is zeroed afterwards ([§6.6](#66-zeroed-records-secure-delete)).
+
+### 7.3 Compressed index (closed segments)
+
+Optional (`LogMaintenancePolicy.CompressIndex`, or `LogCompressedIndex.CompressIndex`); never for the last segment. Pays off for many small entries, whose index records can outweigh their compressed payloads. The compressed file replaces the index under the same name (temp file `.idx.tmp`, flushed to disk, verified, then atomic replace). Layout:
+
+| Part | Content |
+|---|---|
+| Header | Index header of [§7.1](#71-header-logindexfileheader-version-2), same size, settings bit 1 set |
+| Descriptor (48 bytes) | see below |
+| Deleted bitmap | `ceil(count / 8)` bytes, bit `i & 7` of byte `i >> 3` = record `i` deleted |
+| Blocks | compressed blocks, back to back |
+| Block table | per block: u32 compressed size + the block's first record (unencoded, record size bytes) |
+
+Descriptor:
+
+| Offset | Size | Content |
+|---|---|---|
+| 0 | 4 | Magic `"FLXC"` |
+| 4 | 1 | Version = 1 |
+| 5 | 1 | Reserved (0) |
+| 6 | 2 | u16 codec id ([§6.7](#67-loggz--compressed-segment-file)) |
+| 8 | 4 | u32 records per block (power of two, at most 2^20; default: as many as fit 16 KiB) |
+| 12 | 4 | u32 block count |
+| 16 | 8 | u64 record count |
+| 24 | 8 | u64 file offset of the block table |
+| 32 | 4 | u32 block table length |
+| 36 | 4 | CRC-32C over the block table |
+| 40 | 4 | Reserved (0) |
+| 44 | 4 | CRC-32C over bytes 0–43 |
+
+Blocks: each block holds `records per block` records (the last one fewer), encoded before compression with the codec's block format: time offsets and positions delta-encoded (each minus its predecessor in the block, wrapping, the first unchanged), then the bytes shuffled (byte `b` of record `i` at `b · n + i`). Blocks start right after the bitmap and follow each other in table order.
+
+Rules:
+- The records keep the `Deleted` flags they had when compressed; later deletes only set bitmap bits (in place). A record is deleted if its flag or its bitmap bit is set. With secure delete, the segment record is zeroed as in [§6.6](#66-zeroed-records-secure-delete).
+- The block table makes binary searches by time and monotonic fields decode only one block.
+- The segment remains readable in all other respects; record order, entry ids and the zone map are unchanged.
 
 ## 8. `.zmp` – zone map file
 
@@ -305,10 +415,11 @@ Optional accelerator (`LogSegmentSummaryFile`): one entry per closed segment, so
 | 4 | CRC-32C over the preceding entry bytes |
 
 Rules:
-- A summary is only valid while sequence, start time and index file length match the segment's index file. Any later change of the index length (append, recovery truncation) invalidates it.
+- A summary is only valid while sequence, start time and index file length match the segment's index file. Any later change of the index length (append, recovery truncation) invalidates it. After an index compression ([§7.3](#73-compressed-index-closed-segments)) the writer appends a copy of the summary with the new index length.
 - The last valid entry per sequence wins. Loading stops at the first torn or corrupt entry; the writer truncates such a tail.
 - An entry is appended before the next segment is created, so readers that see the new segment also see the summary of the closed one.
 - The file is deleted when a new log starts in an empty folder (sequences restart at 1).
+- Entries of segments removed by retention are ignored. When they outnumber the live entries, the writer rewrites the file with the live entries only and a new file id (temp file `segments.sum.tmp`, then atomic replace); readers detect the new file id and reload.
 
 ## 10. `handles.tbl` – lookup table file
 
@@ -353,7 +464,72 @@ Consistency rules:
 - On open, the writer truncates a torn or invalid tail. Handles found in the active segment's index but missing in the table are restored from the record headers. Handles that can't be restored are still reserved (never reassigned).
 - A missing, corrupt or foreign table is recreated (new file id) and rebuilt from the record headers of all segments.
 
-## 11. Write order and recovery
+## 11. Key state files
+
+Only with `LogStorageOptions.KeyState` (`LogKeyStatePolicy`). They let `LogReader.QueryLatestAsync` find the latest entry per key at a time T without scanning all segments. A **key** is the payload type id (if `IncludeTypeInKey`) plus the handles of 1–4 `Handle` index fields (by name); an entry without all key fields set (handle 0) has no key. Values are never copied: the files only reference entries (ids are hints; readers check the deleted flag and time in the index and fall back to scans).
+
+All three files are whole-file structures, rewritten as a whole (temp file + atomic replace) and protected by a trailing CRC-32C over all preceding bytes. A file with a bad CRC, magic, version, log id or another key layout is ignored (key file: rebuilt from the index; state: rebuilt by the maintenance; retired table: discarded).
+
+### 11.1 Common parts
+
+Header (all files):
+
+| Size | Content |
+|---|---|
+| 4 | Magic: `"FLKF"` (key file), `"FLKS"` (state), `"FLKR"` (retired values) |
+| 1 | u8 version = 1 |
+| 1 | u8 flags (key file: bit 0 = linked; others: 0) |
+| 16 | Log id |
+
+**Key layout** (in every file, before the key count):
+
+```
+u8 flags (bit 0: type id in key) | u8 key field count (1..4) | per field: u8 stored width (1..8) | u16 name length | UTF-8 field name
+```
+
+The stored width is the number of bytes needed for the largest handle of that field in the file. **Key**: `[u16 type id]` (if bit 0) + per field its handle as little-endian unsigned integer of the stored width. Entries are sorted by key (type, then handles). **Entry id**: u32 segment sequence + u32 entry index.
+
+### 11.2 `.key` – key file
+
+Per closed segment: the keys that occur in it (entries deleted before the file was written or rebuilt may be left out; later deletes don't change it).
+
+```
+header | u32 segment sequence | key layout | u32 key count
+per key: key | u32 first entry index | i64 first index ticks | u32 last entry index | i64 last index ticks | u32 previous segment
+u32 CRC-32C
+```
+
+- Ticks are the entry's index timestamp (`LogIndexFileHeader.FromTimeOffset`).
+- `previous segment`: the sequence of the newest older segment containing the key (0 = none). Only valid if the linked flag is set: the writer writes the file unlinked at rollover (not flushed to disk); the maintenance merge sets the links and rewrites it durably.
+- It belongs to its segment: retention removes or archives it, snapshots copy it.
+
+### 11.3 `keys.state` – key state file
+
+```
+header | u32 covered sequence | i64 max age ticks | key layout | u32 key count
+per key: key | id oldest entry | i64 oldest ticks | id newest entry | i64 newest ticks
+u32 CRC-32C
+```
+
+- Merges all key files up to `covered sequence`. Newer segments (incl. the active one) are read from their key files or, if missing, by scanning their index.
+- `max age ticks`: `LogKeyStatePolicy.MaxAge` (0 = none), so readers apply the key expiry. The writer rewrites the file on open if the option changed.
+- Written by the maintenance merge (never on the append path). The writer creates an empty one (covered 0) on open if it is missing or has another key configuration; disabling the key state deletes `keys.state` and `keys.retired`.
+- After retention removed segments, the entries whose newest entry was in a removed segment are purged (readers answer them from `keys.retired`). A key that gets new entries later is added again with its link pointing to no segment (0).
+
+### 11.4 `keys.retired` – retired values
+
+Before retention removes a segment, the latest undeleted value of each of its keys is copied here, replacing the key's older retired value. If that value is a drop entry (`KeyDropped`), the key's retired value is removed instead. With a max age, retired values older than the segment's newest keyed entry (capped at now) minus the max age are removed, too.
+
+```
+header | u16 schema count | schemas (encoding of §3) | key layout | u32 count
+per key: key | id original entry | i64 index ticks | u16 schema index | u8 deleted | index record (record size of the schema)
+         | u32 record length | framed segment record (as in the segment, uncompressed)
+u32 CRC-32C
+```
+
+- Deleting a retired value (by its original id) sets the deleted byte and the `Deleted` flag in the index record and drops the record (length 0). With secure delete, the old file is overwritten with zeros before it is replaced.
+
+## 12. Write order and recovery
 
 Ordering guarantees the writer relies on:
 
@@ -361,10 +537,18 @@ Ordering guarantees the writer relies on:
 |---|---|
 | New segment | `.log` created → `.zmp` header written and flushed → `.idx` created with header and fsynced |
 | New payload type | `types.map` created or the new entries appended before the first record with the new id |
-| Schema change | `schema.def` replaced when the writer is constructed, before segments are opened; a schema differing from the active segment's starts a new segment |
+| Schema change | `schema.def` replaced when the writer is constructed, before segments are opened; a schema differing from the active segment's starts a new segment (if the active segment is empty, `types.map` is created first) |
 | Append | segment record and index record are written (after a new `handles.tbl` entry, if any); zone map entry when a block completes |
-| Rollover | `handles.tbl` fsync → final partial zone map entry → `segments.sum` entry → next segment |
-| Delete | `Deleted` flag set in the index; with secure delete: `zeroing.jnl` entry → flag → zeroed record → journal deleted ([§6.6](#66-zeroed-records-secure-delete)) |
+| Rollover | `handles.tbl` fsync → final partial zone map entry → `segments.sum` entry → next segment. An explicit rollover of an empty active segment does nothing, so closed segments always have entries (except after a schema change, see above). |
+| Delete | `Deleted` flag set in the index (bitmap bit in a compressed index); with secure delete: `zeroing.jnl` entry → flag → zeroed record → journal deleted ([§6.6](#66-zeroed-records-secure-delete)); without, in a compressed closed segment: flag → `compaction.jnl` entry |
+| Recompaction | Under the maintenance lock: per segment reaching the threshold, compressed file rewritten (temp flushed to disk + replace) → `compaction.jnl` rewritten without the processed ids (not atomic; a torn journal only loses hints) |
+| Index compression | Under the maintenance lock (closed-segment deletes take it too): `.idx.tmp` written, flushed to disk and verified → atomic replace of the `.idx` → `segments.sum` entry with the new index length ([§7.3](#73-compressed-index-closed-segments)) |
+| Retention | Oldest closed segments first, one after another: `.idx` deleted first (readers list index files) → all other files of the sequence (`.zmp`, `.log` / `.log.gz` / `.log.zst`, temp files). Files are deleted, not overwritten, also with secure delete. The active segment is never removed. The free disk space safeguard (`MinFreeDiskSpace`) only adds segments to the removed prefix. |
+| Retention with archive | Once per pass before the first segment: archive folder created, its `schema.def` checked (another log id fails the pass), then `schema.def`, `types.map` and `handles.tbl` (up to the written end) copied into it (temp file → atomic replace; unchanged files are skipped). Per segment as above, but `.idx` and the other files are moved into the archive (replacing existing targets); temp files are deleted. |
+| Snapshot | Under the maintenance and delete locks (no compression, retention or deletes; appends continue): active segment ends and metadata captured under the write lock → closed segment files copied → active segment prefixes copied → `types.map`, `handles.tbl`, `segments.sum`, `keys.state`, `keys.retired`, `schema.def` written last. Target files are flushed to disk. |
+| Key file | At rollover, before the next segment: `.key.tmp` written (not flushed to disk) → replace. Failures only log a warning. |
+| Key state merge | Under the maintenance lock: per unmerged closed segment its key file linked and rewritten durably (temp flushed to disk + replace) → once per pass `keys.state` rewritten (temp flushed to disk + replace) with the new covered sequence. A crash in between leaves linked key files above the covered sequence; their links are still valid. |
+| Retention with key state | Per segment, before its files are removed: `keys.retired` rewritten (temp flushed to disk + replace). A segment not yet merged into `keys.state` is kept (retried by the next pass). A crash in between only leaves a retired value whose segment still exists. After the pass, under the maintenance lock: `keys.state` rewritten without the entries of removed segments; if that fails or is interrupted, the stale entries still resolve to the retired values. |
 
 Recovery of the active (last) segment on open:
 1. Walk the index records backwards and keep the last one whose segment record is complete. Its length is read from the record prefix; with `None`, the position must be within the segment file.
@@ -373,18 +557,28 @@ Recovery of the active (last) segment on open:
 4. Lookup table: repair as described in [§10](#10-handlestbl--lookup-table-file).
 5. Pending-zeroing journal: replayed as described in [§6.6](#66-zeroed-records-secure-delete); this may also zero records of closed segments.
 
-Apart from step 5, closed segments are not modified by recovery.
+Interrupted retention: files of a sequence below the oldest remaining `.idx` can only be leftovers of a removal and are deleted on open (and in each retention pass). Files of later sequences without an `.idx` are kept.
+With an archive folder configured, such leftovers are moved into the archive if it holds the sequence's `.idx` (an interrupted move), deleted if it doesn't, and kept while the archive folder is missing (e.g. an unavailable volume).
+
+Left-behind `.log.gz.tmp`, `.log.zst.tmp` and `.idx.tmp` files of interrupted compressions are deleted on open; the original files stay valid until their atomic replace.
+
+Key state: missing or invalid key files are rebuilt from the index by the next merge (readers scan the index meanwhile). The writer rebuilds its in-memory keys of the active segment from the active index on open.
+
+Apart from step 5 and retention leftovers, closed segments are not modified by recovery.
 
 ### Single writer, concurrent readers
 
 - The writer holds `writer.lock` open with exclusive sharing (`FileShare.None`; on Unix an advisory `flock`) for its lifetime; a second writer, in the same or another process, fails to open the log. The OS releases the lock when the process ends, so a left-behind file never blocks a new writer.
 - Readers open all files with read/write/delete sharing and never write. They may run in other processes on the same machine; network shares are not supported for concurrent use (locking and change visibility depend on the share).
-- Readers resolve type ids by name from `types.map` and reload it when it grew. A missing `types.map` is only accepted for a log without entries.
+- Readers resolve type ids by name from `types.map` and reload it when it grew. A missing `types.map` is only accepted for a log without entries (a single segment without records).
 - Readers find segments created by other processes by the folder's last-write time and by probing for the file of the segment following the newest known one (on Windows the folder time may be updated lazily).
+- Segments removed by retention: a reader that has the files open keeps reading them (delete sharing; Unix unlink and NTFS POSIX delete semantics) until it closes them; new queries no longer list them. A segment removed between listing and opening is skipped.
+- Archive readers see newly archived segments like new segments of a live log (same-process readers are notified at once).
+- Compressed index replacing an open index: same-process readers reopen the segment at once (notified by the writer). Readers in other processes keep reading the replaced (unlinked) file until their next segment-list refresh; deletes made in the meantime are not visible to them.
 
-## 12. Planned changes
+## 13. Planned changes
 
-- **Block-wise segment compression** (`.log` with an embedded block table, GZip default, optional Zstandard): see `plans/storage-revamp/log-storage/10-compression.md`.
+- **Block-wise segment compression**: container format, reader integration and writer maintenance (incl. secure delete and handle-field repair on compressed segments) done ([§6.7](#67-loggz--compressed-segment-file)); Zstandard codec built in for .NET 11+ ([§6.8](#68-logzst--zstandard-compressed-segment-file-net-11)). See `plans/storage-revamp/log-storage/10-compression.md`.
 - **`Text` framing** (framing value 1): line-based, human-readable segment records.
 
 Any format change must bump the version of the affected file and keep readers compatible with older versions (see `plans/storage-revamp/overview.md`).

@@ -1,0 +1,57 @@
+---
+applyTo: "**/LogStorage/**"
+---
+# LogStorage (embedded append-only log)
+
+## Where things are
+- Code: `FeatureLoom.Core/LogStorage/`, namespace `FeatureLoom.LogStorage`. Tests: `FeatureLoom.Tests/LogStorage/`. Benchmarks: `FeatureLoom.PerformanceTests/LogStorage/`.
+- **Byte-level spec: `FeatureLoom.Core/LogStorage/FileFormats.md`.** Read the relevant section before touching any file format, write order or recovery; update it with every format or ordering change.
+- Plans and decisions: `plans/storage-revamp/log-storage.md` (status, next steps) and its sub-plans in `plans/storage-revamp/log-storage/`.
+- MessageFlow integration: `LogWriterSink`, `MessageFlow/Endpoints/MessageLog.cs` / `MessageLogReader.cs`, `LogPositionStore`.
+- `LogWriter` is a `sealed partial` class split by concern; find the right partial first:
+  - `LogWriter.cs`: ctor (open + recovery order), append path, rollover, `Dispose`, class remarks (feature overview)
+  - `.Queue.cs`: async group commit (`AppendAsync`, `AppendManyAsync`, `DrainAsync`)
+  - `.Maintenance.cs`: maintenance loop, `RunMaintenanceAsync`, compression of closed segments and their indexes, option validation
+  - `.Retention.cs` / `.Archive.cs`: retention, archive moves, leftover recovery
+  - `.Snapshot.cs`: `CreateSnapshotAsync`
+  - `.SecureDelete.cs`, `.ZoneMap.cs`, `.SegmentSummary.cs`, `.HandleFields.cs`, `.Monotonic.cs`
+  - `.KeyState.cs`: key state (per-append key tracking, `.key` file at rollover, merge into `keys.state`, retired values); formats in `LogKeyState.cs`
+- `LogReader` (`.cs`, `.Handles.cs` segment handle cache, `.HandleFields.cs`, `.KeyState.cs` latest-value/series queries) never writes; it also reads archives and snapshots. `MultiLogReader` merges logs by timestamp.
+
+## Invariants
+- **Single writer per log folder**, enforced by `writer.lock` (`FileShare.None`). Readers may run in other processes on the same machine.
+- **Readers open every file with `FileShare.ReadWrite | FileShare.Delete`**; the writer opens active files with `FileShare.Read`. Any new reader-side open must use the shared mode, or it fails while the writer is active.
+- **Write order is the crash-safety contract** (FileFormats.md §12): e.g. new segment `.log` → `.zmp` → `.idx`; handle table entry before the index record; removal/archiving `.idx` first. Readers list segments by `.idx`, so the index file makes a segment visible or invisible.
+- **Entry ids** `(segment sequence, index in .idx)` are stable: never renumber, never reuse sequences (also after retention removed segments).
+- Closed segments have entries: `RolloverAsync` on an empty active segment is a no-op (readers accept a missing `types.map` only for a log without closed segments). The only exception, a schema change on open, creates `types.map` first.
+- Platform independent: Core must run on every OS .NET supports. OS-specific native calls are allowed only behind a runtime OS check with a portable fallback (e.g. `DiskSpace`).
+- Closed segments are immutable except delete flags/zeroing and whole-file replacement (compression) via temp file + atomic replace. Temp files end in `.tmp` (`LogCompressedSegment.TempExtension`) and are cleaned up on open.
+- Compaction never changes positions or ids: deleted records are zeroed (secure-delete layout) while compressing, and the footer flag `Compacted` makes readers skip deleted records. Any reader path that decodes records must honor `SegmentHandle.DeletedRecordsZeroed` (secure delete or compacted).
+- Recompaction (`RecompactThreshold`) zeroes records of entries deleted after compaction, driven by the hint journal `compaction.jnl` (guarded by `maintenanceLock`). Hint files must stay harmless when lost or damaged: verify each id against the index (deleted flag) and the footer (`Compacted`) before zeroing.
+- A closed `.idx` may be compressed (header setting `CompressedRecords`, FileFormats.md §7.3; deletes set bitmap bits). Writer code reads/modifies closed indexes only via `LogIndexFile` (handles both layouts); reader code only via `SegmentHandle.ReadIndexAt` / `ReadCompressedRecordPair`. Never compute record counts from the file length of a closed index. Same-process readers retire handles whose index file length changed (`IsReplacedIndex`).
+- The writer tracks `segmentEnd`, `indexEnd`, `zoneMapEnd`, `handleTableEnd` itself; querying `FileStream.Length`/`Position` flushes the write buffer and is avoided on the hot path.
+- File formats follow FileFormats.md §1 (little-endian, magic, u16 version, CRC-32 for headers, CRC-32C for records/entries). Format changes bump the version and keep readers compatible with older versions; readers ignore invalid optional accelerator files (`.zmp`, `segments.sum`) instead of failing.
+- Key state files (FileFormats.md §11) only hold hints: entry ids in `.key` / `keys.state` may point to deleted entries, so deletes never modify them and readers verify every candidate in the index (deleted flag, time) and fall back to scans. Never make query results depend on these files being present or current; the active segment's keys live in writer memory only (no append-path writes).
+- Key drop and expiry are decided by the reader on the resolved latest entry (`KeyDropped` flag, `keys.state` max age); the files are only cleaned up by retention (`RetireKeyValues`, `PurgeKeyState`). Keep latest-value results independent of whether that cleanup ran for the live range.
+
+## Locks
+- Lock order: `maintenanceLock` (FeatureLock) → `deleteLock` (FeatureLock) → `writeLock` (MicroLock). Never take them in another order.
+- `writeLock` guards the append path; keep work under it minimal (no file copies, no compression). Long work on closed segments holds `maintenanceLock` only, so appends continue.
+- `Dispose` takes all three locks and sets `disposed`; background work checks `disposed` after acquiring `maintenanceLock` (throw `OperationCanceledException`), API entry points call `CheckNotDisposed()` under `writeLock` (`ObjectDisposedException`).
+- After changing the segment set, call `segmentListChanges.NotifyChanged()` (and `LogSegmentListChanges.Get(otherFolder)` for archives), so same-process readers refresh without polling.
+- `SegmentEvents` are sent via `SendSegmentEvent` only outside all writer locks (handlers may call the writer); it swallows and logs handler exceptions. Check `HasSegmentEventSinks` before collecting extra data for an event.
+
+## Rules
+- Use `.ConfiguredAwait()`, FeatureLoom locks and helpers (see the general instructions); Core stays dependency-free.
+- Multi-target: Core builds netstandard2.0/2.1, net8.0, net11.0. Overwriting `File.Move` and similar need `#if NET`. Zstd compression exists only on net11 (default there; GZip elsewhere).
+- Automatic maintenance never throws: expected IO failures are logged (`OptLog`) and retried (`MaintenanceRetryWait`); explicit `RunMaintenanceAsync` throws them. `ObjectDisposedException` derives from `InvalidOperationException`; exclude it when filtering.
+- Append-path allocations matter: check `LogWriterAppendBenchmark` / `LogWriterCpuBenchmark` for changes there (see the optimization instructions).
+- Keep docs in sync: `FileFormats.md`, `LogWriter` class remarks, the sub-plan's step status and Findings, `log-storage.md` steps and Next.
+
+## Testing
+- Tests use a unique temp folder per test class instance (`Path.GetTempPath()` + Guid) and delete it in `Dispose`.
+- Disable automatic maintenance (`Maintenance = { AutoRun = false }`) unless the test is about it; it defaults to on and races with assertions.
+- `QueryStreamAsync` is unavailable on the netstandard2.0 build used by the net8.0/net48 test targets: guard such tests with `#if !CORE_NETSTANDARD2_0`.
+- Simulate crashes by manipulating files between writer instances (delete/move an `.idx`, truncate a tail, append torn bytes), then reopen and assert recovery. `LogCrashRecoveryTests` fuzzes this against a model of the entries (seeded, reproducible); extend its operations and `Verify` when adding features.
+- Free disk space: inject `LogRetentionPolicy.FreeDiskSpaceProvider` instead of depending on the real volume.
+- Run: `cd FeatureLoom.Tests; dotnet test -f net11.0 --filter "FullyQualifiedName~LogStorage|FullyQualifiedName~MessageLog"`; before completion all TFMs (net11.0, net10.0, net9.0, net8.0, net48). `LogStorageMultiProcessTests.ReaderProcess_FollowsWriterProcess` is known to be flaky on net48; rerun it alone before investigating.

@@ -79,7 +79,11 @@ public sealed partial class LogReader
 
             segmentListStamp = stamp;
             segmentListValid = true;
-            if (stamp == MissingFileTime) return segmentList = SegmentList.Empty;
+            if (stamp == MissingFileTime)
+            {
+                RetireRemovedHandles(Array.Empty<uint>(), null);
+                return segmentList = SegmentList.Empty;
+            }
 
             var list = new List<KeyValuePair<uint, FileInfo>>();
             foreach (var file in new DirectoryInfo(Directory).GetFiles(LogSegmentFiles.IndexSearchPattern))
@@ -89,8 +93,49 @@ public sealed partial class LogReader
             list.Sort((a, b) => a.Key.CompareTo(b.Key));
             var sequences = new uint[list.Count];
             for (int i = 0; i < sequences.Length; i++) sequences[i] = list[i].Key;
+            RetireRemovedHandles(sequences, list);
             // Loaded after listing: the writer appends a segment's summary before it creates the next segment.
             return segmentList = new SegmentList(sequences, GetValidSummaries(list));
+        }
+    }
+
+    /// <summary>
+    /// Disposes cached handles of segments that are no longer listed (e.g. removed by retention), so direct reads
+    /// (<see cref="TryReadAsync{T}"/>) stop serving their entries. Running reads finish first: a handle in use closes on release.
+    /// Handles beyond the newest listed segment are kept: they may belong to a segment created after listing.
+    /// Handles of closed segments whose uncompressed index was replaced by a compressed one (its listed length differs) are disposed too:
+    /// later deletes only reach the new file's deleted bitmap.
+    /// Must be called under handleLock.
+    /// </summary>
+    private void RetireRemovedHandles(uint[] sequences, List<KeyValuePair<uint, FileInfo>> files)
+    {
+        if (handles.Count == 0) return;
+        uint newest = sequences.Length == 0 ? 0 : sequences[sequences.Length - 1];
+        foreach (var pair in handles)
+        {
+            if (sequences.Length != 0 && pair.Key >= newest) continue;
+            int i = Array.BinarySearch(sequences, pair.Key);
+            if (i < 0 || IsReplacedIndex(pair.Value, files[i].Value)) evictionList.Add(pair.Key);
+        }
+        foreach (var sequence in evictionList)
+        {
+            handles[sequence].Dispose();
+            handles.Remove(sequence);
+        }
+        evictionList.Clear();
+    }
+
+    private static bool IsReplacedIndex(SegmentHandle handle, FileInfo indexFile)
+    {
+        if (handle.IsIndexCompressed) return false;
+        try
+        {
+            return indexFile.Length != handle.GetIndexFileLength();
+        }
+        catch (IOException)
+        {
+            // Removed since listing (the length may be loaded lazily); the next listing retires the handle.
+            return false;
         }
     }
 
@@ -327,9 +372,107 @@ public sealed partial class LogReader
         public int HeaderSize => headerSize;
 
         /// <summary>Number of complete index records; a torn record at the tail (concurrent append) is ignored.</summary>
-        public uint GetCount() => (uint)((GetIndexLength() - headerSize) / header.Schema.RecordSize);
+        public uint GetCount() => compressedIndex != null ? (uint)compressedIndex.Count : (uint)((GetIndexLength() - headerSize) / header.Schema.RecordSize);
+
+        /// <summary>True if the index records are compressed; then the index file was replaced and later deletes go to its deleted bitmap.</summary>
+        public bool IsIndexCompressed => compressedIndex != null;
+
+        /// <summary>Length of the open index file.</summary>
+        public long GetIndexFileLength() => GetIndexLength();
+
+        // Set for compressed indexes (closed segments only). Reads decode whole blocks (the last two are cached) and are serialized by its own lock.
+        private LogCompressedIndexReader compressedIndex;
+
+        private static LogCompressedIndexReader TryOpenCompressedIndex(LogIndexFileHeader header, int headerSize, long fileLength, LogFileReadAt readAt) =>
+            header.CompressedRecords ? LogCompressedIndexReader.Open(header, headerSize, fileLength, readAt) : null;
+
+        private bool ReadIndexAt(long offset, byte[] buffer, int count) =>
+            compressedIndex != null ? ReadCompressedIndex(offset, buffer, count) : ReadIndexFileAt(offset, buffer, count);
+
+        // Index reads address whole records; offsets are mapped to record numbers.
+        private bool ReadCompressedIndex(long offset, byte[] buffer, int count)
+        {
+            int recordSize = header.Schema.RecordSize;
+            long relative = offset - headerSize;
+            if (relative < 0 || relative % recordSize != 0 || count % recordSize != 0) return false;
+            long first = relative / recordSize;
+            int n = count / recordSize;
+            if (first + n > compressedIndex.Count) return false;
+            try
+            {
+                compressedIndex.Read(first, n, buffer, 0);
+                return true;
+            }
+            catch (InvalidDataException)
+            {
+                // A damaged block reads like damaged records: the entries are skipped.
+                return false;
+            }
+        }
+
+        // Reads record entryIndex and its successor (if any) of a compressed index; returns the number of records read.
+        private int ReadCompressedRecordPair(uint entryIndex, byte[] buffer)
+        {
+            long n = Math.Min(2, compressedIndex.Count - entryIndex);
+            if (n <= 0) return 0;
+            try
+            {
+                compressedIndex.Read(entryIndex, (int)n, buffer, 0);
+                return (int)n;
+            }
+            catch (InvalidDataException)
+            {
+                return 0;
+            }
+        }
+
+        // Binary searches of a compressed index first narrow [lo, hi) to one block by the block keys (the blocks' first records), so only that block is decoded.
+        // The search keys are ascending (see ReadSearchKey); the result lies in (start(b), start(b + 1)] for the last block b whose key is below the threshold.
+        private void NarrowToBlock(ref uint lo, ref uint hi, int fieldIndex, bool descending, ulong threshold)
+        {
+            if (compressedIndex == null || lo >= hi) return;
+            var keys = compressedIndex.Keys;
+            int recordSize = header.Schema.RecordSize;
+            int bLo = compressedIndex.GetBlock(lo), bHi = compressedIndex.GetBlock(hi - 1);
+            if (bLo == bHi) return;
+            // First block in (bLo, bHi] whose key is not below the threshold.
+            int a = bLo + 1, z = bHi + 1;
+            while (a < z)
+            {
+                int mid = a + (z - a) / 2;
+                if (ReadSearchKey(keys, mid * recordSize, fieldIndex, descending) < threshold) a = mid + 1;
+                else z = mid;
+            }
+            int block = a - 1;
+            lo = (uint)Math.Max(lo, compressedIndex.GetBlockStart(block));
+            hi = (uint)Math.Min(hi, compressedIndex.GetBlockStart(block + 1));
+        }
 
         public long GetSegmentLength() => GetSegmentFileLength();
+
+        /// <summary>Records of deleted entries are (or may be) zeroed: secure-delete segments and compacted compressed segments.</summary>
+        public bool DeletedRecordsZeroed => header.SecureDelete || (compressed != null && compressed.Footer.IsCompacted);
+
+        // Set for compressed segments (closed segments only); the uncompressed segment file is not open then.
+        // Reads through it are serialized by its own lock and decompress whole blocks; the last block is cached.
+        private LogCompressedSegmentReader compressed;
+
+        // Called when the segment file is missing: a closed segment may have been replaced by its compressed file.
+        // The compressed file is renamed into place before the segment file is deleted, so one of them always exists.
+        private static LogCompressedSegmentReader TryOpenCompressed(string segmentFile) => LogCompressedSegment.TryOpenFile(segmentFile);
+
+        private bool ReadCompressed(long offset, byte[] buffer, int count)
+        {
+            try
+            {
+                return compressed.Read(offset, buffer, 0, count) == count;
+            }
+            catch (InvalidDataException)
+            {
+                // A damaged block reads like damaged records: the entries are skipped.
+                return false;
+            }
+        }
 
         /// <summary>Reads <paramref name="count"/> index bytes at <paramref name="fileOffset"/> into the start of <paramref name="buffer"/>.</summary>
         public bool ReadIndex(long fileOffset, byte[] buffer, int count) => ReadIndexAt(fileOffset, buffer, count);
@@ -345,17 +488,10 @@ public sealed partial class LogReader
         {
             index = 0;
             if (time <= header.BaseTime) return true;
-            int recordSize = header.Schema.RecordSize;
-            uint lo = 0, hi = count;
-            while (lo < hi)
-            {
-                uint mid = lo + (hi - lo) / 2;
-                if (!ReadIndexAt(headerSize + (long)mid * recordSize, probeBuffer, recordSize)) return false;
-                if (header.FromTimeOffset(LogIndexRecordCodec.ReadTimeOffset(probeBuffer, 0)) < time) lo = mid + 1;
-                else hi = mid;
-            }
-            index = lo;
-            return true;
+            // FromTimeOffset(o) < time  <=>  o * resolution < delta  <=>  o < ceil(delta / resolution).
+            long delta = time.Ticks - header.BaseTime.Ticks;
+            ulong threshold = (ulong)((delta - 1) / header.Schema.TimeResolution.Ticks + 1);
+            return TrySearch(0, count, -1, false, threshold, probeBuffer, out index);
         }
 
         /// <summary>
@@ -363,25 +499,123 @@ public sealed partial class LogReader
         /// (&lt;= for <paramref name="descending"/> fields), or <paramref name="hi"/> if none. Relies on the order the writer enforces
         /// for <see cref="LogFieldKind.Ascending"/> / <see cref="LogFieldKind.Descending"/> fields.
         /// </summary>
-        public bool TryFindFirstField(int fieldIndex, ulong threshold, bool descending, uint lo, uint hi, byte[] probeBuffer, out uint index)
+        public bool TryFindFirstField(int fieldIndex, ulong threshold, bool descending, uint lo, uint hi, byte[] probeBuffer, out uint index) =>
+            TrySearch(lo, hi, fieldIndex, descending, descending ? ~threshold : threshold, probeBuffer, out index);
+
+        /// <summary>
+        /// Size of the probe buffer binary searches should get: once the remaining range fits into it (at most <see cref="SearchTailBytes"/>),
+        /// it is read at once and searched in memory.
+        /// </summary>
+        public int SearchBufferSize => Math.Max(header.Schema.RecordSize, SearchTailBytes);
+
+        // A positioned read of a few KB costs about as much as one of a single record, so the last ~8 probes of a search are replaced by one read.
+        internal const int SearchTailBytes = 4 * 1024;
+
+        // Ascending search key of a record: the time offset (fieldIndex < 0), the field value, or its complement for descending fields.
+        private ulong ReadSearchKey(byte[] records, int offset, int fieldIndex, bool descending)
+        {
+            if (fieldIndex < 0) return LogIndexRecordCodec.ReadTimeOffset(records, offset);
+            ulong value = LogIndexRecordCodec.ReadField(header.Schema, records, offset, fieldIndex);
+            return descending ? ~value : value;
+        }
+
+        // Finds the first record in [lo, hi) whose search key is >= threshold (hi if none).
+        private bool TrySearch(uint lo, uint hi, int fieldIndex, bool descending, ulong threshold, byte[] probeBuffer, out uint index)
         {
             index = lo;
-            var schema = header.Schema;
-            int recordSize = schema.RecordSize;
-            while (lo < hi)
+            if (lo >= hi) return true;
+            int recordSize = header.Schema.RecordSize;
+            NarrowToBlock(ref lo, ref hi, fieldIndex, descending, threshold);
+            uint window = (uint)Math.Max(1, Math.Min(probeBuffer.Length, SearchTailBytes) / recordSize);
+            // Compressed index probes are copies from a decoded block; only file reads are worth saving.
+            if (compressedIndex == null && hi - lo > window && !TryInterpolate(ref lo, ref hi, fieldIndex, descending, threshold, probeBuffer, window)) return false;
+            while (hi - lo > window)
             {
                 uint mid = lo + (hi - lo) / 2;
                 if (!ReadIndexAt(headerSize + (long)mid * recordSize, probeBuffer, recordSize)) return false;
-                ulong value = LogIndexRecordCodec.ReadField(schema, probeBuffer, 0, fieldIndex);
-                if (descending ? value > threshold : value < threshold) lo = mid + 1;
+                if (ReadSearchKey(probeBuffer, 0, fieldIndex, descending) < threshold) lo = mid + 1;
                 else hi = mid;
+            }
+            if (lo < hi)
+            {
+                if (!ReadIndexAt(headerSize + (long)lo * recordSize, probeBuffer, (int)(hi - lo) * recordSize)) return false;
+                lo += (uint)FindFirstInBuffer(probeBuffer, 0, (int)(hi - lo), fieldIndex, descending, threshold);
             }
             index = lo;
             return true;
         }
 
+        // First record in [a, z) of the buffer whose key is >= threshold (z if none).
+        private int FindFirstInBuffer(byte[] records, int a, int z, int fieldIndex, bool descending, ulong threshold)
+        {
+            int recordSize = header.Schema.RecordSize;
+            while (a < z)
+            {
+                int mid = a + (z - a) / 2;
+                if (ReadSearchKey(records, mid * recordSize, fieldIndex, descending) < threshold) a = mid + 1;
+                else z = mid;
+            }
+            return a;
+        }
+
+        /// <summary>
+        /// Narrows [<paramref name="lo"/>, <paramref name="hi"/>) of an uncompressed index with few reads (sets lo = hi when the result is found).
+        /// The last record is probed first, so a bound beyond the range (e.g. the end of a time window after the segment) costs one read.
+        /// Then a window of records is read around the position interpolated from the keys at both ends: log keys (time, sequence numbers)
+        /// usually grow about linearly, so the window mostly contains the result. After two misses (skewed keys), bisection takes over.
+        /// </summary>
+        private bool TryInterpolate(ref uint lo, ref uint hi, int fieldIndex, bool descending, ulong threshold, byte[] buffer, uint window)
+        {
+            int recordSize = header.Schema.RecordSize;
+            if (!ReadIndexAt(headerSize + (long)(hi - 1) * recordSize, buffer, recordSize)) return false;
+            ulong keyHi = ReadSearchKey(buffer, 0, fieldIndex, descending);
+            if (keyHi < threshold)
+            {
+                lo = hi;
+                return true;
+            }
+            hi--;
+            if (!ReadIndexAt(headerSize + (long)lo * recordSize, buffer, recordSize)) return false;
+            ulong keyLo = ReadSearchKey(buffer, 0, fieldIndex, descending);
+            if (keyLo >= threshold)
+            {
+                hi = lo;
+                return true;
+            }
+            lo++;
+            // Invariant: the key of record lo - 1 (keyLo) is below the threshold, the key of record hi (keyHi) is not; the result lies in [lo, hi].
+            for (int attempt = 0; attempt < 2 && hi - lo > window; attempt++)
+            {
+                double fraction = (double)(threshold - keyLo) / (keyHi - keyLo);
+                long estimate = lo - 1L + (long)Math.Ceiling(fraction * (hi - lo + 1L));
+                uint start = (uint)Math.Max(lo, Math.Min(estimate - window / 2, (long)hi - window));
+                if (!ReadIndexAt(headerSize + (long)start * recordSize, buffer, (int)window * recordSize)) return false;
+                ulong first = ReadSearchKey(buffer, 0, fieldIndex, descending);
+                if (first >= threshold)
+                {
+                    hi = start;
+                    keyHi = first;
+                    continue;
+                }
+                ulong last = ReadSearchKey(buffer, (int)(window - 1) * recordSize, fieldIndex, descending);
+                if (last < threshold)
+                {
+                    lo = start + window;
+                    keyLo = last;
+                    continue;
+                }
+                // first < threshold <= last: the result is in the window, after its first record.
+                lo = hi = start + (uint)FindFirstInBuffer(buffer, 1, (int)window - 1, fieldIndex, descending, threshold);
+                return true;
+            }
+            return true;
+        }
+
         private readonly MicroLock zoneMapLock = new MicroLock();
         private string zoneMapFile;
+
+        /// <summary>Path of the segment's key file (see <see cref="LogKeyStatePolicy"/>); it may not exist.</summary>
+        public string KeyFilePath { get; private set; }
         private ZoneMapSnapshot zoneMap;
         private uint zoneMapAttemptCount = uint.MaxValue;
         private bool zoneMapIgnored;
@@ -508,9 +742,10 @@ public sealed partial class LogReader
         private int ReadZoneMapAt(long fileOffset, byte[] buffer, int offset, int count) => ReadAtMost(zoneMapHandle, buffer.AsSpan(offset, count), fileOffset);
 
         private long GetIndexLength() => RandomAccess.GetLength(indexHandle);
-        private long GetSegmentFileLength() => RandomAccess.GetLength(segmentHandle);
-        private bool ReadIndexAt(long offset, byte[] buffer, int count) => ReadExactly(indexHandle, buffer.AsSpan(0, count), offset);
-        private bool ReadSegmentAt(long offset, byte[] buffer, int count) => ReadExactly(segmentHandle, buffer.AsSpan(0, count), offset);
+        private long GetSegmentFileLength() => compressed != null ? compressed.Length : RandomAccess.GetLength(segmentHandle);
+        private bool ReadIndexFileAt(long offset, byte[] buffer, int count) => ReadExactly(indexHandle, buffer.AsSpan(0, count), offset);
+        private bool ReadSegmentAt(long offset, byte[] buffer, int count) =>
+            compressed != null ? ReadCompressed(offset, buffer, count) : ReadExactly(segmentHandle, buffer.AsSpan(0, count), offset);
 #else
         private FileStream zoneMapStream;
         private bool HasZoneMapFile => zoneMapStream != null;
@@ -536,9 +771,13 @@ public sealed partial class LogReader
         }
 
         private long GetIndexLength() { using (readLock.Lock()) return indexStream.Length; }
-        private long GetSegmentFileLength() { using (readLock.Lock()) return segmentStream.Length; }
-        private bool ReadIndexAt(long offset, byte[] buffer, int count) => ReadAt(indexStream, offset, buffer, count);
-        private bool ReadSegmentAt(long offset, byte[] buffer, int count) => ReadAt(segmentStream, offset, buffer, count);
+        private long GetSegmentFileLength()
+        {
+            if (compressed != null) return compressed.Length;
+            using (readLock.Lock()) return segmentStream.Length;
+        }
+        private bool ReadIndexFileAt(long offset, byte[] buffer, int count) => ReadAt(indexStream, offset, buffer, count);
+        private bool ReadSegmentAt(long offset, byte[] buffer, int count) => compressed != null ? ReadCompressed(offset, buffer, count) : ReadAt(segmentStream, offset, buffer, count);
 
         // The streams' position is shared state, so positioned reads are serialized.
         private bool ReadAt(FileStream stream, long offset, byte[] buffer, int count)
@@ -581,8 +820,27 @@ public sealed partial class LogReader
                 index = OpenRead(indexFile);
                 var header = ReadHeader(index, out int headerSize);
                 if (header.SegmentSequence != sequence) throw new InvalidDataException($"Index file '{indexFile}' has sequence {header.SegmentSequence}, expected {sequence}.");
-                segment = OpenRead(Path.ChangeExtension(indexFile, LogSegmentFiles.SegmentExtension));
-                return new SegmentHandle(index, segment, header, headerSize) { zoneMapFile = Path.ChangeExtension(indexFile, LogSegmentFiles.ZoneMapExtension) };
+                var indexHandle = index;
+                var compressedIndex = TryOpenCompressedIndex(header, headerSize, RandomAccess.GetLength(index),
+                    (fileOffset, buffer, offset, count) => ReadAtMost(indexHandle, buffer.AsSpan(offset, count), fileOffset));
+                string segmentFile = Path.ChangeExtension(indexFile, LogSegmentFiles.SegmentExtension);
+                LogCompressedSegmentReader compressed = null;
+                try
+                {
+                    segment = OpenRead(segmentFile);
+                }
+                catch (FileNotFoundException)
+                {
+                    compressed = TryOpenCompressed(segmentFile);
+                    if (compressed == null) throw;
+                }
+                return new SegmentHandle(index, segment, header, headerSize)
+                {
+                    zoneMapFile = Path.ChangeExtension(indexFile, LogSegmentFiles.ZoneMapExtension),
+                    KeyFilePath = Path.ChangeExtension(indexFile, LogSegmentFiles.KeyFileExtension),
+                    compressed = compressed,
+                    compressedIndex = compressedIndex
+                };
             }
             catch (FileNotFoundException)
             {
@@ -638,7 +896,7 @@ public sealed partial class LogReader
             // Reading the record and its successor in one go also tells whether they exist, without querying the index length.
             // A torn successor (concurrent append) counts as absent, like in GetCount.
             long indexOffset = headerSize + (long)entryIndex * recordSize;
-            int read = ReadAtMost(indexHandle, recordBuffer.AsSpan(0, 2 * recordSize), indexOffset);
+            int read = compressedIndex != null ? ReadCompressedRecordPair(entryIndex, recordBuffer) * recordSize : ReadAtMost(indexHandle, recordBuffer.AsSpan(0, 2 * recordSize), indexOffset);
             if (read < recordSize) return false;
             bool hasNext = read == 2 * recordSize;
 
@@ -649,13 +907,13 @@ public sealed partial class LogReader
 
             long position = (long)LogIndexRecordCodec.ReadPosition(schema, recordBuffer, 0);
             // Records are contiguous: the next indexed position (or the file end) bounds this record.
-            long end = hasNext ? (long)LogIndexRecordCodec.ReadPosition(schema, recordBuffer, recordSize) : RandomAccess.GetLength(segmentHandle);
+            long end = hasNext ? (long)LogIndexRecordCodec.ReadPosition(schema, recordBuffer, recordSize) : GetSegmentFileLength();
             long length = end - position;
             if (position < 0 || length < 0 || length > int.MaxValue) return false;
 
             var payloadBuffer = tsPayloadBuffer;
             if (payloadBuffer == null || payloadBuffer.Length < length) tsPayloadBuffer = payloadBuffer = new byte[Math.Max(length, Math.Max(256, (payloadBuffer?.Length ?? 0) * 2L))];
-            if (!ReadExactly(segmentHandle, payloadBuffer.AsSpan(0, (int)length), position)) return false;
+            if (!ReadSegmentAt(position, payloadBuffer, (int)length)) return false;
 
             LogRecord record = default;
             if (LogBinaryRecordFraming.TryRead(schema, payloadBuffer, 0, (int)length, ref record) != LogRecordReadStatus.Ok) return false;
@@ -685,7 +943,8 @@ public sealed partial class LogReader
         private void CloseFiles()
         {
             indexHandle.Dispose();
-            segmentHandle.Dispose();
+            segmentHandle?.Dispose();
+            compressed?.Dispose();
             CloseZoneMapFile();
         }
 #else
@@ -714,8 +973,26 @@ public sealed partial class LogReader
                 var header = LogIndexFileHeader.Read(index);
                 if (header.SegmentSequence != sequence) throw new InvalidDataException($"Index file '{indexFile}' has sequence {header.SegmentSequence}, expected {sequence}.");
                 int headerSize = (int)index.Position;
-                segment = OpenRead(Path.ChangeExtension(indexFile, LogSegmentFiles.SegmentExtension));
-                return new SegmentHandle(index, segment, header, headerSize) { zoneMapFile = Path.ChangeExtension(indexFile, LogSegmentFiles.ZoneMapExtension) };
+                // The compressed index reader serializes its reads itself; they don't take readLock (TryRead calls it while holding readLock).
+                var compressedIndex = TryOpenCompressedIndex(header, headerSize, index.Length, LogFileReader.ForStream(index));
+                string segmentFile = Path.ChangeExtension(indexFile, LogSegmentFiles.SegmentExtension);
+                LogCompressedSegmentReader compressed = null;
+                try
+                {
+                    segment = OpenRead(segmentFile);
+                }
+                catch (FileNotFoundException)
+                {
+                    compressed = TryOpenCompressed(segmentFile);
+                    if (compressed == null) throw;
+                }
+                return new SegmentHandle(index, segment, header, headerSize)
+                {
+                    zoneMapFile = Path.ChangeExtension(indexFile, LogSegmentFiles.ZoneMapExtension),
+                    KeyFilePath = Path.ChangeExtension(indexFile, LogSegmentFiles.KeyFileExtension),
+                    compressed = compressed,
+                    compressedIndex = compressedIndex
+                };
             }
             catch (FileNotFoundException)
             {
@@ -742,8 +1019,14 @@ public sealed partial class LogReader
             using (readLock.Lock())
             {
                 // Reading the record and its successor in one go also tells whether they exist (see the .NET variant).
-                indexStream.Position = headerSize + (long)entryIndex * recordSize;
-                int read = ReadAtMost(indexStream, recordBuffer, 2 * recordSize);
+                // The compressed index reader positions indexStream under its own lock, so the position is only set for uncompressed reads.
+                int read;
+                if (compressedIndex != null) read = ReadCompressedRecordPair(entryIndex, recordBuffer) * recordSize;
+                else
+                {
+                    indexStream.Position = headerSize + (long)entryIndex * recordSize;
+                    read = ReadAtMost(indexStream, recordBuffer, 2 * recordSize);
+                }
                 if (read < recordSize) return false;
                 bool hasNext = read == 2 * recordSize;
 
@@ -754,12 +1037,19 @@ public sealed partial class LogReader
 
                 long position = (long)LogIndexRecordCodec.ReadPosition(schema, recordBuffer, 0);
                 // Records are contiguous: the next indexed position (or the file end) bounds this record.
-                long end = hasNext ? (long)LogIndexRecordCodec.ReadPosition(schema, recordBuffer, recordSize) : segmentStream.Length;
+                long end = hasNext ? (long)LogIndexRecordCodec.ReadPosition(schema, recordBuffer, recordSize) : (compressed != null ? compressed.Length : segmentStream.Length);
                 long length = end - position;
                 if (position < 0 || length < 0 || length > int.MaxValue) return false;
                 if (payloadBuffer.Length < length) payloadBuffer = new byte[Math.Max(length, payloadBuffer.Length * 2L)];
-                segmentStream.Position = position;
-                if (!ReadExactly(segmentStream, payloadBuffer, (int)length)) return false;
+                if (compressed != null)
+                {
+                    if (!ReadCompressed(position, payloadBuffer, (int)length)) return false;
+                }
+                else
+                {
+                    segmentStream.Position = position;
+                    if (!ReadExactly(segmentStream, payloadBuffer, (int)length)) return false;
+                }
 
                 if (LogBinaryRecordFraming.TryRead(schema, payloadBuffer, 0, (int)length, ref record) != LogRecordReadStatus.Ok) return false;
                 if (!payloadType.Codec.TryDecode(record.Payload, out T payload)) return false;
@@ -790,8 +1080,9 @@ public sealed partial class LogReader
             using (readLock.Lock())
             {
                 indexStream.Dispose();
-                segmentStream.Dispose();
+                segmentStream?.Dispose();
             }
+            compressed?.Dispose();
             CloseZoneMapFile();
         }
 #endif

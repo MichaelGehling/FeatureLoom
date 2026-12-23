@@ -112,6 +112,46 @@ public sealed partial class LogWriter
         return header.Length;
     }
 
+    /// <summary>
+    /// Re-appends the summary of a closed segment whose index file was rewritten with the same records (index compression): summaries are bound
+    /// to the index file length and the last entry per sequence wins. Without a summary matching <paramref name="oldLength"/> nothing is appended.
+    /// </summary>
+    private void UpdateSegmentSummaryIndexLength(uint sequence, long oldLength, long newLength)
+    {
+        // writeLock serializes with the rollover's AppendSegmentSummary (summaryFileEnd and the file itself).
+        using (writeLock.Lock())
+        {
+            try
+            {
+                byte[] entry = null;
+                using (var stream = new FileStream(SummaryFilePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 1))
+                {
+                    long length = stream.Length;
+                    if (length > int.MaxValue) return;
+                    var data = new byte[length];
+                    if (!ReadExactly(stream, data, data.Length) || !LogSegmentSummaryFile.TryParseHeader(data, data.Length, out var fileLogId) || fileLogId != logId) return;
+                    int pos = LogSegmentSummaryFile.HeaderSize;
+                    int entryLength;
+                    while ((entryLength = LogSegmentSummaryFile.GetValidEntryLength(data, pos, data.Length - pos)) > 0)
+                    {
+                        if (LogSegmentSummaryFile.ReadEntrySequence(data, pos) == sequence)
+                        {
+                            entry = LogSegmentSummaryFile.ReadEntryIndexLength(data, pos) == oldLength
+                                ? LogSegmentSummaryFile.WithIndexLength(data, pos, entryLength, newLength)
+                                : null;
+                        }
+                        pos += entryLength;
+                    }
+                }
+                if (entry != null) WriteSegmentSummaryEntry(entry);
+            }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is InvalidDataException)
+            {
+                summaryFileEnd = -1;
+            }
+        }
+    }
+
     /// <summary>Sequences restart in an empty log folder, so summaries of removed segments must not survive.</summary>
     private void DeleteSegmentSummaries()
     {

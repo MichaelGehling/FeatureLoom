@@ -189,13 +189,11 @@ public sealed partial class LogWriter
 
     private void ScanSegmentHandles(string indexFile, ulong[] tableMax, ulong[] seenMax, SortedDictionary<ulong, string>[] missing)
     {
-        FileStream segment = null;
+        Stream segment = null;
         try
         {
-            using var index = new FileStream(indexFile, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1);
-            var header = LogIndexFileHeader.Read(index);
-            long headerSize = index.Position;
-            var segmentSchema = header.Schema;
+            using var index = LogIndexFile.Open(indexFile, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1);
+            var segmentSchema = index.Schema;
             // Writer field index -> segment field index of the same Handle field, or -1.
             var mapped = new int[schema.Fields.Count];
             bool any = false;
@@ -207,15 +205,14 @@ public sealed partial class LogWriter
             if (!any) return;
 
             int recordSize = segmentSchema.RecordSize;
-            long count = (index.Length - headerSize) / recordSize;
+            long count = index.Count;
             int chunkRecords = Math.Max(1, StreamBufferSize / recordSize);
             var buffer = new byte[chunkRecords * recordSize];
             string[] sources = null;
             for (long first = 0; first < count; first += chunkRecords)
             {
                 int n = (int)Math.Min(chunkRecords, count - first);
-                index.Position = headerSize + first * recordSize;
-                if (!ReadExactly(index, buffer, n * recordSize)) break;
+                index.ReadRecords(first, n, buffer);
                 for (int r = 0; r < n; r++)
                 {
                     int offset = r * recordSize;
@@ -229,11 +226,7 @@ public sealed partial class LogWriter
                         if (value <= tableMax[i]) continue;
                         missing[i] ??= new SortedDictionary<ulong, string>();
                         if (missing[i].TryGetValue(value, out string known) && known != null) continue;
-                        if (segment == null)
-                        {
-                            string segmentFile = Path.ChangeExtension(indexFile, LogSegmentFiles.SegmentExtension);
-                            segment = new FileStream(segmentFile, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1);
-                        }
+                        if (segment == null) segment = OpenClosedSegmentForRead(Path.ChangeExtension(indexFile, LogSegmentFiles.SegmentExtension));
                         sources ??= new string[segmentSchema.Fields.Count];
                         long position = (long)LogIndexRecordCodec.ReadPosition(segmentSchema, buffer, offset);
                         missing[i][value] = TryReadSource(segment, segmentSchema, position, segmentIndex, sources);
@@ -251,7 +244,21 @@ public sealed partial class LogWriter
         }
     }
 
-    private static string TryReadSource(FileStream segment, LogIndexSchema segmentSchema, long position, int fieldIndex, string[] sources)
+    // The segment file or, if the segment was compressed, a stream over its compressed file.
+    private static Stream OpenClosedSegmentForRead(string segmentFile)
+    {
+        try
+        {
+            return new FileStream(segmentFile, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1);
+        }
+        catch (FileNotFoundException)
+        {
+            var compressed = LogCompressedSegment.TryOpenFile(segmentFile) ?? throw new FileNotFoundException("Segment file not found.", segmentFile);
+            return new LogCompressedSegmentStream(compressed);
+        }
+    }
+
+    private static string TryReadSource(Stream segment, LogIndexSchema segmentSchema, long position, int fieldIndex, string[] sources)
     {
         if (!segmentSchema.HasFullHeader) return null;
         long length = ReadRecordLength(segment, segmentSchema.HeaderMode, position, segment.Length);

@@ -35,6 +35,21 @@ namespace FeatureLoom.LogStorage;
 /// are stored as the overflow handle (the field's max value); readers verify those against the record header.</item>
 /// <item>Secure delete (<see cref="LogMaintenancePolicy.SecureDelete"/>): a delete journals the entry id in <c>zeroing.jnl</c>, sets the
 /// deleted flag, zeroes the segment record and removes the journal; an interrupted zeroing is completed on open.</item>
+/// <item>Compression (<see cref="LogMaintenancePolicy.CompressAfter"/>): closed segment files are replaced by block-wise compressed files
+/// (see <see cref="LogCompressedSegment"/>) in the background or via <see cref="RunMaintenanceAsync"/>, without blocking appends. The active
+/// segment is never compressed. Interrupted compressions are cleaned up on open. With <see cref="LogMaintenancePolicy.CompactClosedSegments"/>
+/// (default) the records of deleted entries are zeroed in the compressed file (compaction; ids stay stable).</item>
+/// <item>Retention (<see cref="LogStorageOptions.Retention"/>): the oldest closed segments exceeding the age, count or total size limit are
+/// removed in the same maintenance, index file first; readers that have them open keep reading them. Leftovers of interrupted removals are
+/// deleted on open. With <see cref="LogRetentionPolicy.ArchiveDirectory"/> they are moved into an archive folder (readable with
+/// <see cref="LogReader"/>) instead.</item>
+/// <item>Segment events (<see cref="SegmentEvents"/>): completed compressions, recompactions, deletions and archivings are published as
+/// <see cref="LogSegmentEvent"/> messages, e.g. to move archived files to remote storage.</item>
+/// <item>Snapshots (<see cref="CreateSnapshotAsync"/>): consistent copies of the log while appends continue.</item>
+/// <item>Key state (<see cref="LogStorageOptions.KeyState"/>): the writer tracks the keys of the active segment in memory and writes a key
+/// file per closed segment at rollover; the maintenance merges them into <c>keys.state</c>, and retention keeps the latest value of each key
+/// of removed segments in <c>keys.retired</c>. Readers query the latest value per key with <see cref="LogReader.QueryLatestAsync{T}"/>.
+/// Keys are dropped with <see cref="DropKey{T}(T)"/> or expire (<see cref="LogKeyStatePolicy.MaxAge"/>).</item>
 /// <item>Not yet supported: schema growth.</item>
 /// </list>
 /// Thread-safe; operations are serialized.
@@ -89,6 +104,8 @@ public sealed partial class LogWriter : ILogWriter
         schema = options.Schema;
         if (schema.Framing != LogRecordFraming.Binary) throw new NotSupportedException($"Record framing {schema.Framing} is not supported yet.");
         ValidateZoneMapBlockSize(options.ZoneMapBlockSize);
+        ValidateMaintenanceOptions();
+        InitKeyState();
 
         directory = options.Directory;
         metadata = new LogEntryMetadata(schema);
@@ -107,7 +124,10 @@ public sealed partial class LogWriter : ILogWriter
             if (storedSchema == null || !LogIndexSchemaCodec.AreEqual(storedSchema, schema)) LogSchemaFile.Write(directory, schema, logId);
 
             OpenActiveSegment();
+            RecoverCompressedSegments();
+            RecoverRemovedSegments();
             ReplayZeroingJournal();
+            OpenKeyState();
         }
         catch
         {
@@ -116,6 +136,7 @@ public sealed partial class LogWriter : ILogWriter
             writerLock.Dispose();
             throw;
         }
+        StartMaintenance();
     }
 
     /// <summary>File in the log folder that the active writer holds open exclusively, see <see cref="LogWriter(LogStorageOptions, LogPayloadTypeRegistry)"/>.</summary>
@@ -231,7 +252,8 @@ public sealed partial class LogWriter : ILogWriter
     }
 
     /// <param name="now">Wall-clock time; batch callers pass one value for all entries (fallback timestamp and age-based rollover).</param>
-    private LogEntryId AppendLocked<T>(T payload, bool flush, LogPayloadType<T> payloadType, DateTime now)
+    /// <param name="reservedFlags">Reserved flags to set; only <see cref="LogReservedFlags.KeyDropped"/>, which requires a keyed entry.</param>
+    private LogEntryId AppendLocked<T>(T payload, bool flush, LogPayloadType<T> payloadType, DateTime now, ulong reservedFlags = 0)
     {
         {
             metadata.Clear();
@@ -250,6 +272,13 @@ public sealed partial class LogWriter : ILogWriter
                     : metadata.GetValue(i);
             }
             if (monotonicFields.Length != 0) ApplyMonotonicOrder();
+            // Rejects entries with an overflowed key field before anything is written.
+            bool keyed = TryGetAppendKey(out var key);
+            if (reservedFlags != 0)
+            {
+                if (!keyed) throw new ArgumentException("The payload has no key (all key fields must be set).", nameof(payload));
+                metadata.Flags |= reservedFlags;
+            }
 
             DateTime timestamp = metadata.Timestamp.ToUniversalTime();
             if (timestamp < lastTimestamp) timestamp = lastTimestamp;
@@ -284,6 +313,7 @@ public sealed partial class LogWriter : ILogWriter
             // Only records that were written successfully are summarized.
             if (zoneMapBuilder != null) AddToZoneMap(flush);
             if (monotonicFields.Length != 0) RememberMonotonicValues();
+            if (keyed) TrackAppendedKey(key, entryCount, timestamp);
 
             lastTimestamp = timestamp;
             return new LogEntryId(activeHeader.SegmentSequence, entryCount++);
@@ -329,7 +359,7 @@ public sealed partial class LogWriter : ILogWriter
     }
 
     /// <inheritdoc/>
-    /// <remarks>Waits for queued asynchronous appends first.</remarks>
+    /// <remarks>Waits for queued asynchronous appends first. An empty active segment is kept (no-op).</remarks>
     public async Task RolloverAsync(CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -337,15 +367,21 @@ public sealed partial class LogWriter : ILogWriter
         using (writeLock.Lock())
         {
             CheckNotDisposed();
+            // Closed segments always have entries: readers rely on it (e.g. a missing types.map is only accepted for an empty log).
+            if (entryCount == 0) return;
             StartNewSegment(DateTime.UtcNow);
         }
     }
 
     /// <inheritdoc/>
-    /// <remarks>Queued asynchronous appends are written before the files are closed.</remarks>
+    /// <remarks>Queued asynchronous appends are written before the files are closed; running maintenance is cancelled.</remarks>
     public void Dispose()
     {
         WritePendingOnDispose();
+        StopMaintenance();
+        // All locks: running closed-segment deletes and compressions finish before the files are released.
+        using (maintenanceLock.Lock())
+        using (deleteLock.Lock())
         using (writeLock.Lock())
         {
             if (disposed) return;
@@ -400,6 +436,8 @@ public sealed partial class LogWriter : ILogWriter
         if (lastIndexFile == null)
         {
             DeleteSegmentSummaries();
+            // Sequences restart: stale hints would point to new entries.
+            TryDeleteFile(CompactionJournalPath);
             OpenHandleTable(null);
             CreateSegment(1, DateTime.UtcNow);
             return;
@@ -408,16 +446,24 @@ public sealed partial class LogWriter : ILogWriter
         indexStream = new FileStream(lastIndexFile, FileMode.Open, FileAccess.ReadWrite, FileShare.Read, StreamBufferSize);
         activeHeader = LogIndexFileHeader.Read(indexStream);
         indexHeaderSize = indexStream.Position;
+        if (activeHeader.CompressedRecords)
+            throw new InvalidDataException($"The index of the last segment '{lastIndexFile}' is compressed; the writer's active segment must be uncompressed.");
         segmentCreatedUtc = LogSegmentFiles.TryParseStartTime(Path.GetFileName(lastIndexFile), out var created) ? created : File.GetCreationTimeUtc(lastIndexFile);
         string segmentFile = Path.ChangeExtension(lastIndexFile, LogSegmentFiles.SegmentExtension);
+        // OpenOrCreate below would create an empty segment file and recovery would then truncate the index.
+        if (!File.Exists(segmentFile) && LogCompressedSegment.FindCompressedFile(segmentFile) != null)
+            throw new InvalidDataException($"The last segment '{lastIndexFile}' is compressed; the writer's active segment must be uncompressed.");
         segmentStream = new FileStream(segmentFile, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read, StreamBufferSize);
         Recover();
         RecoverZoneMap(lastIndexFile);
         RestoreMonotonicValues();
         OpenHandleTable(lastIndexFile);
+        RestoreActiveKeys(lastIndexFile);
 
         if (!LogIndexSchemaCodec.AreEqual(activeHeader.Schema, schema) || activeHeader.SecureDelete != options.Maintenance.SecureDelete)
         {
+            // The only way to close an empty segment: readers then require the type map (see LogReader.HasEntries), so it must exist.
+            if (entryCount == 0 && !File.Exists(Path.Combine(directory, LogPayloadTypeMap.FileName))) PayloadTypes.TypeMap.Write(directory);
             StartNewSegment(DateTime.UtcNow);
         }
     }
@@ -474,7 +520,7 @@ public sealed partial class LogWriter : ILogWriter
         indexStream.Position = indexEnd;
     }
 
-    private static long ReadRecordLength(FileStream stream, LogHeaderMode mode, long position, long segmentLength)
+    private static long ReadRecordLength(Stream stream, LogHeaderMode mode, long position, long segmentLength)
     {
         if (position < 0 || position >= segmentLength) return -1;
         int prefixSize = (int)Math.Min(LogBinaryRecordFraming.MaxLengthPrefixSize, segmentLength - position);
@@ -494,8 +540,11 @@ public sealed partial class LogWriter : ILogWriter
         WriteFinalZoneMapEntry();
         // Before the next segment is created: readers that see the new segment also see the summary of this one.
         AppendSegmentSummary();
+        WriteActiveKeyFile();
         CloseStreams();
         CreateSegment(sequence, now);
+        // The closed segment may become due for compression.
+        maintenanceSignal.Set();
     }
 
     private void CreateSegment(uint sequence, DateTime now)

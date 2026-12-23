@@ -107,6 +107,20 @@ public static class LogSegmentSummaryFile
         int crcOffset = offset + (int)length - 4;
         return Crc32C.Compute(buffer, offset, (int)length - 4) == LittleEndian.ReadUInt32(buffer, crcOffset) ? (int)length : 0;
     }
+
+    // Fields of a valid entry (see GetValidEntryLength).
+    internal static uint ReadEntrySequence(byte[] buffer, int offset) => LittleEndian.ReadUInt32(buffer, offset + 4);
+    internal static long ReadEntryIndexLength(byte[] buffer, int offset) => (long)LittleEndian.ReadUInt64(buffer, offset + 16);
+
+    /// <summary>Copies the valid entry at <paramref name="offset"/> with another index file length (for a rewritten index file of the same records).</summary>
+    internal static byte[] WithIndexLength(byte[] buffer, int offset, int length, long indexLength)
+    {
+        var entry = new byte[length];
+        Buffer.BlockCopy(buffer, offset, entry, 0, length);
+        LittleEndian.WriteUInt64(entry, 16, (ulong)indexLength);
+        LittleEndian.WriteUInt32(entry, length - 4, Crc32C.Compute(entry, 0, length - 4));
+        return entry;
+    }
 }
 
 /// <summary>Parsed summary of one closed segment (see <see cref="LogSegmentSummaryFile"/>).</summary>

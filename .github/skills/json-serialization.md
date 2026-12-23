@@ -32,7 +32,7 @@ applyTo: "**/Serialization/**"
 - Do not add per-value branches for something decidable at reader-creation time — add a strategy variant instead.
 - Keep hot methods small. Move `throw` into separate `ThrowXxx()` methods so the caller stays inlinable.
 - Fast path + slow fallback is the established pattern (e.g. `TryReadSimpleStringBytes` for escape-free strings). Keep the fast path allocation-free and let the fallback stay simple.
-- Multi-target: .NET Framework 4.8 / netstandard2.0 / netstandard2.1 / .NET 8 / .NET 10. `Span`-, `Utf8Parser`- or `Math`-based APIs may need `#if NET6_0_OR_GREATER` (or similar) with a working fallback.
+- Multi-target: .NET Framework 4.8 / netstandard2.0 / netstandard2.1 / .NET 8 / .NET 10 / .NET 11. `Span`-, `Utf8Parser`- or `Math`-based APIs may need `#if NET6_0_OR_GREATER` (or similar) with a working fallback.
 - Standard conformance beats micro-optimization. If a fast path can produce a different value than the spec-correct path, it must be guarded and covered by a test.
 - Try keep patterns consistent between serializer and deserializer. If a change is made to one, check the other for symmetry.
 

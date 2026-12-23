@@ -13,6 +13,7 @@ namespace FeatureLoom.LogStorage;
 /// <remarks>
 /// Layout (little-endian): magic "FLIX" | u16 version | u32 header size | u16 settings | 16 B log id | u32 segment seq |
 /// i64 base time ticks (UTC) | schema (see <see cref="LogIndexSchemaCodec"/>) | u32 CRC.
+/// Settings: bit 0 secure delete, bit 1 compressed records; other bits are rejected.
 /// </remarks>
 public sealed class LogIndexFileHeader
 {
@@ -26,6 +27,8 @@ public sealed class LogIndexFileHeader
     public const ushort CurrentVersion = 2;
 
     private const ushort SecureDeleteSetting = 1 << 0;
+    private const ushort CompressedRecordsSetting = 1 << 1;
+    private const ushort KnownSettings = SecureDeleteSetting | CompressedRecordsSetting;
     private const int FixedSize = 4 + 2 + 4 + 2 + 16 + 4 + 8;
     // Upper bound of the stored header size; bounds allocations for corrupt files.
     internal const uint MaxSize = 16 * 1024 * 1024;
@@ -59,6 +62,11 @@ public sealed class LogIndexFileHeader
     /// <summary>Segment records of deleted entries are zeroed (see <see cref="LogReservedFlags.Deleted"/>).</summary>
     public bool SecureDelete { get; set; }
 
+    /// <summary>
+    /// The index records are stored compressed after the header (see <see cref="LogCompressedIndex"/>) instead of as fixed-size records.
+    /// </summary>
+    public bool CompressedRecords { get; internal set; }
+
     /// <summary>Converts a timestamp to an index time offset.</summary>
     /// <exception cref="ArgumentOutOfRangeException">Timestamp is outside the representable range.</exception>
     public uint ToTimeOffset(DateTime timestamp)
@@ -82,7 +90,7 @@ public sealed class LogIndexFileHeader
         LittleEndian.WriteUInt32(buffer, pos, Magic); pos += 4;
         LittleEndian.WriteUInt16(buffer, pos, Version); pos += 2;
         LittleEndian.WriteUInt32(buffer, pos, (uint)size); pos += 4;
-        LittleEndian.WriteUInt16(buffer, pos, SecureDelete ? SecureDeleteSetting : (ushort)0); pos += 2;
+        LittleEndian.WriteUInt16(buffer, pos, (ushort)((SecureDelete ? SecureDeleteSetting : 0) | (CompressedRecords ? CompressedRecordsSetting : 0))); pos += 2;
         Array.Copy(LogId.ToByteArray(), 0, buffer, pos, 16); pos += 16;
         LittleEndian.WriteUInt32(buffer, pos, SegmentSequence); pos += 4;
         LittleEndian.WriteUInt64(buffer, pos, (ulong)BaseTime.Ticks); pos += 8;
@@ -126,6 +134,7 @@ public sealed class LogIndexFileHeader
 
         int pos = 10;
         ushort settings = LittleEndian.ReadUInt16(buffer, pos); pos += 2;
+        if ((settings & ~KnownSettings) != 0) throw new InvalidDataException($"Unsupported index settings 0x{settings:X4}.");
         var idBytes = new byte[16];
         Array.Copy(buffer, pos, idBytes, 0, 16); pos += 16;
         uint seq = LittleEndian.ReadUInt32(buffer, pos); pos += 4;
@@ -133,7 +142,10 @@ public sealed class LogIndexFileHeader
         if (baseTicks < DateTime.MinValue.Ticks || baseTicks > DateTime.MaxValue.Ticks) throw new InvalidDataException("Index header contains an invalid base time.");
         var schema = LogIndexSchemaCodec.Read(buffer, ref pos, crcPos);
         if (pos != crcPos) throw new InvalidDataException("Index header size mismatch.");
-        return new LogIndexFileHeader(schema, seq, new DateTime(baseTicks, DateTimeKind.Utc), (settings & SecureDeleteSetting) != 0, new Guid(idBytes), version);
+        return new LogIndexFileHeader(schema, seq, new DateTime(baseTicks, DateTimeKind.Utc), (settings & SecureDeleteSetting) != 0, new Guid(idBytes), version)
+        {
+            CompressedRecords = (settings & CompressedRecordsSetting) != 0,
+        };
     }
 
     private static void ReadExactly(Stream stream, byte[] buffer, int offset, int count)

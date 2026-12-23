@@ -160,6 +160,38 @@ public class LogWriterTests : IDisposable
     }
 
     [Fact]
+    public async Task Rollover_OfEmptySegment_KeepsIt()
+    {
+        using (var writer = CreateWriter())
+        {
+            await writer.RolloverAsync();
+            var first = writer.Append(new Msg());
+            await writer.RolloverAsync();
+            await writer.RolloverAsync();
+            var second = writer.Append(new Msg());
+            Assert.Equal(first.SegmentSequence + 1, second.SegmentSequence);
+        }
+        Assert.Equal(2, IndexFiles().Length);
+    }
+
+    [Fact]
+    public async Task Reopen_EmptyLogWithChangedSchema_StaysReadable()
+    {
+        using (CreateWriter()) { }
+        var changed = new LogIndexSchema(
+            flagNames: new[] { "error", "audit" },
+            fields: new[] { new LogFieldDefinition("level", LogFieldKind.Raw, 1), new LogFieldDefinition("user", LogFieldKind.Hash, 4) },
+            typeIdSize: 1);
+        using (CreateWriter(changed)) { }
+        // The empty first segment was closed; readers require the type map as soon as a closed segment exists.
+        Assert.Equal(2, IndexFiles().Length);
+        var registry = new LogPayloadTypeRegistry(changed, LogPayloadTypeMap.Load(directory));
+        registry.Register(new LogPayloadType<Msg>(name: "msg"));
+        using var reader = new LogReader(directory, registry);
+        Assert.Empty(await reader.QueryAsync<Msg>(new LogQuery()));
+    }
+
+    [Fact]
     public void Append_RollsOverAtMaxSegmentSize()
     {
         using var writer = CreateWriter(configure: o => o.Rotation.MaxSegmentSize = 1);

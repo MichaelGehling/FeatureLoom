@@ -79,15 +79,11 @@ public sealed partial class LogWriter
         {
             var files = System.IO.Directory.GetFiles(directory, LogSegmentFiles.GetIndexSearchPattern(previous));
             if (files.Length != 1) return;
-            using var stream = new FileStream(files[0], FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            var header = LogIndexFileHeader.Read(stream);
-            long headerSize = stream.Position;
-            int recordSize = header.Schema.RecordSize;
-            long count = (stream.Length - headerSize) / recordSize;
-            if (count == 0) return;
-            var record = new byte[recordSize];
-            ReadIndexRecord(stream, headerSize, recordSize, count - 1, record);
-            RestoreMonotonicValues(header.Schema, record);
+            using var index = LogIndexFile.Open(files[0], FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            if (index.Count == 0) return;
+            var record = new byte[index.Schema.RecordSize];
+            index.ReadRecord(index.Count - 1, record);
+            RestoreMonotonicValues(index.Schema, record);
         }
         catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is InvalidDataException)
         {

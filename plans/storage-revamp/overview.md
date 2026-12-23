@@ -13,7 +13,7 @@ An embedded, zero-install log store for applications where a server-based soluti
 - **Crash/recovery testing**: simulated crashes at arbitrary write points (torn writes, missing index tail, partial lookup table), plus randomized (fuzz-style) operation sequences verifying that every flushed entry is readable and nothing corrupt is returned.
 
 ## Target priority
-- **Main focus**: modern .NET (net8, net10, netstandard2.1). Performance work, design trade-offs and benchmarks are optimized for these.
+- **Main focus**: modern .NET (net8, net10, net11, netstandard2.1). Performance work, design trade-offs and benchmarks are optimized for these.
 - **net48 / netstandard2.0**: must stay functionally compatible (fallback code paths via `#if NETSTANDARD2_0`, e.g. software CRC32), but no design compromises or performance degradation for modern targets on their behalf.
 
 ## Decisions

@@ -84,6 +84,16 @@ Primary design goal: high throughput, minimal allocations on append and query ho
 - Cold remainder (probe, net10): ~0.6 ms / 463 KB is the `LogPayloadTypeRegistry` with the default `JsonLogEntryCodec` (one `JsonSerializer` + one `JsonDeserializer` per payload type, LOH buffers); the rest is opening the matching and the active segment.
 - Cold-open levers done: `SegmentHandle.TryOpen` opens the index file once (header read through the read handle, 1 KB first read, second read only for larger headers); `JsonLogEntryCodec` creates serializer / deserializer lazily (settings are compiled on first use, not in the constructor). `ColdCountBatch` (net10, short job) before -> after: Summaries=False 140.5 ms / 1,353 KB -> 106.1 ms / 557 KB; Summaries=True 4.03 ms / 619 KB -> 3.23 ms / 158 KB.
 
+### Time / monotonic field search (uncompressed index, net11, short job, A/B with the interpolation phase disabled)
+Searches (`SegmentHandle.TrySearch`) compare integer keys (time offset threshold computed once), probe the last record of the range first (a bound beyond the segment costs one read), then read one 4 KB window around the position interpolated from the keys at both ends (two misses → bisection), and finish any range of ≤ 4 KB with one read searched in memory.
+
+| Query | Bisection + 4 KB tail | + end probe and interpolation |
+|---|---|---|
+| `LogReaderIndexCompressionBenchmark.CountTimeWindow` (1M entries, 1000-entry window) | 110 µs | 42 µs |
+| `LogReaderIndexCompressionBenchmark.Latest100` (reverse, `To` = last time) | 65 µs | 28 µs |
+| `LogReaderSegmentSummaryBenchmark.CountTimeRange`, without `segments.sum` | 439 µs | 189 µs |
+- Before the 4 KB tail read (plain bisection): `CountTimeWindow` ~147 µs. With `segments.sum`, `CountTimeRange` stays 22 µs (segments are skipped before any search). Compressed indexes skip the interpolation phase (probes are copies from a decoded block).
+
 ### Buffer / pooling tool choice (FeatureLoom first)
 If a needed helper is missing (e.g. pooled `MemoryStream`, bit set, span-based binary field reader/writer, large-buffer pool), build it as a **general reusable helper** in the fitting FeatureLoom namespace (`FeatureLoom.Helpers`, `FeatureLoom.Collections`, `FeatureLoom.Extensions`), with its own XML docs and tests; not as storage-internal code.
 | Need | Tool | Why |

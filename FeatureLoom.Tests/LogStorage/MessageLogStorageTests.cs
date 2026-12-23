@@ -212,6 +212,39 @@ public class MessageLogStorageTests : IDisposable
     }
 
     [Fact]
+    public async Task Reader_PositionInARemovedSegment_ContinuesWithTheOldestRemainingEntry()
+    {
+        using var writer = new LogWriter(new LogStorageOptions
+        {
+            Directory = directory,
+            Schema = schema,
+            Retention = { MaxSegmentCount = 1 },
+            Maintenance = { AutoRun = false },
+        }, CreateRegistry());
+        for (int i = 1; i <= 6; i++)
+        {
+            writer.Append(new Event { Number = i });
+            if (i % 2 == 0) await writer.RolloverAsync();
+        }
+        using var storage = CreateReader();
+        // Position after event 1, which lies in segment 1; segments 1 and 2 are removed before the reader runs.
+        var position = new LogEntryId(1, 0);
+        Assert.Equal(2, (await writer.RunMaintenanceAsync()).RemovedSegments);
+
+        var reader = new MessageLogReader<Event>(storage, position);
+        var sink = new CollectingSink<Event>();
+        reader.ConnectTo(sink);
+        using var cts = new CancellationTokenSource();
+        var run = reader.Run(cts.Token);
+        await WaitUntil(() => Numbers(sink).Length == 2);
+        writer.Append(new Event { Number = 7 });
+        await WaitUntil(() => Numbers(sink).Length == 3);
+        cts.Cancel();
+        await run;
+        Assert.Equal(new[] { 5, 6, 7 }, Numbers(sink));
+    }
+
+    [Fact]
     public async Task Reader_FaultsOnStorageErrors()
     {
         var storage = CreateReader();

@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFrameworks>net10.0;net9.0;net8.0;net48</TargetFrameworks>
+    <TargetFrameworks>net11.0;net10.0;net9.0;net8.0;net48</TargetFrameworks>
     <OutputType>Exe</OutputType>
     <StartupObject>FeatureLoom.DependencyInversion.ServiceRegistryTestProcess</StartupObject>
 
@@ -33,6 +33,7 @@
 
   <!--
     Each test TFM exercises a different build of FeatureLoom.Core, so all variants show up side by side in Test Explorer:
+      net11.0 -> Core net11.0
       net10.0 -> Core net8.0
       net9.0  -> Core netstandard2.1
       net8.0  -> Core netstandard2.0
@@ -42,6 +43,7 @@
     Transitive references are disabled so the nearest-match rule cannot silently pick another Core build.
   -->
   <PropertyGroup Condition="'$(CoreTargetFramework)' == ''">
+    <CoreTargetFramework Condition="'$(TargetFramework)' == 'net11.0'">net11.0</CoreTargetFramework>
     <CoreTargetFramework Condition="'$(TargetFramework)' == 'net10.0'">net8.0</CoreTargetFramework>
     <CoreTargetFramework Condition="'$(TargetFramework)' == 'net9.0'">netstandard2.1</CoreTargetFramework>
     <CoreTargetFramework Condition="'$(TargetFramework)' == 'net8.0'">netstandard2.0</CoreTargetFramework>
@@ -50,7 +52,7 @@
 
   <PropertyGroup Condition="'$(CoreTargetFramework)' != ''">
     <DisableTransitiveProjectReferences>true</DisableTransitiveProjectReferences>
-    <DependentTargetFramework Condition="'$(CoreTargetFramework)' == 'net8.0'">netstandard2.1</DependentTargetFramework>
+    <DependentTargetFramework Condition="'$(CoreTargetFramework)' == 'net8.0' Or '$(CoreTargetFramework)' == 'net11.0'">netstandard2.1</DependentTargetFramework>
     <DependentTargetFramework Condition="'$(DependentTargetFramework)' == ''">$(CoreTargetFramework)</DependentTargetFramework>
     <!-- e.g. CORE_NETSTANDARD2_0, usable in tests via #if to skip APIs not available in that Core build -->
     <DefineConstants>$(DefineConstants);CORE_$(CoreTargetFramework.ToUpperInvariant().Replace('.', '_'))</DefineConstants>

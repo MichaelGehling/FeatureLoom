@@ -44,7 +44,7 @@ public interface ILogWriter : IDisposable
     /// <summary>Writes all buffered entries.</summary>
     Task FlushAsync(CancellationToken cancellationToken = default);
 
-    /// <summary>Closes the active segment and starts a new one.</summary>
+    /// <summary>Closes the active segment and starts a new one. An empty active segment is kept.</summary>
     Task RolloverAsync(CancellationToken cancellationToken = default);
 }
 

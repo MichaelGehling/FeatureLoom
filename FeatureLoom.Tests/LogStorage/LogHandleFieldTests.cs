@@ -297,6 +297,32 @@ public class LogHandleFieldTests : IDisposable
     }
 
     [Fact]
+    public async Task MissingTable_IsRebuiltFromCompressedSegments()
+    {
+        var schema = CreateSchema();
+        var written = new List<Msg>();
+        using (var writer = CreateWriter(schema))
+        {
+            Append(writer, written, new[] { "a", "b" });
+            await writer.RolloverAsync();
+            Append(writer, written, new[] { "c", "a" });
+        }
+        string firstIndex = Directory.GetFiles(directory, LogSegmentFiles.GetIndexSearchPattern(1)).Single();
+        LogCompressedSegment.CompressSegment(firstIndex);
+        Assert.False(File.Exists(Path.ChangeExtension(firstIndex, LogSegmentFiles.SegmentExtension)));
+        File.Delete(TableFile);
+
+        using (var writer = CreateWriter(schema)) Append(writer, written, new[] { "d", "b" });
+
+        Assert.Equal(new[] { ("a", 1ul), ("b", 2ul), ("c", 3ul), ("d", 4ul) }, ReadTableValues().Select(v => (v.value, v.handle)));
+        using var reader = CreateReader(schema);
+        foreach (var path in new[] { "a", "b", "c", "d" })
+        {
+            await AssertQuery(reader, written, LogFieldFilter.SourceEquals(PathField, path), p => p == path);
+        }
+    }
+
+    [Fact]
     public async Task OpenReader_SeesValuesAddedLater()
     {
         var schema = CreateSchema();

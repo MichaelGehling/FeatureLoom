@@ -75,6 +75,8 @@ public sealed partial class LogReader : ILogReader
         cancellationToken.ThrowIfCancellationRequested();
         CheckNotDisposed();
         if (!TryResolveType(out LogPayloadType<T> payloadType, out ushort typeId)) return NotFound<T>.Task;
+        // A segment list change signaled by a writer of this process (e.g. retention) retires cached handles of removed segments.
+        if (segmentListChanges.Version != Volatile.Read(ref segmentListChangeVersion)) GetSegmentList();
         var handle = AcquireHandle(id.SegmentSequence);
         if (handle == null) return NotFound<T>.Task;
         try
@@ -309,7 +311,8 @@ public sealed partial class LogReader : ILogReader
         }
     }
 
-    // Any segment but the newest one has entries: a writer only rolls over after writing to the active segment.
+    // Any segment but the newest one has entries: a writer only rolls over after writing to the active segment (an empty segment is
+    // only closed on a schema change at open, after the type map was created).
     private bool HasEntries()
     {
         var end = GetEndId();
@@ -383,8 +386,8 @@ public sealed partial class LogReader : ILogReader
                     // The writer keeps timestamps non-decreasing within a segment, so time bounds can be binary searched.
                     // If a probe read fails, the full range is scanned; the filter still checks timestamps.
                     uint start = 0, end = count;
-                    if (from.HasValue && !handle.TryFindFirstAtOrAfter(from.Value, count, cursor.GetProbeBuffer(handle.Schema.RecordSize), out start)) start = 0;
-                    if (to.HasValue && !handle.TryFindFirstAtOrAfter(to.Value, count, cursor.GetProbeBuffer(handle.Schema.RecordSize), out end)) end = count;
+                    if (from.HasValue && !handle.TryFindFirstAtOrAfter(from.Value, count, cursor.GetProbeBuffer(handle.SearchBufferSize), out start)) start = 0;
+                    if (to.HasValue && !handle.TryFindFirstAtOrAfter(to.Value, count, cursor.GetProbeBuffer(handle.SearchBufferSize), out end)) end = count;
                     start = Math.Max(start, idStart);
                     end = Math.Min(end, idEnd);
                     // Blocks whose zone map summary rules out a match are skipped without reading their index records.
@@ -392,7 +395,7 @@ public sealed partial class LogReader : ILogReader
                     if (start < end && filter.HasMonotonicFilters)
                     {
                         long covered = zoneMap != null && zoneMap.EntryCount > 0 ? zoneMap.CoveredRecords : 0;
-                        filter.NarrowByMonotonicFields(handle, covered, ref start, ref end, cursor.GetProbeBuffer(handle.Schema.RecordSize));
+                        filter.NarrowByMonotonicFields(handle, covered, ref start, ref end, cursor.GetProbeBuffer(handle.SearchBufferSize));
                     }
                     if (start >= end) continue;
 
@@ -616,10 +619,12 @@ public sealed partial class LogReader : ILogReader
             return true;
         }
 
-        public bool Matches(SegmentHandle handle, byte[] records, int offset)
-        {
-            var schema = handle.Schema;
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public bool Matches(SegmentHandle handle, byte[] records, int offset) => Matches(handle.Schema, handle.Header, records, offset);
 
+        /// <summary>Checks an index record of <paramref name="schema"/>; <paramref name="header"/> is only needed for time bounds.</summary>
+        public bool Matches(LogIndexSchema schema, LogIndexFileHeader header, byte[] records, int offset)
+        {
             ulong flags = LogIndexRecordCodec.ReadFlags(schema, records, offset);
             if ((flags & requiredFlags) != requiredFlags || (flags & excludedFlags) != 0) return false;
 
@@ -629,7 +634,7 @@ public sealed partial class LogReader : ILogReader
 
             if (from.HasValue || to.HasValue)
             {
-                var timestamp = handle.Header.FromTimeOffset(LogIndexRecordCodec.ReadTimeOffset(records, offset));
+                var timestamp = header.FromTimeOffset(LogIndexRecordCodec.ReadTimeOffset(records, offset));
                 if (from.HasValue && timestamp < from.Value) return false;
                 if (to.HasValue && timestamp >= to.Value) return false;
             }
@@ -736,9 +741,15 @@ public sealed partial class LogReader : ILogReader
             else Array.Clear(sourceBuffer, 0, sourceBuffer.Length);
             var record = new LogRecord { FieldSources = sourceBuffer };
             if (!cursor.TryReadRecord(ref record)) return false;
+            return VerifySources(record.FieldSources);
+        }
+
+        /// <summary>Checks the source filters against the field sources of a record (in segment schema order).</summary>
+        public bool VerifySources(string[] recordSources)
+        {
             for (int i = 0; i < fieldSources.Length; i++)
             {
-                string source = record.FieldSources[fieldIndices[i]] ?? string.Empty;
+                string source = recordSources[fieldIndices[i]] ?? string.Empty;
                 if (fieldSources[i] != null && !string.Equals(source, fieldSources[i], StringComparison.Ordinal)) return false;
                 if (fieldPredicates[i] != null && !fieldPredicates[i](source)) return false;
             }
@@ -960,11 +971,11 @@ public sealed partial class LogReader : ILogReader
 
         /// <summary>
         /// Reads the current record; its payload refers to an internal buffer that is reused by later reads.
-        /// False for deleted entries of secure-delete segments: their record is (or is about to be) zeroed.
+        /// False for deleted entries of secure-delete and compacted segments: their record is (or is about to be) zeroed.
         /// </summary>
         public bool TryReadRecord(ref LogRecord record)
         {
-            if (Handle.Header.SecureDelete && (LogIndexRecordCodec.ReadFlags(Schema, chunk, Offset) & LogReservedFlags.Deleted) != 0) return false;
+            if (Handle.DeletedRecordsZeroed && (LogIndexRecordCodec.ReadFlags(Schema, chunk, Offset) & LogReservedFlags.Deleted) != 0) return false;
             long position = ReadPosition(Offset);
             // Records are contiguous: the next indexed position (or the file end) bounds this record.
             long recordEnd = EntryIndex + 1 < count ? ReadPosition(Offset + recordSize) : Handle.GetSegmentLength();

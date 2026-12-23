@@ -49,8 +49,11 @@ public static class LogReservedFlags
     /// There is no per-entry "zeroed" flag because zeroing is idempotent. The index record itself keeps its values.
     /// </summary>
     public const ulong Deleted = 1UL << 0;
-    /// <summary>Entry was carried forward from a previous segment.</summary>
-    public const ulong Carried = 1UL << 1;
+    /// <summary>
+    /// Entry drops its key from the key state (see <see cref="LogWriter.DropKey{T}(T)"/>): latest-value queries omit the key while this
+    /// entry is its latest one. Otherwise a normal entry.
+    /// </summary>
+    public const ulong KeyDropped = 1UL << 1;
     /// <summary>Number of reserved flag bits.</summary>
     public const int Count = 2;
 }

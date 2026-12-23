@@ -474,7 +474,9 @@ public class TextSegmentTests
         }
         else if (targetType == typeof(decimal))
         {
-            Assert.Equal(Convert.ToDecimal(expected), Convert.ToDecimal(result));
+            // The expected value is a double (attributes can't hold decimals); .NET 11 converts doubles to decimal with more digits
+            // (123.45 -> 123.45000000000000284...), so compare rounded.
+            Assert.Equal(Convert.ToDecimal(expected), Convert.ToDecimal(result), 10);
         }
         else
         {

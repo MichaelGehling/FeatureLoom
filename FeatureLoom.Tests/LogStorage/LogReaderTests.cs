@@ -387,6 +387,51 @@ public partial class LogReaderTests : IDisposable
         Assert.Equal(0, await reader.CountAsync(new LogQuery { From = T0.AddSeconds(total) }));
     }
 
+    // Time searches probe single records until the range fits into one read, then search it in memory; duplicates must resolve to the first one.
+    [Fact]
+    public async Task Query_TimeRangeSearch_FindsFirstOfDuplicateTimestamps()
+    {
+        const int seconds = 2000, perSecond = 3;
+        var schema = CreateSchema();
+        using var writer = new LogWriter(new LogStorageOptions { Directory = directory, Schema = schema, Flush = new LogFlushPolicy { FlushToDisk = false } }, CreateRegistry(schema));
+        for (int i = 0; i < seconds * perSecond; i++) writer.Append(new Msg { Level = i % 10, Time = T0.AddSeconds(i / perSecond) });
+        using var reader = CreateReader(schema);
+
+        foreach (int from in new[] { 0, 1, 7, 99, 100, 101, 500, 1023, 1024, 1500, 1999 })
+        {
+            int to = Math.Min(seconds, from + 37);
+            var range = await reader.QueryInfoAsync(new LogQuery { From = T0.AddSeconds(from), To = T0.AddSeconds(to) });
+            Assert.Equal((to - from) * perSecond, range.Count);
+            Assert.Equal((uint)(from * perSecond), range[0].Id.EntryIndex);
+            Assert.Equal((uint)(to * perSecond - 1), range[range.Count - 1].Id.EntryIndex);
+        }
+    }
+
+    // Skewed timestamps (a burst, then quadratically growing gaps) make interpolated probes miss, so the search falls back to bisection.
+    [Fact]
+    public async Task Query_TimeRangeSearch_SkewedTimestamps_MatchesLinearScan()
+    {
+        const int total = 6000;
+        var times = Enumerable.Range(0, total).Select(i => T0.AddSeconds(i < 2000 ? 0 : (long)(i - 2000) * (i - 2000) / 100)).ToArray();
+        var schema = CreateSchema();
+        using var writer = new LogWriter(new LogStorageOptions { Directory = directory, Schema = schema, Flush = new LogFlushPolicy { FlushToDisk = false } }, CreateRegistry(schema));
+        for (int i = 0; i < total; i++) writer.Append(new Msg { Level = i % 10, Time = times[i] });
+        using var reader = CreateReader(schema);
+
+        var bounds = new[] { -1L, 0, 1, 5, 99, 100, 101, 2500, 40_000, 159_000, 159_201, 159_202, 200_000 }.Select(s => T0.AddSeconds(s)).ToArray();
+        foreach (var from in bounds)
+        {
+            foreach (var to in bounds)
+            {
+                int expectedFirst = Array.FindIndex(times, t => t >= from);
+                int expectedCount = times.Count(t => t >= from && t < to);
+                var range = await reader.QueryInfoAsync(new LogQuery { From = from, To = to });
+                Assert.Equal(expectedCount, range.Count);
+                if (expectedCount > 0) Assert.Equal((uint)expectedFirst, range[0].Id.EntryIndex);
+            }
+        }
+    }
+
     [Fact]
     public async Task Query_SeesSegmentsCreatedAfterReaderOpened()
     {

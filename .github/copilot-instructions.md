@@ -1,6 +1,6 @@
 # Copilot Instructions
 
-FeatureLoom — a multi-target .NET utility library (.NET Framework 4.8, netstandard2.0/2.1, .NET 8, .NET 10).  
+FeatureLoom — a multi-target .NET utility library (.NET Framework 4.8, netstandard2.0/2.1, .NET 8, .NET 10, .NET 11).  
 Solution: `FeatureProjects.sln`.  
 
 | Project | Role |
@@ -31,7 +31,7 @@ Solution: `FeatureProjects.sln`.
 - Propose to add/adapt a skill file for any new domain area. Skills are the primary way to communicate domain knowledge and conventions.
 - Never degrade performance/allocations of shared code to achieve .NET Framework 4.8 (netstandard2.0) compatibility, especially in hot paths; use conditional compilation blocks (#if NETSTANDARD2_0) for compatibility-specific code instead.
 - When a feature needs a dedicated helper that FeatureLoom lacks, build it as a general reusable helper in the fitting FeatureLoom namespace (e.g. FeatureLoom.Helpers, Collections, Extensions) with XML docs and tests, rather than as feature-internal code. Check existing FeatureLoom tools (SlicedBuffer, Pool, SharedPool, LazyValue, LazyList, LazyDictionary, ByteSegment) before using BCL alternatives like ArrayPool.
-- **Package policy**: `FeatureLoom.Core` (planned rename to `FeatureLoom`) must stay free of external dependencies and hosts everything that needs none; optional `FeatureLoom.XXX` packages exist mainly for parts requiring additional dependencies. `net48/netstandard2.0` must stay compatible but are not the main focus; modern .NET (`net8/net10/netstandard2.1`) is primary.
+- **Package policy**: `FeatureLoom.Core` (planned rename to `FeatureLoom`) must stay free of external dependencies and hosts everything that needs none; optional `FeatureLoom.XXX` packages exist mainly for parts requiring additional dependencies. `net48/netstandard2.0` must stay compatible but are not the main focus; modern .NET (`net8/net10/net11/netstandard2.1`) is primary. Features that need .NET 11 APIs (e.g. the LogStorage Zstd codec) are offered only in the `net11.0` build of Core (`#if NET11_0_OR_GREATER`) instead of adding packages.
 
 ## Synchronization
 - Prefer FeatureLoom's own synchronization primitives over BCL `lock`/object locks: default to `MicroLock`, use `FeatureLock` when async locking is needed, and `MicroValueLock` when memory size matters.
@@ -44,7 +44,7 @@ Solution: `FeatureProjects.sln`.
 
 ## Topic instructions
 Detailed rules live in `.github/skills/` and load automatically by file scope:  
-`csharp` · `json-serialization` · `optimization` · `testing`  
+`csharp` · `json-serialization` · `log-storage` · `optimization` · `testing`  
 - Update the instructions if you find them incomplete or unclear. Add a new topic if needed.
 
 ## Performance Considerations

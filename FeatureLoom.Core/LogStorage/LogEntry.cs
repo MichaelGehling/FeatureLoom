@@ -28,6 +28,9 @@ public readonly struct LogEntryInfo
 
     /// <summary>True if the entry is flagged as deleted.</summary>
     public bool IsDeleted => (Flags & LogReservedFlags.Deleted) != 0;
+
+    /// <summary>True if the entry drops its key from the key state (see <see cref="LogWriter.DropKey{T}(T)"/>).</summary>
+    public bool IsKeyDropped => (Flags & LogReservedFlags.KeyDropped) != 0;
 }
 
 /// <summary>A log entry with its decoded payload.</summary>

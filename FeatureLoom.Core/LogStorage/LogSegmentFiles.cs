@@ -21,6 +21,9 @@ public static class LogSegmentFiles
     /// <summary>Extension of the optional zone map files (block summaries of the index, see <see cref="LogZoneMap"/>).</summary>
     public const string ZoneMapExtension = ".zmp";
 
+    /// <summary>Extension of the key files of closed segments (keys changed in the segment, see <see cref="LogKeyStatePolicy"/>).</summary>
+    public const string KeyFileExtension = ".key";
+
     /// <summary>Search pattern matching all index files of a log folder.</summary>
     public const string IndexSearchPattern = Prefix + ".*" + IndexExtension;
 
@@ -32,6 +35,28 @@ public static class LogSegmentFiles
     /// <summary>Search pattern matching the index file of one segment.</summary>
     public static string GetIndexSearchPattern(uint segmentSequence) =>
         Prefix + "." + segmentSequence.ToString("D10", CultureInfo.InvariantCulture) + ".*" + IndexExtension;
+
+    /// <summary>Search pattern matching all files of all segments (data, index, zone map, compressed and temporary files).</summary>
+    internal const string AllFilesSearchPattern = Prefix + ".*";
+
+    /// <summary>Search pattern matching all files of one segment.</summary>
+    internal static string GetAllFilesSearchPattern(uint segmentSequence) =>
+        Prefix + "." + segmentSequence.ToString("D10", CultureInfo.InvariantCulture) + ".*";
+
+    private const int SequenceDigits = 10;
+
+    /// <summary>
+    /// Parses the segment sequence from the name of any file of a segment (<c>segment.&lt;seq&gt;.&lt;rest&gt;</c>, e.g. also
+    /// <c>.log.gz</c> or temporary files), unlike <see cref="TryParseSequence"/>, which only accepts exactly one extension.
+    /// </summary>
+    internal static bool TryParseAnySegmentFileSequence(string fileName, out uint segmentSequence)
+    {
+        segmentSequence = 0;
+        int start = Prefix.Length + 1;
+        if (fileName == null || fileName.Length <= start + SequenceDigits || fileName[start + SequenceDigits] != '.') return false;
+        if (!fileName.StartsWith(Prefix + ".", StringComparison.Ordinal)) return false;
+        return uint.TryParse(fileName.Substring(start, SequenceDigits), NumberStyles.None, CultureInfo.InvariantCulture, out segmentSequence);
+    }
 
     /// <summary>Parses the segment creation time (UTC, second precision) from a segment or index file name.</summary>
     public static bool TryParseStartTime(string fileName, out DateTime startTime)
