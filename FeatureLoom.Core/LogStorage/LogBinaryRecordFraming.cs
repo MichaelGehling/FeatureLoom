@@ -6,7 +6,7 @@ using FeatureLoom.Helpers;
 
 namespace FeatureLoom.LogStorage;
 
-/// <summary>Result of decoding a binary-framed segment record.</summary>
+/// <summary>Result of decoding a segment record.</summary>
 public enum LogRecordReadStatus
 {
     /// <summary>Record decoded successfully.</summary>
@@ -17,7 +17,7 @@ public enum LogRecordReadStatus
     Corrupt
 }
 
-/// <summary>Decoded binary record. Payload and metadata refer to the source buffer (no copy).</summary>
+/// <summary>Decoded segment record. Payload and metadata refer to the source buffer (no copy).</summary>
 public struct LogRecord
 {
     /// <summary>Timestamp from the header (<see cref="LogHeaderMode.Full"/>/<see cref="LogHeaderMode.FullReadable"/> only).</summary>
@@ -458,11 +458,15 @@ public static class LogBinaryRecordFraming
 /// </summary>
 internal sealed class LogSourceEncodingCache
 {
+    private readonly bool quoted;
     private string[] sources = new string[0];
     private byte[][] buffers = new byte[0][];
     private int[] lengths = new int[0];
 
-    /// <summary>Returns the UTF-8 length of <paramref name="source"/>; the bytes are available via <see cref="GetBuffer"/>.</summary>
+    /// <param name="quoted">Encode the sources as JSON strings (for <see cref="LogTextRecordFraming"/>) instead of plain UTF-8.</param>
+    public LogSourceEncodingCache(bool quoted = false) => this.quoted = quoted;
+
+    /// <summary>Returns the encoded length of <paramref name="source"/>; the bytes are available via <see cref="GetBuffer"/>.</summary>
     public int GetLength(int field, string source)
     {
         if (field >= sources.Length)
@@ -474,9 +478,11 @@ internal sealed class LogSourceEncodingCache
         // Reference equality suffices: strings are immutable and repeated sources are typically the same instance.
         if (ReferenceEquals(sources[field], source)) return lengths[field];
         var buffer = buffers[field];
-        int maxBytes = Encoding.UTF8.GetMaxByteCount(source.Length);
+        // Room for the quotes; escaped characters may need more.
+        int maxBytes = Encoding.UTF8.GetMaxByteCount(source.Length) + 2;
         if (buffer == null || buffer.Length < maxBytes) buffers[field] = buffer = new byte[Math.Max(maxBytes, 32)];
-        int length = Encoding.UTF8.GetBytes(source, 0, source.Length, buffer, 0);
+        int length = Encoding.UTF8.GetBytes(source, 0, source.Length, buffer, quoted ? 1 : 0);
+        if (quoted) length = LogTextRecordFraming.QuoteInPlace(ref buffers[field], length);
         sources[field] = source;
         lengths[field] = length;
         return length;

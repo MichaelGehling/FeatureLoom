@@ -41,6 +41,7 @@ One folder per log; a log is fully self-contained in its folder.
 | `schema.def.tmp`, `types.map.tmp` | – | Transient files of an atomic replace (schema) or creation (type map); can be deleted |
 | `segment.<seq>.<start>.log.gz.tmp` | – | Transient file of a segment compression or a secure-delete rewrite of a compressed segment; deleted by the writer on open |
 | `segment.<seq>.<start>.idx.tmp` | – | Transient file of an index compression; deleted by the writer on open |
+| `segments.sum.tmp` | – | Transient file of a summary file rewrite after retention; deleted by the writer on open |
 | `segment.<seq>.<start>.idx.damaged` | – | Copy of a damaged index file that was replaced by a rebuilt one ([§12](#12-write-order-and-recovery)); not used, removed with its segment |
 | `segment.<seq>.<start>.key.tmp`, `keys.state.tmp`, `keys.retired.tmp` | – | Transient files of a key state file replace; on open, a valid state / retired temp file replaces an invalid or missing original, all others are deleted |
 
@@ -65,7 +66,7 @@ Shared by `schema.def`, the index file header and segment summary entries (`LogI
 | 0 | 8 | i64 time resolution in ticks (> 0, ≤ 1 minute; default 1000 = 100 µs) |
 | 8 | 1 | Position size: 4 or 8 |
 | 9 | 1 | Header mode: 0 = `Full`, 1 = `Minimal`, 2 = `None`, 3 = `FullReadable` |
-| 10 | 1 | Framing: 0 = `Binary` (1 = `Text` is reserved, not implemented) |
+| 10 | 1 | Framing: 0 = `Binary`, 1 = `Text` ([§6.10](#610-text-framing)) |
 | 11 | 1 | Number of user flags (0–62) |
 | 12 | 1 | Type id size: 0, 1 or 2 |
 | 13 | 2 | u16 number of custom fields |
@@ -126,7 +127,7 @@ Entry:
 
 ## 6. `.log` – segment file
 
-No file header: the first record starts at offset 0 and records follow each other without padding. The index stores the start position of every record. The record layout depends on the header mode of the segment's schema (`LogBinaryRecordFraming`). The payload is the output of the payload type's codec (default `JsonLogEntryCodec`: compact UTF-8 JSON; `SelectiveLogEntryCodec`: [§6.9](#69-selective-payload-selectivelogentrycodec)). The codec isn't recorded in the log: readers must register the same one.
+No file header: the first record starts at offset 0 and records follow each other without padding. The index stores the start position of every record. The record layout depends on the header mode of the segment's schema and its framing: §6.1 to §6.6 describe `Binary` (`LogBinaryRecordFraming`), [§6.10](#610-text-framing) describes `Text`. The payload is the output of the payload type's codec (default `JsonLogEntryCodec`: compact UTF-8 JSON; `SelectiveLogEntryCodec`: [§6.9](#69-selective-payload-selectivelogentrycodec)). The codec isn't recorded in the log: readers must register the same one.
 
 ### 6.1 `None`
 
@@ -294,6 +295,35 @@ varuint header | values of the members whose header bit is set, in order of thei
 | `string`, `byte[]` | varuint byte count, bytes (UTF-8) |
 | Nullable value types | Like the value type; the header bit means not null |
 | All others | varuint byte count, UTF-8 JSON |
+
+### 6.10 Text framing
+
+With framing `Text`, every record is a line of UTF-8 text (`LogTextRecordFraming`), for debugging with an editor, `grep`, `tail` or `jq`. Everything outside the `.log` is the same as with `Binary`.
+
+| Mode | Record |
+|---|---|
+| `Full`, `FullReadable` (identical) | `<timestamp> <length> <crc> <meta>` + tab + `<payload>` + newline |
+| `Minimal` | `<length> <crc> <payload>` + newline |
+| `None` | `<payload>` + newline (with JSON payloads: NDJSON) |
+
+```
+2024-01-01T00:00:00.0000000Z 60 bb76949c [error] type=7 level=5 path="/a/b" user="Jörg"	{"msg":"hi"}
+12 c10f4f3a {"msg":"hi"}
+{"msg":"hi"}
+```
+
+- **Timestamp**: UTC, always 28 characters (`yyyy-MM-ddTHH:mm:ss.fffffffZ`).
+- **Length**: decimal without leading zeros; number of bytes between the space after the CRC and the final newline (at most 2,147,483,647). The record length is therefore known from the first 49 bytes (`Full`) or 20 bytes (`Minimal`).
+- **CRC-32C**: 8 lowercase hex digits; `Full`: over the timestamp and the counted bytes, `Minimal`: over the payload. A missing final newline makes the record corrupt as well.
+- **Meta**, items separated by one space, always complete and in this order:
+  - Flags: `[name|name]` in bit order, `[]` if none. Reserved flags: `*deleted`, `*dropped`; bits without a name: `*bit<n>`.
+  - `type=<id>` (omitted if the type id size is 0).
+  - All fields in schema order: `Hash` / `Handle` as `name="source"` with JSON escapes for `"`, `\` and control characters (null is written as empty); other kinds as `name=<decimal>`. Values are written as supplied, also if they exceed the field size.
+  - Control characters, whitespace and ``" \ = | [ ] *`` in flag and field names are written as `\u00XX`.
+- **Payload**: starts after the first tab of the meta and is stored unchanged. Records are delimited by the length and the index, not by newlines: payloads with newlines or binary data work, but the file is then not line-based or not readable as text.
+- **Cleared records** (secure delete and compaction, [§6.6](#66-zeroed-records-secure-delete)): all bytes become spaces instead of zeros, except the length, the separators around it and the final newline (`None`: except the newline).
+- **Recovery** ([§12](#12-write-order-and-recovery)): the last record must also end with a newline. This makes a torn last record detectable with `None`, in contrast to `Binary`; segment data without index record still can't be told apart from the last record there.
+- Editing a segment file by hand breaks lengths, positions and checksums.
 
 ## 7. `.idx` – index file
 
@@ -557,7 +587,7 @@ u32 CRC-32C
 ```
 
 - Deleting a retired value (by its original id) sets the deleted byte and the `Deleted` flag in the index record and drops the record (length 0). With secure delete, the old file is overwritten with zeros before it is replaced.
-- The file can hold values of a segment that still exists (removal failed or interrupted after its values were retired, or segment moved back from the archive). Deletes in such a segment also delete the copy, before the entry is marked in the index. Retiring the segment again keeps values of newer segments.
+- The file can hold values of a segment that still exists (removal failed or interrupted after its values were retired, or segment moved back from the archive). Deletes in such a segment also delete the copy, before the entry is marked in the index. Retiring the segment again keeps values of newer segments. The older retired values of its keys are already gone, so latest-value queries at times within that segment (or after deleting the key's entries in it) can miss keys, as they do before the oldest entry once the segment is removed.
 
 ## 12. Write order and recovery
 
@@ -578,10 +608,10 @@ Ordering guarantees the writer relies on:
 | Snapshot | Under the maintenance and delete locks (no compression, retention or deletes; appends continue): active segment ends and metadata captured under the write lock → closed segment files copied → active segment prefixes copied → `types.map`, `handles.tbl`, `segments.sum`, `keys.state`, `keys.retired`, `schema.def` written last. Target files are flushed to disk. |
 | Key file | At rollover, before the next segment: `.key.tmp` written (not flushed to disk) → replace. Failures only log a warning. |
 | Key state merge | Under the maintenance lock: per unmerged closed segment its key file linked and rewritten durably (temp flushed to disk + replace) → once per pass `keys.state` rewritten (temp flushed to disk + replace) with the new covered sequence. A crash in between leaves linked key files above the covered sequence; their links are still valid. |
-| Retention with key state | Per segment, before its files are removed: `keys.retired` rewritten (temp flushed to disk + replace). A segment not yet merged into `keys.state` is kept (retried by the next pass). A crash in between only leaves a retired value whose segment still exists. After the pass, under the maintenance lock: `keys.state` rewritten without the entries of removed segments; if that fails or is interrupted, the stale entries still resolve to the retired values. |
+| Retention with key state | Per segment, before its files are removed: `keys.retired` rewritten (temp flushed to disk + replace). A segment not yet merged into `keys.state` is kept (retried by the next pass). A crash in between leaves retired values whose segment still exists ([§11.4](#114-keysretired--retired-values)); the next pass removes the segment. After the pass, under the maintenance lock: `keys.state` rewritten without the entries of removed segments; if that fails or is interrupted, the stale entries still resolve to the retired values. |
 
 Recovery of the active (last) segment on open:
-1. Walk the index records backwards and keep the last one whose segment record is complete. Its length is read from the record prefix; with `None`, the position must be within the segment file.
+1. Walk the index records backwards and keep the last one whose segment record is complete. Its length is read from the record prefix; with `None`, the position must be within the segment file. With `Text` framing, the record must also end with a newline.
 2. With a full record header: compare that index record with its segment record and append index records for the complete segment records behind it (the end of the index file was lost). Flush the index if it changed.
 3. Truncate the index file after the last record and the segment file after the end of its record.
 4. Zone map: keep valid entries of complete blocks within the recovered index, truncate the rest and rebuild missing entries from the index. If the header is missing, foreign or invalid, recreate the zone map.
@@ -600,7 +630,7 @@ Interrupted segment creation: the files of the sequence after the last `.idx` ar
 Interrupted retention: files of a sequence below the oldest remaining `.idx` can only be leftovers of a removal and are deleted on open (and in each retention pass). Files of later sequences without an `.idx` are kept (except for an interrupted segment creation, see above), and their index is rebuilt. Without configured retention limits and archive folder, a segment below the oldest `.idx` isn't treated as a leftover, so its index is rebuilt, too.
 With an archive folder configured, such leftovers are moved into the archive if it holds the sequence's `.idx` (an interrupted move), deleted if it doesn't, and kept while the archive folder is missing (e.g. an unavailable volume).
 
-Left-behind `.log.gz.tmp`, `.log.zst.tmp` and `.idx.tmp` files of interrupted compressions are deleted on open; the original files stay valid until their atomic replace.
+Left-behind `.log.gz.tmp`, `.log.zst.tmp` and `.idx.tmp` files of interrupted compressions and `segments.sum.tmp` are deleted on open; the original files stay valid until their atomic replace.
 
 Key state: missing or invalid key files are rebuilt from the index by the next merge (readers scan the index meanwhile). The writer rebuilds its in-memory keys of the active segment from the active index on open.
 
@@ -620,6 +650,5 @@ Apart from step 6, index rebuilds and retention leftovers, closed segments are n
 ## 13. Planned changes
 
 - **Block-wise segment compression**: container format, reader integration and writer maintenance (incl. secure delete and handle-field repair on compressed segments) done ([§6.7](#67-loggz--compressed-segment-file)); Zstandard codec built in for .NET 11+ ([§6.8](#68-logzst--zstandard-compressed-segment-file-net-11)). See `plans/storage-revamp/log-storage/10-compression.md`.
-- **`Text` framing** (framing value 1): line-based, human-readable segment records.
 
 Any format change must bump the version of the affected file and keep readers compatible with older versions (see `plans/storage-revamp/overview.md`).

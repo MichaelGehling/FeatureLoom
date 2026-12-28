@@ -51,12 +51,14 @@ public class LogIndexRebuildTests : LogStorageTestBase
     }
 
     public static IEnumerable<object[]> Damages() =>
-        from mode in new[] { LogHeaderMode.Full, LogHeaderMode.FullReadable }
+        from format in new[] { (Mode: LogHeaderMode.Full, Framing: LogRecordFraming.Binary), (Mode: LogHeaderMode.FullReadable, Framing: LogRecordFraming.Binary), (Mode: LogHeaderMode.Full, Framing: LogRecordFraming.Text) }
         from damage in (Damage[])Enum.GetValues(typeof(Damage))
         from sequence in new uint[] { 2, 3 }
-        select new object[] { mode, damage, sequence };
+        select new object[] { format.Mode, format.Framing, damage, sequence };
 
-    private static LogIndexSchema CreateSchema(LogHeaderMode mode, bool extraField = false)
+    private LogRecordFraming framing;
+
+    private LogIndexSchema CreateSchema(LogHeaderMode mode, bool extraField = false)
     {
         var fields = new List<LogFieldDefinition>
         {
@@ -70,7 +72,7 @@ public class LogIndexRebuildTests : LogStorageTestBase
             fields.Add(new LogFieldDefinition("sensor", LogFieldKind.Handle, 2));
         }
         if (extraField) fields.Insert(0, new LogFieldDefinition("extra", LogFieldKind.Raw, 2));
-        return new LogIndexSchema(new[] { "even" }, fields, headerMode: mode, typeIdSize: 1);
+        return new LogIndexSchema(new[] { "even" }, fields, headerMode: mode, framing: framing, typeIdSize: 1);
     }
 
     private LogPayloadTypeRegistry CreateRegistry(LogIndexSchema schema)
@@ -167,8 +169,9 @@ public class LogIndexRebuildTests : LogStorageTestBase
 
     [Theory]
     [MemberData(nameof(Damages))]
-    public async Task DamagedIndex_IsRebuiltIdentically(LogHeaderMode mode, Damage damage, uint sequence)
+    public async Task DamagedIndex_IsRebuiltIdentically(LogHeaderMode mode, LogRecordFraming framing, Damage damage, uint sequence)
     {
+        this.framing = framing;
         using (var writer = CreateWriter(mode))
         {
             await Fill(writer, 3);
@@ -402,10 +405,12 @@ public class LogIndexRebuildTests : LogStorageTestBase
 
     // A power loss can leave zeros at the end of both files.
     [Theory]
-    [InlineData(LogHeaderMode.Full)]
-    [InlineData(LogHeaderMode.FullReadable)]
-    public async Task ZeroedEndOfBothFiles_IsTruncated(LogHeaderMode mode)
+    [InlineData(LogHeaderMode.Full, LogRecordFraming.Binary)]
+    [InlineData(LogHeaderMode.FullReadable, LogRecordFraming.Binary)]
+    [InlineData(LogHeaderMode.Full, LogRecordFraming.Text)]
+    public async Task ZeroedEndOfBothFiles_IsTruncated(LogHeaderMode mode, LogRecordFraming framing)
     {
+        this.framing = framing;
         using (var writer = CreateWriter(mode)) await Fill(writer, 1);
         var header = ReadHeader(IndexFile(1), out int headerSize);
         var index = File.ReadAllBytes(IndexFile(1));
@@ -516,12 +521,16 @@ public class LogIndexRebuildTests : LogStorageTestBase
     }
 
     [Theory]
-    [InlineData(LogHeaderMode.Full, false)]
-    [InlineData(LogHeaderMode.FullReadable, true)]
-    [InlineData(LogHeaderMode.Minimal, false)]
-    [InlineData(LogHeaderMode.None, false)]
-    public async Task VerifyIndexes_KeepsIntactFiles(LogHeaderMode mode, bool secureDelete)
+    [InlineData(LogHeaderMode.Full, LogRecordFraming.Binary, false)]
+    [InlineData(LogHeaderMode.FullReadable, LogRecordFraming.Binary, true)]
+    [InlineData(LogHeaderMode.Minimal, LogRecordFraming.Binary, false)]
+    [InlineData(LogHeaderMode.None, LogRecordFraming.Binary, false)]
+    [InlineData(LogHeaderMode.Full, LogRecordFraming.Text, true)]
+    [InlineData(LogHeaderMode.Minimal, LogRecordFraming.Text, false)]
+    [InlineData(LogHeaderMode.None, LogRecordFraming.Text, true)]
+    public async Task VerifyIndexes_KeepsIntactFiles(LogHeaderMode mode, LogRecordFraming framing, bool secureDelete)
     {
+        this.framing = framing;
         void Configure(LogStorageOptions o)
         {
             o.Maintenance.SecureDelete = secureDelete;
@@ -566,10 +575,13 @@ public class LogIndexRebuildTests : LogStorageTestBase
     }
 
     [Theory]
-    [InlineData(LogHeaderMode.Minimal)]
-    [InlineData(LogHeaderMode.None)]
-    public async Task SegmentsWithoutFullHeader_AreKept(LogHeaderMode mode)
+    [InlineData(LogHeaderMode.Minimal, LogRecordFraming.Binary)]
+    [InlineData(LogHeaderMode.None, LogRecordFraming.Binary)]
+    [InlineData(LogHeaderMode.Minimal, LogRecordFraming.Text)]
+    [InlineData(LogHeaderMode.None, LogRecordFraming.Text)]
+    public async Task SegmentsWithoutFullHeader_AreKept(LogHeaderMode mode, LogRecordFraming framing)
     {
+        this.framing = framing;
         using (var writer = CreateWriter(mode)) await Fill(writer, 3);
         var segments = new[] { SegmentFile(1), SegmentFile(2) };
         var expected = segments.Select(File.ReadAllBytes).ToArray();

@@ -115,7 +115,9 @@ public sealed partial class JsonDeserializer
 
         /// <summary>
         /// Maximum JSON nesting depth (objects and arrays). Deeper input fails instead of
-        /// overflowing the stack. Additionally the remaining execution stack is checked every 32 levels.
+        /// overflowing the stack. Additionally the remaining execution stack is checked every 32 levels,
+        /// so input can fail before reaching this limit: a few hundred levels need a thread with 1 MB stack
+        /// (default of .NET Framework). Use a thread with a larger stack to read deeper input reliably.
         /// The value is rounded up to a multiple of 32 (default 1000 becomes 1024), so the depth check
         /// can be combined with the stack check.
         /// </summary>

@@ -48,7 +48,7 @@ internal sealed class LogIndexRebuilder
         this.schema = schema;
         this.segment = segment;
         segmentLength = segment.Length;
-        minMetaSize = LogBinaryRecordFraming.GetMinMetaSize(schema);
+        minMetaSize = LogRecordFramer.GetMinMetaSize(schema);
         output = new byte[schema.RecordSize];
         existing = new byte[schema.RecordSize];
         next = new byte[schema.RecordSize];
@@ -149,7 +149,7 @@ internal sealed class LogIndexRebuilder
             bool hasExisting = TryReadExistingAt(current, position);
             var state = ReadRecord(position, out long length);
             // A lost index record of the first entry has the right position (0), but its other values are lost.
-            if (hasExisting && state != RecordState.Ok && IsZero(existing, 0, existing.Length)) hasExisting = false;
+            if (hasExisting && state != RecordState.Ok && LogRecordFramer.IsZero(existing, 0, existing.Length)) hasExisting = false;
             long following = GetNextPosition(current, position, length, state, hasExisting);
             if (state == RecordState.Damaged && !hasExisting)
             {
@@ -295,33 +295,22 @@ internal sealed class LogIndexRebuilder
     private RecordState ReadRecord(long position, out long length)
     {
         length = 0;
-        int prefix = (int)Math.Min(LogBinaryRecordFraming.MaxLengthPrefixSize, segmentLength - position);
+        int prefix = (int)Math.Min(LogRecordFramer.GetMaxLengthPrefixSize(schema), segmentLength - position);
         if (prefix <= 0 || !TryLoad(position, prefix)) return RecordState.None;
         int offset = (int)(position - windowStart);
-        if (!LogBinaryRecordFraming.TryGetPlausibleLength(schema, minMetaSize, window, offset, prefix, out length, out int prefixSize) || length > segmentLength - position || length > int.MaxValue)
+        if (!LogRecordFramer.TryGetPlausibleLength(schema, minMetaSize, window, offset, prefix, out length, out int prefixSize) || length > segmentLength - position || length > int.MaxValue)
         {
             length = 0;
             return RecordState.None;
         }
         if (!TryLoad(position, (int)length)) return RecordState.Damaged;
         offset = (int)(position - windowStart);
-        if (LogBinaryRecordFraming.TryRead(schema, window, offset, (int)length, ref record) == LogRecordReadStatus.Ok) return FitsSchema() ? RecordState.Ok : RecordState.Damaged;
+        if (LogRecordFramer.TryRead(schema, window, offset, (int)length, ref record) == LogRecordReadStatus.Ok) return FitsSchema() ? RecordState.Ok : RecordState.Damaged;
 
-        // Zeroing keeps only the length information (payload length and meta length).
-        if (IsZero(window, offset + 4, 4) && IsZero(window, offset + prefixSize, (int)length - prefixSize)) return RecordState.Zeroed;
-        return RecordState.Damaged;
+        return LogRecordFramer.IsCleared(schema, window, offset, (int)length, prefixSize) ? RecordState.Zeroed : RecordState.Damaged;
     }
 
-    private static bool IsZero(byte[] data, int start, int count)
-    {
-        for (int i = start; i < start + count; i++)
-        {
-            if (data[i] != 0) return false;
-        }
-        return true;
-    }
-
-    // FullReadable headers store all values with fixed sizes, so values of a foreign schema may exceed the field.
+    // FullReadable and text headers don't limit values to the size of the field, so values of a foreign schema may exceed the field.
     private bool FitsSchema()
     {
         if (schema.FlagSize < 8 && record.Flags >> (schema.FlagSize * 8) != 0) return false;

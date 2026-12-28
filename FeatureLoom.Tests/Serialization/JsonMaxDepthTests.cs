@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.ExceptionServices;
 using System.Text;
 using System.Threading;
 using Xunit;
@@ -165,9 +166,39 @@ namespace FeatureLoom.Serialization
         [Fact]
         public void Deserialize_DefaultMaxDepth_AllowsDeepInput()
         {
-            var deserializer = new JsonDeserializer();
-            Assert.True(deserializer.TryDeserialize(NestedArrays(900), out object _));
-            Assert.True(deserializer.TryDeserialize(NestedObjects(900), out Node _));
+            // The reachable depth also depends on the stack size, whose default differs between the runtimes (.NET Framework: 1 MB).
+            RunWithStack(8 * 1024 * 1024, () =>
+            {
+                var deserializer = new JsonDeserializer();
+                Assert.True(deserializer.TryDeserialize(NestedArrays(900), out object _));
+                Assert.True(deserializer.TryDeserialize(NestedObjects(900), out Node _));
+            });
+        }
+
+        [Fact]
+        public void Deserialize_SmallStack_FailsWithoutStackOverflow()
+        {
+            RunWithStack(256 * 1024, () =>
+            {
+                var settings = new JsonDeserializer.Settings { maxDepth = int.MaxValue, rethrowExceptions = true, logCatchedExceptions = false };
+                var deserializer = new JsonDeserializer(settings);
+                Assert.Throws<InsufficientExecutionStackException>(() => deserializer.TryDeserialize(NestedArrays(100_000), out object _));
+                Assert.Throws<InsufficientExecutionStackException>(() => deserializer.TryDeserialize(NestedObjects(100_000), out Node _));
+                Assert.True(deserializer.TryDeserialize(NestedObjects(10), out Node _));
+            });
+        }
+
+        static void RunWithStack(int stackSize, Action action)
+        {
+            Exception caught = null;
+            var thread = new Thread(() =>
+            {
+                try { action(); }
+                catch (Exception e) { caught = e; }
+            }, stackSize);
+            thread.Start();
+            thread.Join();
+            if (caught != null) ExceptionDispatchInfo.Capture(caught).Throw();
         }
     }
 }

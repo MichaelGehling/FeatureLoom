@@ -172,11 +172,11 @@ public static class LogCompressedSegment
 
     /// <summary>
     /// Compresses a segment file like <see cref="Compress(Stream, long, IEnumerable{long}, Stream, ILogSegmentCompression, int, CancellationToken)"/>;
-    /// with <paramref name="compactMode"/> set, the records of deleted entries are zeroed in the output (see <see cref="LogCompressedSegmentFlags.Compacted"/>).
+    /// with <paramref name="compactSchema"/> set, the records of deleted entries are zeroed in the output (see <see cref="LogCompressedSegmentFlags.Compacted"/>).
     /// </summary>
     /// <param name="records">Ascending record starts with their deleted state; a record ends where the next one starts (or at <paramref name="length"/>).</param>
-    /// <param name="compactMode">Header mode of the records to compact; null compresses without compaction.</param>
-    internal static LogCompressedSegmentFooter Compress(Stream source, long length, IEnumerable<(long Start, bool Deleted)> records, LogHeaderMode? compactMode, Stream output,
+    /// <param name="compactSchema">Schema of the records to compact; null compresses without compaction.</param>
+    internal static LogCompressedSegmentFooter Compress(Stream source, long length, IEnumerable<(long Start, bool Deleted)> records, LogIndexSchema compactSchema, Stream output,
         ILogSegmentCompression compression, int targetBlockSize, CancellationToken cancellationToken)
     {
         if (source == null) throw new ArgumentNullException(nameof(source));
@@ -217,7 +217,7 @@ public static class LogCompressedSegment
             LogFileIO.ReadExactly(source, block, (int)size);
             if (zeroStarts != null && zeroStarts.Count > 0)
             {
-                for (int i = 0; i < zeroStarts.Count; i++) LogWriter.ZeroRecord(block, (int)(zeroStarts[i] - blockStart), (int)(zeroEnds[i] - zeroStarts[i]), compactMode.Value);
+                for (int i = 0; i < zeroStarts.Count; i++) LogRecordFramer.Clear(compactSchema, block, (int)(zeroStarts[i] - blockStart), (int)(zeroEnds[i] - zeroStarts[i]));
                 zeroStarts.Clear();
                 zeroEnds.Clear();
             }
@@ -240,12 +240,12 @@ public static class LogCompressedSegment
             previous = start;
             if (deletedStart >= 0) AddZeroRange(start);
             if (start - blockStart >= targetBlockSize) WriteBlock(start);
-            if (deleted && compactMode != null) deletedStart = start;
+            if (deleted && compactSchema != null) deletedStart = start;
         }
         if (deletedStart >= 0) AddZeroRange(length);
         if (length > blockStart) WriteBlock(length);
 
-        var flags = compactMode != null ? LogCompressedSegmentFlags.Compacted : LogCompressedSegmentFlags.None;
+        var flags = compactSchema != null ? LogCompressedSegmentFlags.Compacted : LogCompressedSegmentFlags.None;
         return WriteTableAndFooter(compression, table.ToArray(), targetBlockSize, maxBlockSize, length, blockCount, compressedLength, flags, chunk, output);
     }
 
@@ -310,7 +310,7 @@ public static class LogCompressedSegment
             {
                 try
                 {
-                    Compress(segment, length, ReadRecords(index), compact ? header.Schema.HeaderMode : (LogHeaderMode?)null, output, compression, targetBlockSize, cancellationToken);
+                    Compress(segment, length, ReadRecords(index), compact ? header.Schema : null, output, compression, targetBlockSize, cancellationToken);
                 }
                 catch (ArgumentException e)
                 {

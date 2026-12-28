@@ -26,7 +26,8 @@ public sealed partial class LogReader
     /// <item>Filters apply to the latest entry of each key: a key whose latest entry doesn't match is omitted (its older entries are not
     /// considered). Deleting an entry makes the key's previous entry its latest.</item>
     /// <item>Keys whose latest entry at <paramref name="at"/> was removed by retention are answered from the retired values
-    /// (<c>keys.retired</c>), which keep the latest value of each removed key; older values of removed segments are unknown.</item>
+    /// (<c>keys.retired</c>), which keep the latest value of each removed key; older values of removed segments are unknown. This already
+    /// applies while retention removes a segment: at reference times within it, keys whose latest entry is older may be missing.</item>
     /// <item>A key is omitted if its latest entry is a drop entry (<see cref="LogWriter.DropKey{T}(T)"/>) or older than <paramref name="at"/>
     /// (or now) minus <see cref="LogKeyStatePolicy.MaxAge"/>. Retention removes such keys from the retired values, so at reference times
     /// before the oldest remaining entry, keys that were dropped or expired later may be missing.</item>
@@ -759,7 +760,7 @@ public sealed partial class LogReader
                 return;
             }
             var record = new LogRecord { FieldSources = filter.NeedsVerification ? new string[schema.Fields.Count] : null };
-            if (LogBinaryRecordFraming.TryRead(schema, value.Record, 0, value.Record.Length, ref record) != LogRecordReadStatus.Ok) return;
+            if (LogRecordFramer.TryRead(schema, value.Record, 0, value.Record.Length, ref record) != LogRecordReadStatus.Ok) return;
             if (filter.NeedsVerification && !filter.VerifySources(record.FieldSources)) return;
             collector.Add(info, record.Payload);
         }

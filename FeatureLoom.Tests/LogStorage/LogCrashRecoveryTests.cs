@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
 using FeatureLoom.LogStorage;
+using FeatureLoom.MessageFlow;
 using Xunit;
 
 namespace FeatureLoom.Tests.LogStorage;
@@ -14,7 +15,7 @@ namespace FeatureLoom.Tests.LogStorage;
 /// operations), then damaged the way a crash, a power loss or a lost file can (torn tail of the active segment, lost index files or index
 /// ends, missing / truncated / corrupt accelerator files, leftover temp files). After reopening, all queries must match a model of the written entries.
 /// </summary>
-public class LogCrashRecoveryTests : LogStorageTestBase
+public partial class LogCrashRecoveryTests : LogStorageTestBase
 {
     public class Reading
     {
@@ -48,6 +49,10 @@ public class LogCrashRecoveryTests : LogStorageTestBase
         public Action<LogStorageOptions> Configure;
         public string Directory;
         public LogWriter Writer;
+        // Called at the step boundaries of a maintenance pass.
+        public Action MaintenanceStep;
+        // Existing segment whose values were already retired by an interrupted removal; 0 = none.
+        public uint RetiredSegment;
         public readonly List<Entry> Entries = new List<Entry>();
         public int NextValue;
         public long NextSecond;
@@ -74,7 +79,19 @@ public class LogCrashRecoveryTests : LogStorageTestBase
             KeyState = new LogKeyStatePolicy { KeyFields = new[] { "sensor" } }
         };
         run.Configure(options);
-        return new LogWriter(options, CreateRegistry(run.Schema, run.Directory));
+        if (options.Retention.MaxSegmentCount != null)
+        {
+            // Never removes anything; asked for the free space between the key state merge and the first removal.
+            options.Retention.MinFreeDiskSpace = 0;
+            options.Retention.FreeDiskSpaceProvider = _ =>
+            {
+                run.MaintenanceStep?.Invoke();
+                return long.MaxValue;
+            };
+        }
+        var writer = new LogWriter(options, CreateRegistry(run.Schema, run.Directory));
+        writer.SegmentEvents.ProcessMessage<LogSegmentEvent>(_ => run.MaintenanceStep?.Invoke());
+        return writer;
     }
 
     /// <remarks>
@@ -103,7 +120,12 @@ public class LogCrashRecoveryTests : LogStorageTestBase
     {
         var random = new Random(seed);
         // Handle fields require full headers.
-        var headerMode = random.Next(2) == 0 ? LogHeaderMode.Full : LogHeaderMode.FullReadable;
+        var (headerMode, framing) = random.Next(3) switch
+        {
+            0 => (LogHeaderMode.Full, LogRecordFraming.Binary),
+            1 => (LogHeaderMode.FullReadable, LogRecordFraming.Binary),
+            _ => (LogHeaderMode.Full, LogRecordFraming.Text)
+        };
         bool compress = random.Next(2) == 0;
         bool compressIndex = compress && random.Next(2) == 0;
         bool secureDelete = random.Next(2) == 0;
@@ -118,7 +140,8 @@ public class LogCrashRecoveryTests : LogStorageTestBase
             Schema = new LogIndexSchema(
                 fields: new[] { new LogFieldDefinition("sensor", LogFieldKind.Handle, 4), new LogFieldDefinition("value", LogFieldKind.Raw, 4) },
                 typeIdSize: 1,
-                headerMode: headerMode),
+                headerMode: headerMode,
+                framing: framing),
             Configure = o =>
             {
                 o.Rotation.MaxSegmentSize = maxSegmentSize;
@@ -130,7 +153,7 @@ public class LogCrashRecoveryTests : LogStorageTestBase
             },
             Directory = NewDirectory()
         };
-        string context = $"seed {seed}, {headerMode}, compress {compress}/{compressIndex}, secure delete {secureDelete}, max segments {maxSegmentCount}, size {maxSegmentSize}, recompact {recompactThreshold}";
+        string context = $"seed {seed}, {headerMode}, {framing}, compress {compress}/{compressIndex}, secure delete {secureDelete}, max segments {maxSegmentCount}, size {maxSegmentSize}, recompact {recompactThreshold}";
         run.Writer = CreateWriter(run);
         try
         {
@@ -189,11 +212,16 @@ public class LogCrashRecoveryTests : LogStorageTestBase
                     action = "rollover";
                     await run.Writer.RolloverAsync();
                 }
-                else if (op < 84)
+                else if (op < 81)
                 {
                     action = "maintenance";
                     await run.Writer.RunMaintenanceAsync();
                     MarkRemoved(run);
+                }
+                else if (op < 84)
+                {
+                    action = "crash in maintenance";
+                    await CrashInMaintenance(run, 3, $"{context}, step {step}");
                 }
                 else if (op < 88)
                 {
@@ -485,7 +513,14 @@ public class LogCrashRecoveryTests : LogStorageTestBase
         AssertEntries(ExpectedLatest(run, long.MaxValue, sensor), await reader.QueryLatestAsync<Reading>(filter), context + ": latest " + sensor);
 
         // Values of removed segments are only known from the newest removed entry on (retired values).
-        long boundary = run.Entries.Where(e => e.Removed).Select(e => e.Second).DefaultIfEmpty(-1).Max();
+        // An interrupted removal has the same effect while the segment still exists: keys may be missing, but nothing else is returned.
+        long boundary = run.Entries.Where(e => e.Removed || e.Id.SegmentSequence <= run.RetiredSegment).Select(e => e.Second).DefaultIfEmpty(-1).Max();
+        foreach (long second in run.Entries.Where(e => !e.Removed && e.Second < boundary).Select(e => e.Second))
+        {
+            var known = new HashSet<LogEntryId>(ExpectedLatest(run, second).Select(e => e.Id));
+            var latest = await reader.QueryLatestAsync<Reading>(new LogQuery(), T0.AddSeconds(second));
+            Assert.True(latest.All(e => known.Contains(e.Info.Id)), $"{context}: wrong latest at {second}");
+        }
         var times = run.Entries.Select(e => e.Second).Where(s => s >= boundary).Distinct().ToList();
         if (times.Count == 0) return;
         long at = times[random.Next(times.Count)];

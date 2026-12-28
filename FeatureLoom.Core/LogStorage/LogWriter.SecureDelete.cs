@@ -131,7 +131,7 @@ public sealed partial class LogWriter
                 // Already deleted entries are zeroed before the setting is persisted, so a set bit always means all deleted entries
                 // are (or, per journal, will be) zeroed.
                 CollectDeletedRanges(index, starts, ends);
-                ZeroRecords(segmentFile, compressedFile, segmentSchema.HeaderMode, starts, ends);
+                ZeroRecords(segmentFile, compressedFile, segmentSchema, starts, ends);
                 PersistSecureDelete(index);
                 starts.Clear();
                 ends.Clear();
@@ -140,7 +140,7 @@ public sealed partial class LogWriter
             MarkDeleted(index, undeleted, record);
             index.Flush(toDisk);
             foreach (var id in undeleted) AddRecordRange(index, id.EntryIndex, starts, ends);
-            ZeroRecords(segmentFile, compressedFile, segmentSchema.HeaderMode, starts, ends);
+            ZeroRecords(segmentFile, compressedFile, segmentSchema, starts, ends);
             if (newJournal) DeleteZeroingJournal();
             return undeleted.Count;
         }
@@ -279,8 +279,8 @@ public sealed partial class LogWriter
         ends.Add(end);
     }
 
-    /// <summary>Zeroes the record ranges (see <see cref="ZeroRecord(FileStream, LogHeaderMode, long, long)"/>) in the segment file and/or the compressed file.</summary>
-    private void ZeroRecords(string segmentFile, string compressedFile, LogHeaderMode mode, List<long> starts, List<long> ends)
+    /// <summary>Zeroes the record ranges (see <see cref="ZeroRecord"/>) in the segment file and/or the compressed file.</summary>
+    private void ZeroRecords(string segmentFile, string compressedFile, LogIndexSchema segmentSchema, List<long> starts, List<long> ends)
     {
         if (starts.Count == 0) return;
         if (segmentFile != null)
@@ -288,12 +288,12 @@ public sealed partial class LogWriter
             using (var segment = new FileStream(segmentFile, FileMode.Open, FileAccess.ReadWrite, FileShare.Read))
             {
                 long length = segment.Length;
-                for (int i = 0; i < starts.Count; i++) ZeroRecord(segment, mode, starts[i], Math.Min(ends[i], length));
+                for (int i = 0; i < starts.Count; i++) ZeroRecord(segment, segmentSchema, starts[i], Math.Min(ends[i], length));
                 segment.Flush(options.Flush.FlushToDisk);
             }
         }
         // Rewritten via a temporary file that is flushed to disk before it replaces the original.
-        if (compressedFile != null) LogCompressedSegment.RewriteRecords(compressedFile, starts, ends, (block, offset, length) => ZeroRecord(block, offset, length, mode));
+        if (compressedFile != null) LogCompressedSegment.RewriteRecords(compressedFile, starts, ends, (block, offset, length) => LogRecordFramer.Clear(segmentSchema, block, offset, length));
     }
 
     private void PersistSecureDelete(LogIndexFile index)
@@ -316,62 +316,33 @@ public sealed partial class LogWriter
             ReadIndexRecord(index, headerSize, recordSize, entryIndex + 1L, record);
             end = Math.Min(end, (long)LogIndexRecordCodec.ReadPosition(segmentSchema, record, 0));
         }
-        ZeroRecord(segment, segmentSchema.HeaderMode, position, end);
+        ZeroRecord(segment, segmentSchema, position, end);
     }
 
     /// <summary>
-    /// Zeroes the record in [<paramref name="position"/>, <paramref name="end"/>) except its length information (payload length and,
-    /// in Full modes, meta length), so record lengths stay parseable for recovery. The CRC is zeroed as well: for small payloads it
-    /// could reveal the content. A record whose prefix can't be parsed is zeroed completely.
+    /// Clears the record in [<paramref name="position"/>, <paramref name="end"/>) in the file, see
+    /// <see cref="LogRecordFramer.Clear"/>. Its length information stays, so record lengths remain parseable for recovery.
     /// </summary>
-    private static void ZeroRecord(FileStream segment, LogHeaderMode mode, long position, long end)
+    private static void ZeroRecord(FileStream segment, LogIndexSchema segmentSchema, long position, long end)
     {
         if (position < 0 || end <= position) return;
-        long zeroStart = position;
-        if (mode != LogHeaderMode.None)
+        int available = (int)Math.Min(LogRecordFramer.GetMaxLengthPrefixSize(segmentSchema), end - position);
+        var block = new byte[(int)Math.Min(Math.Max(ZeroBlockSize, available), end - position)];
+        segment.Position = position;
+        int done = LogFileIO.TryReadExactly(segment, block, available) ? LogRecordFramer.ClearPrefix(segmentSchema, block, 0, available) : 0;
+        while (true)
         {
-            int available = (int)Math.Min(LogBinaryRecordFraming.MaxLengthPrefixSize, end - position);
-            var prefix = new byte[available];
+            // The first block contains the prefix.
+            int count = (int)Math.Min(block.Length, end - position);
+            bool isEnd = position + count == end;
+            if (done < count) LogRecordFramer.FillCleared(segmentSchema, block, done, count - done, isEnd);
             segment.Position = position;
-            if (LogFileIO.TryReadExactly(segment, prefix, available) &&
-                LogBinaryRecordFraming.TryGetPrefixSize(mode, prefix, 0, available, out int prefixSize) == LogRecordReadStatus.Ok)
-            {
-                // Bytes 4..7 hold the CRC in all modes with a header.
-                WriteZeros(segment, position + 4, 4);
-                zeroStart = position + prefixSize;
-            }
-        }
-        WriteZeros(segment, zeroStart, end - zeroStart);
-    }
-
-    /// <summary>Same as <see cref="ZeroRecord(FileStream, LogHeaderMode, long, long)"/> for a record in a decompressed block (also used by compaction).</summary>
-    internal static void ZeroRecord(byte[] data, int offset, int length, LogHeaderMode mode)
-    {
-        int zeroStart = offset;
-        if (mode != LogHeaderMode.None)
-        {
-            int available = Math.Min(LogBinaryRecordFraming.MaxLengthPrefixSize, length);
-            if (LogBinaryRecordFraming.TryGetPrefixSize(mode, data, offset, available, out int prefixSize) == LogRecordReadStatus.Ok)
-            {
-                Array.Clear(data, offset + 4, Math.Max(0, Math.Min(4, length - 4)));
-                zeroStart = offset + prefixSize;
-            }
-        }
-        int end = offset + length;
-        if (end > zeroStart) Array.Clear(data, zeroStart, end - zeroStart);
-    }
-
-    private static void WriteZeros(FileStream stream, long position, long count)
-    {
-        stream.Position = position;
-        while (count > 0)
-        {
-            int n = (int)Math.Min(count, ZeroBlockSize);
-            stream.Write(zeroBlock, 0, n);
-            count -= n;
+            segment.Write(block, 0, count);
+            position += count;
+            if (isEnd) return;
+            done = 0;
         }
     }
-
     private string ZeroingJournalPath => Path.Combine(directory, ZeroingJournalFileName);
 
     /// <returns>
@@ -476,17 +447,17 @@ public sealed partial class LogWriter
                 }
             }
             GetDataFiles(indexFile, out string segmentFile, out string compressedFile);
-            if (TryRezeroRecords(segmentFile, compressedFile, segmentSchema.HeaderMode, starts, ends) || starts.Count == 1) return;
+            if (TryRezeroRecords(segmentFile, compressedFile, segmentSchema, starts, ends) || starts.Count == 1) return;
             // One damaged block fails the whole rewrite; the records in intact blocks must be zeroed nevertheless.
-            for (int i = 0; i < starts.Count; i++) TryRezeroRecords(segmentFile, compressedFile, segmentSchema.HeaderMode, starts.GetRange(i, 1), ends.GetRange(i, 1));
+            for (int i = 0; i < starts.Count; i++) TryRezeroRecords(segmentFile, compressedFile, segmentSchema, starts.GetRange(i, 1), ends.GetRange(i, 1));
         }
     }
 
-    private bool TryRezeroRecords(string segmentFile, string compressedFile, LogHeaderMode mode, List<long> starts, List<long> ends)
+    private bool TryRezeroRecords(string segmentFile, string compressedFile, LogIndexSchema segmentSchema, List<long> starts, List<long> ends)
     {
         try
         {
-            ZeroRecords(segmentFile, compressedFile, mode, starts, ends);
+            ZeroRecords(segmentFile, compressedFile, segmentSchema, starts, ends);
             return true;
         }
         catch (InvalidDataException e)

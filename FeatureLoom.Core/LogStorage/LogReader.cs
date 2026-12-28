@@ -997,7 +997,7 @@ public sealed partial class LogReader : ILogReader
             long recordEnd = EntryIndex + 1 < count ? ReadPosition(Offset + recordSize) : Handle.GetSegmentLength();
             if (position < 0 || recordEnd < position || recordEnd - position > int.MaxValue) return false;
             if ((position < windowStart || recordEnd > windowStart + windowLength) && !TryLoadWindow(position, recordEnd)) return false;
-            return LogBinaryRecordFraming.TryRead(Schema, window, (int)(position - windowStart), (int)(recordEnd - position), ref record) == LogRecordReadStatus.Ok;
+            return LogRecordFramer.TryRead(Schema, window, (int)(position - windowStart), (int)(recordEnd - position), ref record) == LogRecordReadStatus.Ok;
         }
 
         private long ReadPosition(int offset) => (long)LogIndexRecordCodec.ReadPosition(Schema, chunk, offset);

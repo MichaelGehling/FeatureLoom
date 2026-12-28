@@ -105,7 +105,7 @@ public sealed partial class LogWriter : ILogWriter
         if (options.Schema != payloadTypes.Schema) throw new ArgumentException("The payload types must be registered for the schema of the options.", nameof(payloadTypes));
 
         schema = options.Schema;
-        if (schema.Framing != LogRecordFraming.Binary) throw new NotSupportedException($"Record framing {schema.Framing} is not supported yet.");
+        sourceCache = LogRecordFramer.CreateSourceCache(schema);
         ValidateZoneMapBlockSize(options.ZoneMapBlockSize);
         ValidateMaintenanceOptions();
         InitKeyState();
@@ -129,6 +129,7 @@ public sealed partial class LogWriter : ILogWriter
             OpenActiveSegment(storedSchema);
             RecoverCompressedSegments();
             RecoverRemovedSegments();
+            AtomicFile.TryDelete(SummaryFilePath + AtomicFile.TempExtension);
             ReplayZeroingJournal();
             OpenKeyState();
         }
@@ -242,7 +243,7 @@ public sealed partial class LogWriter : ILogWriter
     // Registered types are never removed, so a cached type stays valid. Only accessed under writeLock.
     private LogPayloadType lastPayloadType;
 
-    private readonly LogSourceEncodingCache sourceCache = new LogSourceEncodingCache();
+    private readonly LogSourceEncodingCache sourceCache;
 
     private LogPayloadType<T> ResolvePayloadType<T>()
     {
@@ -285,8 +286,7 @@ public sealed partial class LogWriter : ILogWriter
         DateTime timestamp = metadata.Timestamp.ToUniversalTime();
         if (timestamp < lastTimestamp) timestamp = lastTimestamp;
 
-        int headerSize = LogBinaryRecordFraming.GetHeaderSize(schema, metadata, sourceCache);
-        long recordLength = headerSize + (long)payloadSegment.Count;
+        long recordLength = LogRecordFramer.GetRecordLength(schema, metadata, payloadSegment.Count, sourceCache);
         if (NeedsRollover(now, timestamp, recordLength)) StartNewSegment(now);
         // An empty segment adopts the first entry's timestamp as base time, so older (e.g. imported) timestamps are kept.
         if (entryCount == 0 && timestamp != activeHeader.BaseTime) RewriteHeader(timestamp);
@@ -296,7 +296,7 @@ public sealed partial class LogWriter : ILogWriter
         long position = segmentEnd;
         LogIndexRecordCodec.Write(schema, indexBuffer, 0, activeHeader.ToTimeOffset(timestamp), (ulong)position, metadata.Flags, metadata.TypeId, fieldValues);
         if (recordBuffer.Length < recordLength) recordBuffer = new byte[Math.Max(recordLength, recordBuffer.Length * 2L)];
-        int written = LogBinaryRecordFraming.Write(schema, recordBuffer, 0, metadata, payloadSegment, headerSize, sourceCache);
+        int written = LogRecordFramer.Write(schema, recordBuffer, 0, metadata, payloadSegment, recordLength, sourceCache);
 
         try
         {
@@ -335,7 +335,7 @@ public sealed partial class LogWriter : ILogWriter
     /// <remarks>
     /// Returns false if the entry does not exist or is already deleted. Waits for queued asynchronous appends first; cancellation
     /// applies to that wait, the delete itself is not interrupted. In secure-delete segments (see <see cref="LogMaintenancePolicy.SecureDelete"/>)
-    /// the segment record is overwritten with zeros, except its length information.
+    /// the segment record is overwritten with zeros (spaces in text records), except its length information.
     /// </remarks>
     public async Task<bool> TryDeleteAsync(LogEntryId id, CancellationToken cancellationToken = default)
     {
@@ -555,6 +555,7 @@ public sealed partial class LogWriter : ILogWriter
         long validSegmentLength = 0;
         var record = new byte[recordSize];
         var previous = new byte[recordSize];
+        long lineEnd = segmentLength;
 
         while (count > 0)
         {
@@ -563,28 +564,43 @@ public sealed partial class LogWriter : ILogWriter
             if (segmentSchema.HeaderMode == LogHeaderMode.None)
             {
                 // Record lengths are not stored; the segment end is the only bound.
-                if (position <= segmentLength)
+                if (segmentSchema.Framing != LogRecordFraming.Text)
                 {
-                    validSegmentLength = segmentLength;
-                    break;
+                    if (position <= segmentLength)
+                    {
+                        validSegmentLength = segmentLength;
+                        break;
+                    }
+                }
+                // Text records end with a newline, so a torn last record is recognized; the one before it ends where the torn one starts.
+                else if (IsBehindPrevious(position) && position < lineEnd)
+                {
+                    if (ReadByte(segmentStream, lineEnd - 1) == '\n')
+                    {
+                        validSegmentLength = lineEnd;
+                        break;
+                    }
+                    lineEnd = position;
                 }
             }
             else
             {
                 long length = ReadRecordLength(segmentStream, segmentSchema, position, segmentLength);
-                // A lost index record (zeros after a power loss) points to the first segment record.
-                if (length >= 0 && count > 1)
-                {
-                    ReadIndexRecord(indexStream, indexHeaderSize, recordSize, count - 2, previous);
-                    if (LogIndexRecordCodec.ReadPosition(segmentSchema, previous, 0) >= (ulong)position) length = -1;
-                }
-                if (length >= 0)
+                if (length >= 0 && IsBehindPrevious(position))
                 {
                     validSegmentLength = position + length;
                     break;
                 }
             }
             count--;
+        }
+
+        // A lost index record (zeros after a power loss) points to the first segment record.
+        bool IsBehindPrevious(long position)
+        {
+            if (count <= 1) return true;
+            ReadIndexRecord(indexStream, indexHeaderSize, recordSize, count - 2, previous);
+            return LogIndexRecordCodec.ReadPosition(segmentSchema, previous, 0) < (ulong)position;
         }
 
         if (count > uint.MaxValue) throw new InvalidDataException("Index file contains too many entries.");
@@ -594,6 +610,12 @@ public sealed partial class LogWriter : ILogWriter
         segmentEnd = validSegmentLength;
         indexEnd = validIndexLength;
         indexStream.Position = indexEnd;
+    }
+
+    private static int ReadByte(Stream stream, long position)
+    {
+        stream.Position = position;
+        return stream.ReadByte();
     }
 
     private void RestoreLastTimestamp()
@@ -610,12 +632,15 @@ public sealed partial class LogWriter : ILogWriter
     private static long ReadRecordLength(Stream stream, LogIndexSchema schema, long position, long segmentLength)
     {
         if (position < 0 || position >= segmentLength) return -1;
-        int prefixSize = (int)Math.Min(LogBinaryRecordFraming.MaxLengthPrefixSize, segmentLength - position);
+        int prefixSize = (int)Math.Min(LogRecordFramer.GetMaxLengthPrefixSize(schema), segmentLength - position);
         var header = new byte[prefixSize];
         stream.Position = position;
         if (!LogFileIO.TryReadExactly(stream, header, prefixSize)) return -1;
-        if (!LogBinaryRecordFraming.TryGetPlausibleLength(schema, LogBinaryRecordFraming.GetMinMetaSize(schema), header, 0, prefixSize, out long length, out _)) return -1;
-        return position + length <= segmentLength ? length : -1;
+        if (!LogRecordFramer.TryGetPlausibleLength(schema, LogRecordFramer.GetMinMetaSize(schema), header, 0, prefixSize, out long length, out _)) return -1;
+        if (position + length > segmentLength) return -1;
+        // The end of a text record can be checked without its checksum (zeros after a power loss).
+        if (schema.Framing == LogRecordFraming.Text && ReadByte(stream, position + length - 1) != '\n') return -1;
+        return length;
     }
 
     private void StartNewSegment(DateTime now)

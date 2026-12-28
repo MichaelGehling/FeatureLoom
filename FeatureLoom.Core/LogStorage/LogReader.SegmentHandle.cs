@@ -272,7 +272,7 @@ public sealed partial class LogReader
             if (!ReadSegment(position, payloadBuffer, (int)length)) return false;
 
             LogRecord record = default;
-            if (LogBinaryRecordFraming.TryRead(schema, payloadBuffer, 0, (int)length, ref record) != LogRecordReadStatus.Ok) return false;
+            if (LogRecordFramer.TryRead(schema, payloadBuffer, 0, (int)length, ref record) != LogRecordReadStatus.Ok) return false;
             // Decoding happens before the thread-local buffer can be reused, since this thread does not yield.
             if (!payloadType.Codec.TryDecode(record.Payload, out T payload)) return false;
 

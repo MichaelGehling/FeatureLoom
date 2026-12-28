@@ -445,7 +445,7 @@ public sealed partial class LogWriter
         var candidates = new List<LogIndexSchema>();
         void Add(LogIndexSchema candidate)
         {
-            if (candidate != null && candidate.HasFullHeader && candidate.Framing == LogRecordFraming.Binary && !candidates.Exists(c => LogIndexSchemaCodec.AreEqual(c, candidate))) candidates.Add(candidate);
+            if (candidate != null && candidate.HasFullHeader && !candidates.Exists(c => LogIndexSchemaCodec.AreEqual(c, candidate))) candidates.Add(candidate);
         }
 
         var summaries = new LogSegmentSummaryCache(SummaryFilePath, new LogSchemaCache());

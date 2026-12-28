@@ -59,7 +59,7 @@ If you are unsure where to start, jump to the feature group that matches your us
 - Deep object utilities:
   `DeepCloner`, `DeepComparer`.
 - Text and encoding helpers:
-  `PatternExtractor`, `Utf8Converter`, `EncodableStringWriter`, `ReadOnlyMemoryStream`.
+  `PatternExtractor`, `Utf8Converter`, `Utf8Format`, `EncodableStringWriter`, `ReadOnlyMemoryStream`.
 - Workflow/testing helpers:
   `UndoRedo`, `TestHelper`.
 
@@ -102,6 +102,7 @@ If you are unsure where to start, jump to the feature group that matches your us
 
 - `PatternExtractor`: Extracts typed values from `TextSegment` by static/dynamic pattern parts.
 - `Utf8Converter`: UTF-8 encode/decode helpers for `ByteSegment`, `TextSegment`, chars, and strings.
+- `Utf8Format`: Numbers, hex values and UTC timestamps as UTF-8 text in byte arrays, without allocations.
 - `EncodableStringWriter`: `StringWriter` with explicit encoding exposure.
 - `RandomGenerator`: Thread-local pseudo-random plus optional crypto-random helpers.
 
@@ -823,6 +824,20 @@ var charBuffer = new SlicedBuffer<char>(512, threadSafe: true);
 ByteSegment bytes = "world".EncodeToUtf8();
 ArraySegment<char> chars = bytes.DecodeUtf8ToChars(stringBuilder: null, slicedBuffer: charBuffer);
 Utf8Converter.ReturnBytesToPool(ref bytes);
+```
+
+### Utf8Format
+
+- Purpose: Writes and reads unsigned decimal numbers, 32-bit hex values and UTC timestamps (`yyyy-MM-ddTHH:mm:ss.fffffffZ`) as UTF-8 text in byte arrays.
+- Benefit vs usual approach: No strings or allocations, culture-independent, same behavior on all targets (`Utf8Formatter` / `Utf8Parser` are missing in netstandard2.0).
+- Main options:
+  `WriteDecimal` / `TryReadDecimal` / `GetDecimalSize`, `WriteHex32` / `TryReadHex32`, `WriteUtcTimestamp` / `TryReadUtcTimestamp`.
+- `TryReadDecimal` returns the number of digits read: 0 without a digit, -1 on overflow.
+
+```csharp
+var buffer = new byte[Utf8Format.UtcTimestampSize];
+Utf8Format.WriteUtcTimestamp(buffer, 0, DateTime.UtcNow);
+bool valid = Utf8Format.TryReadUtcTimestamp(buffer, 0, out DateTime timestamp);
 ```
 
 ### ValueWrapper<T> and IValueWrapper

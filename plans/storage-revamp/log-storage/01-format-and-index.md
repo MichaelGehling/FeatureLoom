@@ -6,10 +6,10 @@ Implemented byte-level formats: [FileFormats.md](../../../FeatureLoom.Core/LogSt
 
 ## Concept
 - **Segments**: append-only files (`<name>.<seq>.<yyyyMMddHHmmss>.log`, see Archiving) with framed records: header (timestamp, flags, custom field source values, payload length, checksum) + payload.
-- **Record framing** (per log, in schema; nice-to-have, low priority): pluggable `ISegmentRecordFraming`.
+- **Record framing** (per log, in schema): `Binary` (default) or `Text`, selected by `LogIndexSchema.Framing`. Details of `Text`: [25-text-framing.md](25-text-framing.md).
   - `Binary`: compact length-prefixed header.
-  - `Text` (human/tool friendly): one line per record: `<ISO timestamp> <len> <crc32 hex> <field=value ...>\t<payload>\n`. With compact JSON payloads (no raw newlines), segments are readable in any editor and usable with `grep`, `cut -f2 | jq`, etc. Readers still use index offsets + length, so payload newlines don't break parsing; tool-friendliness just requires single-line payloads.
-  - Design framing as a separate concern from the start, so `Text` can be added later without format changes elsewhere. Compressed segments remain readable via `gzip -dc`.
+  - `Text` (human/tool friendly): one line per record: `<timestamp> <length> <crc> [<flags>] type=<id> <field>=<value> ...\t<payload>\n`. With compact JSON payloads (no raw newlines), segments are readable in any editor and usable with `grep`, `cut -f2 | jq`, etc. Readers still use index offsets + length, so payload newlines don't break parsing; tool-friendliness just requires single-line payloads.
+  - Only the segment records depend on the framing; all other files are the same. Compressed segments remain readable via `gzip -dc`.
   - **Header mode** (per log, in schema): `Full` (default; time, flags, type id, field values, Hash/Handle sources, length, checksum; compact layout with schema-sized values and varint lengths), `FullReadable` (same content, fixed-width layout for inspection), `Minimal` (length + checksum only), `None` (payload only; with `Text` framing + single-line JSON the segment is plain NDJSON). Record checksums are CRC-32C (hardware-accelerated on net8+). Details: [07-crc-and-full-header.md](07-crc-and-full-header.md).
     - What the header provides and the fallback without it: index rebuild (→ only via field extractors `Func<T, value>` on the payload, write time lost); `Hash` match verification and overflow-handle verification (→ extractor, otherwise not allowed); corruption detection (→ lost with `None`); tail recovery after crash (→ `Minimal` keeps it; `None` only with newline-delimited text framing).
     - Schema validation rejects combinations that can't work (e.g. `Hash` field + `None` without extractor).

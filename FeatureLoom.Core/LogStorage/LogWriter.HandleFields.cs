@@ -274,7 +274,7 @@ public sealed partial class LogWriter
         if (!LogFileIO.TryReadExactly(segment, data, data.Length)) return null;
         Array.Clear(sources, 0, sources.Length);
         var record = new LogRecord { FieldSources = sources };
-        if (LogBinaryRecordFraming.TryRead(segmentSchema, data, 0, data.Length, ref record) != LogRecordReadStatus.Ok) return null;
+        if (LogRecordFramer.TryRead(segmentSchema, data, 0, data.Length, ref record) != LogRecordReadStatus.Ok) return null;
         string source = sources[fieldIndex];
         return string.IsNullOrEmpty(source) ? null : source;
     }

@@ -147,11 +147,10 @@ public sealed partial class LogWriter
         var starts = new List<long>(entries.Count);
         var ends = new List<long>(entries.Count);
         long pending = 0;
-        LogHeaderMode mode;
+        LogIndexSchema segmentSchema;
         using (var index = LogIndexFile.Open(indexFile, FileAccess.Read, FileShare.ReadWrite))
         {
-            var segmentSchema = index.Schema;
-            mode = segmentSchema.HeaderMode;
+            segmentSchema = index.Schema;
             var record = new byte[segmentSchema.RecordSize];
             for (int i = 0; i < entries.Count; i++)
             {
@@ -173,7 +172,7 @@ public sealed partial class LogWriter
             entries.AddRange(deleted);
             return RecompactionOutcome.Pending;
         }
-        LogCompressedSegment.RewriteRecords(compressedFile, starts, ends, (block, offset, recordLength) => ZeroRecord(block, offset, recordLength, mode));
+        LogCompressedSegment.RewriteRecords(compressedFile, starts, ends, (block, offset, recordLength) => LogRecordFramer.Clear(segmentSchema, block, offset, recordLength));
         return RecompactionOutcome.Recompacted;
     }
 

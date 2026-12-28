@@ -19,13 +19,16 @@ public class LogSecureDeleteTests : LogStorageTestBase
 
 
     // Hash fields require a full header; their sources are stored in the record header and must be zeroed as well.
-    private static LogIndexSchema CreateSchema(LogHeaderMode headerMode) => new LogIndexSchema(
+    private LogIndexSchema CreateSchema(LogHeaderMode headerMode) => new LogIndexSchema(
         flagNames: new[] { "error" },
         fields: HasFullHeader(headerMode)
             ? new[] { new LogFieldDefinition("level", LogFieldKind.Raw, 1), new LogFieldDefinition("user", LogFieldKind.Hash, 4) }
             : new[] { new LogFieldDefinition("level", LogFieldKind.Raw, 1) },
         typeIdSize: 1,
-        headerMode: headerMode);
+        headerMode: headerMode,
+        framing: framing);
+
+    private LogRecordFraming framing;
 
     private static bool HasFullHeader(LogHeaderMode mode) => mode == LogHeaderMode.Full || mode == LogHeaderMode.FullReadable;
 
@@ -97,9 +100,24 @@ public class LogSecureDeleteTests : LogStorageTestBase
         }
     }
 
-    private static void AssertZeroed(byte[] before, byte[] after, long start, long end, LogHeaderMode mode)
+    // Text records are overwritten with spaces, except the length, the separators and the newline.
+    private static string ClearText(string record, LogHeaderMode mode)
+    {
+        int length = mode == LogHeaderMode.None ? 0 : HasFullHeader(mode) ? 29 : 0;
+        string kept = mode == LogHeaderMode.None ? "" : record.Substring(length, record.IndexOf(' ', length) - length);
+        return new string(' ', length) + kept + new string(' ', record.Length - length - kept.Length - 1) + "\n";
+    }
+
+    private void AssertZeroed(byte[] before, byte[] after, long start, long end, LogHeaderMode mode)
     {
         Assert.Equal(before.Length, after.Length);
+        if (framing == LogRecordFraming.Text)
+        {
+            var latin1 = Encoding.GetEncoding(28591);
+            string text = latin1.GetString(before);
+            Assert.Equal(text.Substring(0, (int)start) + ClearText(text.Substring((int)start, (int)(end - start)), mode) + text.Substring((int)end), latin1.GetString(after));
+            return;
+        }
         for (long i = 0; i < before.Length; i++)
         {
             bool inRecord = i >= start && i < end;
@@ -109,12 +127,16 @@ public class LogSecureDeleteTests : LogStorageTestBase
     }
 
     [Theory]
-    [InlineData(LogHeaderMode.None)]
-    [InlineData(LogHeaderMode.Minimal)]
-    [InlineData(LogHeaderMode.Full)]
-    [InlineData(LogHeaderMode.FullReadable)]
-    public async Task Delete_InActiveSegment_ZeroesRecordExceptLengths(LogHeaderMode mode)
+    [InlineData(LogHeaderMode.None, LogRecordFraming.Binary)]
+    [InlineData(LogHeaderMode.Minimal, LogRecordFraming.Binary)]
+    [InlineData(LogHeaderMode.Full, LogRecordFraming.Binary)]
+    [InlineData(LogHeaderMode.FullReadable, LogRecordFraming.Binary)]
+    [InlineData(LogHeaderMode.None, LogRecordFraming.Text)]
+    [InlineData(LogHeaderMode.Minimal, LogRecordFraming.Text)]
+    [InlineData(LogHeaderMode.Full, LogRecordFraming.Text)]
+    public async Task Delete_InActiveSegment_ZeroesRecordExceptLengths(LogHeaderMode mode, LogRecordFraming framing)
     {
+        this.framing = framing;
         var schema = CreateSchema(mode);
         using (var writer = CreateWriter(schema, secureDelete: true))
         {
@@ -149,12 +171,16 @@ public class LogSecureDeleteTests : LogStorageTestBase
     }
 
     [Theory]
-    [InlineData(LogHeaderMode.None)]
-    [InlineData(LogHeaderMode.Minimal)]
-    [InlineData(LogHeaderMode.Full)]
-    [InlineData(LogHeaderMode.FullReadable)]
-    public async Task ZeroedLastRecord_SurvivesTailRecovery(LogHeaderMode mode)
+    [InlineData(LogHeaderMode.None, LogRecordFraming.Binary)]
+    [InlineData(LogHeaderMode.Minimal, LogRecordFraming.Binary)]
+    [InlineData(LogHeaderMode.Full, LogRecordFraming.Binary)]
+    [InlineData(LogHeaderMode.FullReadable, LogRecordFraming.Binary)]
+    [InlineData(LogHeaderMode.None, LogRecordFraming.Text)]
+    [InlineData(LogHeaderMode.Minimal, LogRecordFraming.Text)]
+    [InlineData(LogHeaderMode.Full, LogRecordFraming.Text)]
+    public async Task ZeroedLastRecord_SurvivesTailRecovery(LogHeaderMode mode, LogRecordFraming framing)
     {
+        this.framing = framing;
         var schema = CreateSchema(mode);
         using (var writer = CreateWriter(schema, secureDelete: true))
         {
@@ -175,9 +201,12 @@ public class LogSecureDeleteTests : LogStorageTestBase
         Assert.Equal(new[] { "first", "third" }, (await reader.QueryAsync<Secret>(new LogQuery())).Select(e => e.Payload.Text));
     }
 
-    [Fact]
-    public async Task Delete_InClosedSegment_ZeroesRecord()
+    [Theory]
+    [InlineData(LogRecordFraming.Binary)]
+    [InlineData(LogRecordFraming.Text)]
+    public async Task Delete_InClosedSegment_ZeroesRecord(LogRecordFraming framing)
     {
+        this.framing = framing;
         var schema = CreateSchema(LogHeaderMode.Full);
         using var writer = CreateWriter(schema, secureDelete: true);
         writer.Append(new Secret { Level = 1, User = "a", Text = "visible-1" });

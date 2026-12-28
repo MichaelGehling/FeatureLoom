@@ -18,6 +18,7 @@ public enum LogHeaderMode : byte
     /// <summary>
     /// Same content as <see cref="Full"/> in a fixed-width layout (u64 flags and field values, u16 type id and lengths),
     /// easy to inspect with hex viewers or simple external parsers, at the cost of more bytes per record.
+    /// Same as <see cref="Full"/> with <see cref="LogRecordFraming.Text"/>.
     /// </summary>
     FullReadable = 3
 }
@@ -27,7 +28,10 @@ public enum LogRecordFraming : byte
 {
     /// <summary>Compact binary framing.</summary>
     Binary = 0,
-    /// <summary>Human/tool friendly line-based framing.</summary>
+    /// <summary>
+    /// Line-based text: one line per record with readable metadata (see <see cref="LogTextRecordFraming"/>). For debugging and simple tools;
+    /// records are larger and slower to write and read. Use a payload codec that writes text without newlines (like the default JSON codec).
+    /// </summary>
     Text = 1
 }
 
@@ -45,7 +49,7 @@ public static class LogReservedFlags
 {
     /// <summary>
     /// Entry is deleted. If the segment header marks secure delete, the segment record of every deleted entry is (or, after a crash,
-    /// will be on the next writer open) overwritten with zeros except its length information; readers never decode such records.
+    /// will be on the next writer open) overwritten with zeros (spaces with <see cref="LogRecordFraming.Text"/>) except its length information; readers never decode such records.
     /// There is no per-entry "zeroed" flag because zeroing is idempotent. The index record itself keeps its values.
     /// </summary>
     public const ulong Deleted = 1UL << 0;
@@ -79,6 +83,10 @@ public sealed class LogIndexSchema
     private readonly string[] flagNames;
     private readonly LogFieldDefinition[] fields;
     private readonly int[] fieldOffsets;
+    private LogTextLayout textLayout;
+
+    // Created on demand, only needed for text framing. Concurrent creation is harmless.
+    internal LogTextLayout TextLayout => textLayout ??= new LogTextLayout(this);
 
     /// <summary>User-defined flag names. Flag i uses bit (<see cref="LogReservedFlags.Count"/> + i).</summary>
     public IReadOnlyList<string> FlagNames => flagNames;
@@ -168,6 +176,8 @@ public sealed class LogIndexSchema
             throw new ArgumentOutOfRangeException("positionSize", PositionSize, "Unsupported position size.");
         if (HeaderMode != LogHeaderMode.Full && HeaderMode != LogHeaderMode.Minimal && HeaderMode != LogHeaderMode.None && HeaderMode != LogHeaderMode.FullReadable)
             throw new ArgumentOutOfRangeException("headerMode", HeaderMode, "Unsupported header mode.");
+        if (Framing != LogRecordFraming.Binary && Framing != LogRecordFraming.Text)
+            throw new ArgumentOutOfRangeException("framing", Framing, "Unsupported record framing.");
         if (flagNames.Length > MaxUserFlags)
             throw new ArgumentException($"At most {MaxUserFlags} user flags are supported.", "flagNames");
 
