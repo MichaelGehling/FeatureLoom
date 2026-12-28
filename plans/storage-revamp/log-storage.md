@@ -46,13 +46,11 @@ Status: ✅ done, 🟡 partly done, ⬜ open.
 9. 🟡 Benchmarks: append (`LogWriterAppendBenchmark`, `LogWriterCpuBenchmark`), query (`LogReaderQueryBenchmark`, `LogReaderCpuBenchmark`, `LogReaderZoneMapBenchmark`, `LogReaderSegmentSummaryBenchmark`, `LogHandleFieldBenchmark`), compressed segments (`LogReaderCompressionBenchmark`, results in [10-compression.md](log-storage/10-compression.md)) and compressed indexes (`LogReaderIndexCompressionBenchmark`, results in [17-index-compression.md](log-storage/17-index-compression.md)) done. Open: multi-log merge.
 10. ✅ Skill file [`.github/skills/log-storage.md`](../../.github/skills/log-storage.md) (structure, invariants, lock order, testing conventions).
 11. ✅ Refactoring ([21-refactoring.md](log-storage/21-refactoring.md)): stage A (shared schema instances, `AtomicFile`, `LogFileIO`) and stage B (segment handle, key state files, maintenance steps, test base class) done; stage C (append path field access, test run time) is optional and only kept if measurements justify it.
+12. ✅ Index header fixes found during the refactoring: the `.idx` of a new segment is published with its complete header (a crash in between made the log unopenable), interrupted segment creations are cleaned up on open, and readers no longer keep the initial base time of a segment they opened while it was empty (wrong timestamps, segments skipped by time filters). Tests: `LogSegmentCreationTests`.
 
 ## Next
-1. Bugs in the index header handling (older than the refactoring, both reproduced with a probe test):
-   - `CreateSegment` creates the `.idx` file empty and writes the header afterwards. After a crash in between, the log can't be opened anymore (`InvalidDataException`: header truncated); readers of other processes can hit the same exception in that window. Idea: publish the file with its complete header (temp file + move), and let recovery handle a last segment with an incomplete header.
-   - `RewriteHeader` changes the base time on the first append to an empty segment, but a reader that opened the segment before keeps the old one and returns wrong timestamps. Idea: don't cache the header of an empty segment.
-2. Optional: refactoring stage C ([21-refactoring.md](log-storage/21-refactoring.md)).
-3. Candidates: key state later stage (`MaxKeys`, initial values / aggregates in the retired table, append-only state updates; see [18-key-state.md](log-storage/18-key-state.md)).
+1. Optional: refactoring stage C ([21-refactoring.md](log-storage/21-refactoring.md)).
+2. Candidates: key state later stage (`MaxKeys`, initial values / aggregates in the retired table, append-only state updates; see [18-key-state.md](log-storage/18-key-state.md)).
 
 ## Non-goals / limitations
 - Single writer process per log (enforced by `writer.lock`; readers may run in other processes on the same machine); no replication, partitioning or HA.

@@ -119,6 +119,17 @@ public sealed class LogIndexFileHeader
         return Parse(buffer);
     }
 
+    /// <summary>True if the file ends within the header. Other damages are not detected (see <see cref="Read"/>).</summary>
+    internal static bool IsTruncated(Stream stream)
+    {
+        var prefix = new byte[10];
+        stream.Position = 0;
+        if (!LogFileIO.TryReadExactly(stream, prefix, prefix.Length)) return true;
+        if (LittleEndian.ReadUInt32(prefix, 0) != Magic) return false;
+        uint size = LittleEndian.ReadUInt32(prefix, 6);
+        return size <= MaxSize && stream.Length < size;
+    }
+
     /// <summary>Parses a serialized header.</summary>
     /// <exception cref="InvalidDataException">The header is truncated, corrupt or of an unsupported version.</exception>
     public static LogIndexFileHeader Parse(byte[] buffer) => Parse(buffer, null);

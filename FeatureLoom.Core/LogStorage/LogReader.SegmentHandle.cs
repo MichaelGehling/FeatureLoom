@@ -28,6 +28,9 @@ public sealed partial class LogReader
         // Set for compressed segments (closed segments only); the uncompressed segment file is not open then.
         // Reads through it are serialized by its own lock and decompress whole blocks; the last block is cached.
         private readonly LogCompressedSegmentReader compressed;
+        // The segment had no entries when it was opened. The writer changes the base time in the header before it writes the first entry, so the
+        // header read here may be outdated once entries exist: the handle stays empty and is replaced on the next use (see IsOutdated).
+        private readonly bool openedEmpty;
 
         private int usage;
         private int disposeRequested;
@@ -35,8 +38,9 @@ public sealed partial class LogReader
         private long lastUseMs;
 
         private SegmentHandle(string indexPath, LogIndexFileHeader header, int headerSize, LogReadFile indexFile, LogCompressedIndexReader compressedIndex,
-            LogReadFile segmentFile, LogCompressedSegmentReader compressed)
+            LogReadFile segmentFile, LogCompressedSegmentReader compressed, bool openedEmpty)
         {
+            this.openedEmpty = openedEmpty;
             this.header = header;
             this.headerSize = headerSize;
             this.indexFile = indexFile;
@@ -56,7 +60,10 @@ public sealed partial class LogReader
             {
                 // The header is read through the opened file itself: a separate stream would cost another file open.
                 index = new LogReadFile(indexPath);
+                // Determined before reading the header: if there is an entry already, the header is final.
+                long length = index.GetLength();
                 var header = ReadHeader(index, schemas, out int headerSize);
+                bool openedEmpty = !header.CompressedRecords && length < headerSize + header.Schema.RecordSize;
                 if (header.SegmentSequence != sequence) throw new InvalidDataException($"Index file '{indexPath}' has sequence {header.SegmentSequence}, expected {sequence}.");
                 var compressedIndex = header.CompressedRecords ? LogCompressedIndexReader.Open(header, headerSize, index.GetLength(), index.ReadAtMost) : null;
                 string segmentPath = Path.ChangeExtension(indexPath, LogSegmentFiles.SegmentExtension);
@@ -72,7 +79,7 @@ public sealed partial class LogReader
                     compressed = LogCompressedSegment.TryOpenFile(segmentPath);
                     if (compressed == null) throw;
                 }
-                return new SegmentHandle(indexPath, header, headerSize, index, compressedIndex, segment, compressed);
+                return new SegmentHandle(indexPath, header, headerSize, index, compressedIndex, segment, compressed, openedEmpty);
             }
             catch (FileNotFoundException)
             {
@@ -150,8 +157,16 @@ public sealed partial class LogReader
         /// <summary>Path of the segment's key file (see <see cref="LogKeyStatePolicy"/>); it may not exist.</summary>
         public string KeyFilePath { get; }
 
-        /// <summary>Number of complete index records; a torn record at the tail (concurrent append) is ignored.</summary>
-        public uint GetCount() => compressedIndex != null ? (uint)compressedIndex.Count : (uint)((indexFile.GetLength() - headerSize) / header.Schema.RecordSize);
+        /// <summary>
+        /// Number of complete index records; a torn record at the tail (concurrent append) is ignored. Always 0 if the segment was empty when
+        /// the handle was opened (see <see cref="IsOutdated"/>).
+        /// </summary>
+        public uint GetCount() => openedEmpty ? 0 : compressedIndex != null ? (uint)compressedIndex.Count : CountRecords();
+
+        private uint CountRecords() => (uint)((indexFile.GetLength() - headerSize) / header.Schema.RecordSize);
+
+        /// <summary>True if the segment was empty when the handle was opened, but has entries now: the segment must be opened again to see them.</summary>
+        public bool IsOutdated() => openedEmpty && CountRecords() != 0;
 
         /// <summary>True if the index records are compressed; then the index file was replaced and later deletes go to its deleted bitmap.</summary>
         public bool IsIndexCompressed => compressedIndex != null;
@@ -227,6 +242,7 @@ public sealed partial class LogReader
         public bool TryRead<T>(uint entryIndex, LogPayloadType<T> payloadType, ushort expectedTypeId, out LogEntry<T> entry)
         {
             entry = default;
+            if (openedEmpty) return false;
             var schema = header.Schema;
             int recordSize = schema.RecordSize;
 

@@ -101,7 +101,7 @@ public static class LogCompressedIndex
                 }
             }
             // Atomic on all platforms, also while readers hold the original open (they share delete access).
-            File.Replace(tempFile, indexFile, null);
+            AtomicFile.ReplaceExisting(tempFile, indexFile);
             return true;
         }
         catch

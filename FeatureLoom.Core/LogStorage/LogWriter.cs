@@ -6,6 +6,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using FeatureLoom.Collections;
 using FeatureLoom.Helpers;
+using FeatureLoom.Logging;
 
 namespace FeatureLoom.LogStorage;
 
@@ -418,9 +419,9 @@ public sealed partial class LogWriter : ILogWriter
         }
     }
 
-    private void OpenActiveSegment()
+    private string FindLastIndexFile(out uint lastSequence)
     {
-        uint lastSequence = 0;
+        lastSequence = 0;
         string lastIndexFile = null;
         foreach (var file in System.IO.Directory.GetFiles(directory, LogSegmentFiles.IndexSearchPattern))
         {
@@ -430,6 +431,48 @@ public sealed partial class LogWriter : ILogWriter
                 lastIndexFile = file;
             }
         }
+        return lastIndexFile;
+    }
+
+    /// <summary>
+    /// Deletes an index file with an incomplete header if its segment file exists and is empty: the creation of the segment was interrupted,
+    /// so nothing is lost. <see cref="CreateSegment"/> doesn't leave such files itself, but older versions and copies of a log folder can.
+    /// </summary>
+    private static bool TryDeleteIncompleteIndex(string indexFile)
+    {
+        var segmentFile = new FileInfo(Path.ChangeExtension(indexFile, LogSegmentFiles.SegmentExtension));
+        if (!segmentFile.Exists || segmentFile.Length != 0) return false;
+        using (var stream = new FileStream(indexFile, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+        {
+            if (!LogIndexFileHeader.IsTruncated(stream)) return false;
+        }
+        OptLog.WARNING()?.Build($"Deleting log index file '{indexFile}': the creation of its segment was interrupted.");
+        File.Delete(indexFile);
+        return true;
+    }
+
+    /// <summary>
+    /// Deletes the files of a segment whose creation was interrupted before its index file was published. Does nothing if there is any other
+    /// file or data in the segment file.
+    /// </summary>
+    private void DeleteUnpublishedSegment(uint sequence)
+    {
+        var files = new DirectoryInfo(directory).GetFiles(LogSegmentFiles.GetAllFilesSearchPattern(sequence));
+        foreach (var file in files)
+        {
+            bool deletable = file.Name.EndsWith(LogSegmentFiles.SegmentExtension, StringComparison.Ordinal) ? file.Length == 0
+                : file.Name.EndsWith(LogSegmentFiles.ZoneMapExtension, StringComparison.Ordinal)
+                || file.Name.EndsWith(LogSegmentFiles.IndexExtension + AtomicFile.TempExtension, StringComparison.Ordinal);
+            if (!deletable) return;
+        }
+        foreach (var file in files) TryDeleteFile(file.FullName);
+    }
+
+    private void OpenActiveSegment()
+    {
+        string lastIndexFile = FindLastIndexFile(out uint lastSequence);
+        while (lastIndexFile != null && TryDeleteIncompleteIndex(lastIndexFile)) lastIndexFile = FindLastIndexFile(out lastSequence);
+        DeleteUnpublishedSegment(unchecked(lastSequence + 1));
 
         if (lastIndexFile == null)
         {
@@ -552,10 +595,13 @@ public sealed partial class LogWriter : ILogWriter
         // Segment file first: an index file without segment would be ambiguous on recovery.
         segmentStream = new FileStream(baseName + LogSegmentFiles.SegmentExtension, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.Read, StreamBufferSize);
         CreateZoneMap(baseName, header);
-        indexStream = new FileStream(baseName + LogSegmentFiles.IndexExtension, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.Read, StreamBufferSize);
+        // The index file makes the segment visible, so it must never exist with an incomplete header.
+        string indexFile = baseName + LogSegmentFiles.IndexExtension;
         var headerBytes = header.ToBytes();
-        indexStream.Write(headerBytes, 0, headerBytes.Length);
-        indexStream.Flush(true);
+        AtomicFile.Write(indexFile, headerBytes);
+        // Virus scanners like to open new files right after they were closed.
+        indexStream = FileRetry.Run(() => new FileStream(indexFile, FileMode.Open, FileAccess.ReadWrite, FileShare.Read, StreamBufferSize));
+        indexStream.Position = headerBytes.Length;
         activeHeader = header;
         indexHeaderSize = headerBytes.Length;
         segmentCreatedUtc = now;
@@ -573,6 +619,7 @@ public sealed partial class LogWriter : ILogWriter
         if (headerBytes.Length != indexHeaderSize) throw new InvalidOperationException("Index header size changed unexpectedly.");
         indexStream.Position = 0;
         indexStream.Write(headerBytes, 0, headerBytes.Length);
+        // Seeking writes the buffered header before the first record: readers rely on a final header once a record exists (SegmentHandle.TryOpen).
         indexStream.Position = indexEnd;
         activeHeader = header;
     }

@@ -467,7 +467,7 @@ public static class LogCompressedSegment
                 }
             }
             // Atomic on all platforms, also while readers hold the original open (they share delete access).
-            File.Replace(tempFile, compressedFile, null);
+            AtomicFile.ReplaceExisting(tempFile, compressedFile);
             return rewritten;
         }
         catch

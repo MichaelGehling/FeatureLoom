@@ -284,7 +284,7 @@ File header followed by fixed-size index records, one per segment record and in 
 | 40 | var | Schema of the segment ([§3](#3-schema-encoding)) |
 | size − 4 | 4 | CRC-32 over all preceding header bytes |
 
-The base time is the timestamp of the segment's first entry: the header is created with the creation time and rewritten in place (same size) before the first record is written.
+The base time is the timestamp of the segment's first entry: the header is created with the creation time and rewritten in place (same size) before the first record is written. A reader that opened the segment before must therefore read the header again once a record exists.
 
 The secure delete setting is taken from the writer options for new segments. A closed segment without it gets it (header rewritten in place) on its first delete while the option is on, after all of its already deleted records were zeroed and flushed. Once set, it is never cleared.
 
@@ -539,7 +539,7 @@ Ordering guarantees the writer relies on:
 | New payload type | `types.map` created or the new entries appended before the first record with the new id |
 | Schema change | `schema.def` replaced when the writer is constructed, before segments are opened; a schema differing from the active segment's starts a new segment (if the active segment is empty, `types.map` is created first) |
 | Append | segment record and index record are written (after a new `handles.tbl` entry, if any); zone map entry when a block completes |
-| Rollover | `handles.tbl` fsync → final partial zone map entry → `segments.sum` entry → next segment. An explicit rollover of an empty active segment does nothing, so closed segments always have entries (except after a schema change, see above). |
+| Rollover | `handles.tbl` fsync → final partial zone map entry → `segments.sum` entry → next segment: empty `.log` → `.zmp` with its header → `.idx.tmp` with the complete header, flushed to disk → renamed to `.idx`, which makes the segment visible. An explicit rollover of an empty active segment does nothing, so closed segments always have entries (except after a schema change, see above). |
 | Delete | `Deleted` flag set in the index (bitmap bit in a compressed index); with secure delete: `zeroing.jnl` entry → flag → zeroed record → journal deleted ([§6.6](#66-zeroed-records-secure-delete)); without, in a compressed closed segment: flag → `compaction.jnl` entry |
 | Recompaction | Under the maintenance lock: per segment reaching the threshold, compressed file rewritten (temp flushed to disk + replace) → `compaction.jnl` rewritten without the processed ids (not atomic; a torn journal only loses hints) |
 | Index compression | Under the maintenance lock (closed-segment deletes take it too): `.idx.tmp` written, flushed to disk and verified → atomic replace of the `.idx` → `segments.sum` entry with the new index length ([§7.3](#73-compressed-index-closed-segments)) |
@@ -557,7 +557,9 @@ Recovery of the active (last) segment on open:
 4. Lookup table: repair as described in [§10](#10-handlestbl--lookup-table-file).
 5. Pending-zeroing journal: replayed as described in [§6.6](#66-zeroed-records-secure-delete); this may also zero records of closed segments.
 
-Interrupted retention: files of a sequence below the oldest remaining `.idx` can only be leftovers of a removal and are deleted on open (and in each retention pass). Files of later sequences without an `.idx` are kept.
+Interrupted segment creation: the files of the sequence after the last `.idx` are deleted on open if they are only an empty `.log`, a `.zmp` and an `.idx.tmp`; the previous segment becomes the active one again. A last `.idx` that ends within its header (older versions, copied folders) is deleted too if its `.log` exists and is empty; with data in the `.log`, opening fails.
+
+Interrupted retention: files of a sequence below the oldest remaining `.idx` can only be leftovers of a removal and are deleted on open (and in each retention pass). Files of later sequences without an `.idx` are kept (except for an interrupted segment creation, see above).
 With an archive folder configured, such leftovers are moved into the archive if it holds the sequence's `.idx` (an interrupted move), deleted if it doesn't, and kept while the archive folder is missing (e.g. an unavailable volume).
 
 Left-behind `.log.gz.tmp`, `.log.zst.tmp` and `.idx.tmp` files of interrupted compressions are deleted on open; the original files stay valid until their atomic replace.

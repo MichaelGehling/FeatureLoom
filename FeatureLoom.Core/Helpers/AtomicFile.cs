@@ -66,12 +66,48 @@ public static class AtomicFile
     /// <summary>
     /// Moves a completely written file to <paramref name="path"/>, replacing an existing file. Both must be on the same volume. For cases
     /// where <see cref="Write(string, Action{FileStream}, bool, int)"/> doesn't fit; the caller flushes and cleans up the temporary file.
+    /// Waits a short time if another process has one of the files in use (see <see cref="FileRetry"/>).
     /// </summary>
-    public static void Replace(string tempFile, string path)
+    public static void Replace(string tempFile, string path) => ReplaceCore(tempFile, path, false);
+
+    /// <summary>
+    /// Like <see cref="Replace"/>, but fails if <paramref name="path"/> doesn't exist, so a file deleted by others in the meantime doesn't
+    /// come back.
+    /// </summary>
+    /// <exception cref="FileNotFoundException">One of the files doesn't exist.</exception>
+    public static void ReplaceExisting(string tempFile, string path) => ReplaceCore(tempFile, path, true);
+
+    private static void ReplaceCore(string tempFile, string path, bool mustExist)
     {
-        // File.Move can't overwrite on all target frameworks.
-        if (File.Exists(path)) File.Replace(tempFile, path, null);
-        else File.Move(tempFile, path);
+        // A failed File.Replace may have removed the target already; then the temporary file is the only copy and only the rename is left.
+        bool removed = false;
+        try
+        {
+            FileRetry.Run(() =>
+            {
+                // File.Move can't overwrite on all target frameworks.
+                if ((removed || !mustExist) && !File.Exists(path))
+                {
+                    File.Move(tempFile, path);
+                    return;
+                }
+                try
+                {
+                    File.Replace(tempFile, path, null);
+                }
+                catch (IOException e) when (FileRetry.IsPartialReplace(e))
+                {
+                    removed = true;
+                    throw;
+                }
+            });
+        }
+        catch (Exception e) when (removed && !File.Exists(path) && (e is IOException || e is UnauthorizedAccessException))
+        {
+            // Callers delete the temporary file after a failure; copying only needs read access to it.
+            File.Copy(tempFile, path);
+            TryDelete(tempFile);
+        }
     }
 
     /// <summary>Deletes a file (if it exists) as best effort; returns false if that failed because it is in use or access is denied.</summary>

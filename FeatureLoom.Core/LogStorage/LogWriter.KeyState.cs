@@ -392,7 +392,7 @@ public sealed partial class LogWriter
             }
             old.Flush(true);
         }
-        File.Replace(tempFile, path, null);
+        AtomicFile.ReplaceExisting(tempFile, path);
         return true;
     }
 }

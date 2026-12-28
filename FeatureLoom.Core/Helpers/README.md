@@ -142,11 +142,23 @@ IEnumerable<string> tags = args.GetAllAfterKey("tags");
 - Benefit vs usual approach: Handles the temp file, flush, replace-or-move and cleanup on failure, which `File.WriteAllBytes` doesn't.
 - Main options:
   `flushToDisk` (default true) protects against power loss; the callback variant can validate its output before the file is replaced.
-- Key APIs: `Write(path, data)`, `Write(path, stream => ...)`, `Replace(tempFile, path)`.
+  On Windows, replacing waits up to about 0.6 s if a virus scanner or indexer has a file open (see `FileRetry`).
+- Key APIs: `Write(path, data)`, `Write(path, stream => ...)`, `Replace(tempFile, path)`, `ReplaceExisting(tempFile, path)` (fails if the target is missing).
 
 ```csharp
 AtomicFile.Write("settings.bin", data);
 AtomicFile.Write("export.csv", stream => WriteRows(stream), flushToDisk: false);
+```
+
+### FileRetry
+
+- Purpose: Repeat file operations that fail because another process (virus scanner, search indexer, backup) briefly has the file open.
+- Benefit vs usual approach: Retries only errors that can be transient, only on Windows, and passes on the original exception in the end.
+- Limits: Blocks the calling thread for up to about 0.6 s; missing permissions on Windows are reported only after the retries.
+- Key APIs: `Run(action)`, `Run(func)`, `IsTransient(exception)`.
+
+```csharp
+using var stream = FileRetry.Run(() => new FileStream(path, FileMode.Open, FileAccess.ReadWrite));
 ```
 
 ### Box<T> and IBox

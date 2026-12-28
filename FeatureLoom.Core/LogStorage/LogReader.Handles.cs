@@ -241,7 +241,13 @@ public sealed partial class LogReader
         using (handleLock.Lock())
         {
             CheckNotDisposed();
-            if (handles.TryGetValue(sequence, out var handle) || TryOpenHandle(sequence, out handle)) handle.Acquire(now);
+            if (handles.TryGetValue(sequence, out var handle) && handle.IsOutdated())
+            {
+                handle.DisposeWhenUnused();
+                handles.Remove(sequence);
+                handle = null;
+            }
+            if (handle != null || TryOpenHandle(sequence, out handle)) handle.Acquire(now);
             // Evict after acquiring, so the requested handle is protected (in use, fresh timestamp) and not closed and reopened.
             EvictIdleHandles(now);
             return handle;

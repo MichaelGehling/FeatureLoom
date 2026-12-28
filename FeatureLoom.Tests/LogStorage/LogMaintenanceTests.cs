@@ -369,6 +369,26 @@ public class LogMaintenanceTests : LogStorageTestBase
     }
 
     [Fact]
+    public async Task SecureDelete_WaitsForCompressedFileInUse()
+    {
+        using var writer = CreateWriter(TimeSpan.Zero, secureDelete: true);
+        var ids = Fill(writer, 2);
+        Assert.Equal(1, (await writer.RunMaintenanceAsync()).CompressedSegments);
+        // Like a virus scanner: without FileShare.Delete, which blocks replacing the file on Windows.
+        var blocker = new FileStream(CompressedFile(1), FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        var release = new Thread(() =>
+        {
+            Thread.Sleep(50);
+            blocker.Dispose();
+        });
+        release.Start();
+        Assert.True(await writer.TryDeleteAsync(ids[3]));
+        release.Join();
+        Assert.False(Contains(Decompress(CompressedFile(1)), Text(1, 3)));
+        Assert.Equal(Texts(2).Where(t => t != Text(1, 3)), await QueryTexts());
+    }
+
+    [Fact]
     public async Task Compaction_ShrinksCompressedFile()
     {
         // Incompressible payloads; 9 of 10 entries deleted.
