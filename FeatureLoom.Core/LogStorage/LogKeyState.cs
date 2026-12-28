@@ -330,7 +330,7 @@ internal sealed class LogKeyFile
     }
 
     /// <summary>Null if missing or invalid.</summary>
-    public static LogKeyFile TryLoad(string path) => TryParse(LogKeyStateFiles.TryReadShared(path));
+    public static LogKeyFile TryLoad(string path) => TryParse(LogFileIO.TryReadShared(path));
 }
 
 /// <summary>Merged key state (<c>keys.state</c>): per key the oldest and newest entry up to the covered segment.</summary>
@@ -490,72 +490,11 @@ internal sealed class LogRetiredValuesFile
     }
 }
 
-/// <summary>File names and shared file helpers of the key state.</summary>
+/// <summary>File names of the key state.</summary>
 internal static class LogKeyStateFiles
 {
     public const string StateFileName = "keys.state";
     public const string RetiredFileName = "keys.retired";
-
-    /// <summary>Reads a whole file while others may replace it; null if it doesn't exist.</summary>
-    public static byte[] TryReadShared(string path)
-    {
-        try
-        {
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1);
-            if (stream.Length > int.MaxValue) throw new InvalidDataException($"'{path}' is too large.");
-            var data = new byte[stream.Length];
-            int offset = 0;
-            while (offset < data.Length)
-            {
-                int read = stream.Read(data, offset, data.Length - offset);
-                if (read <= 0) return null;
-                offset += read;
-            }
-            return data;
-        }
-        catch (FileNotFoundException)
-        {
-            return null;
-        }
-        catch (DirectoryNotFoundException)
-        {
-            return null;
-        }
-    }
-
-    /// <summary>Replaces a file atomically: temp file (flushed to disk), then replace or rename.</summary>
-    public static void WriteAtomic(string path, byte[] data)
-    {
-        string tempFile = path + LogCompressedSegment.TempExtension;
-        try
-        {
-            using (var output = new FileStream(tempFile, FileMode.Create, FileAccess.Write, FileShare.None, 1))
-            {
-                output.Write(data, 0, data.Length);
-                output.Flush(true);
-            }
-            // Works while readers hold the file open (they share delete access).
-            if (File.Exists(path)) File.Replace(tempFile, path, null);
-            else File.Move(tempFile, path);
-        }
-        catch
-        {
-            TryDelete(tempFile);
-            throw;
-        }
-    }
-
-    public static void TryDelete(string path)
-    {
-        try
-        {
-            File.Delete(path);
-        }
-        catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
-        {
-            // Best effort.
-        }
-    }
 
     public static string GetKeyFilePath(string indexFile) => Path.ChangeExtension(indexFile, LogSegmentFiles.KeyFileExtension);
 }

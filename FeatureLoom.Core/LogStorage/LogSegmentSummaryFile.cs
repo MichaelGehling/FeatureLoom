@@ -154,14 +154,15 @@ internal sealed class LogSegmentSummaryCache
 {
     private readonly string path;
     private readonly Dictionary<uint, LogSegmentSummary> summaries = new Dictionary<uint, LogSegmentSummary>();
-    // Distinct schemas seen so far (encoded bytes and layout), so equal schemas share one instance.
-    private readonly List<KeyValuePair<byte[], LogZoneMapLayout>> layouts = new List<KeyValuePair<byte[], LogZoneMapLayout>>();
+    private readonly LogSchemaCache schemas;
+    private readonly Dictionary<LogIndexSchema, LogZoneMapLayout> layouts = new Dictionary<LogIndexSchema, LogZoneMapLayout>();
     private byte[] header;
     private long offset;
 
-    public LogSegmentSummaryCache(string path)
+    public LogSegmentSummaryCache(string path, LogSchemaCache schemas)
     {
         this.path = path;
+        this.schemas = schemas;
     }
 
     public int Count => summaries.Count;
@@ -177,14 +178,14 @@ internal sealed class LogSegmentSummaryCache
             {
                 long length = stream.Length;
                 var headerBytes = new byte[LogSegmentSummaryFile.HeaderSize];
-                if (length < headerBytes.Length || !ReadExactly(stream, headerBytes, headerBytes.Length) ||
+                if (length < headerBytes.Length || !LogFileIO.TryReadExactly(stream, headerBytes, headerBytes.Length) ||
                     !LogSegmentSummaryFile.TryParseHeader(headerBytes, headerBytes.Length, out _))
                 {
                     Reset();
                     return;
                 }
                 // A different header (new file id) means the file was recreated; a shorter file means it was rewritten.
-                if (header == null || !AreEqual(header, headerBytes) || length < offset)
+                if (header == null || !LogFileIO.BytesEqual(header, headerBytes) || length < offset)
                 {
                     Reset();
                     header = headerBytes;
@@ -194,7 +195,7 @@ internal sealed class LogSegmentSummaryCache
                 if (available <= 0 || available > int.MaxValue) return;
                 var data = new byte[available];
                 stream.Position = offset;
-                int read = ReadAtMost(stream, data, data.Length);
+                int read = LogFileIO.ReadAtMost(stream, data, data.Length);
                 int pos = 0;
                 // Stops at the first torn (concurrently written) or corrupt entry; a torn one is completed by a later refresh.
                 int entryLength;
@@ -249,51 +250,16 @@ internal sealed class LogSegmentSummaryCache
 
     private LogZoneMapLayout GetLayout(byte[] data, int pos, int size)
     {
-        foreach (var known in layouts)
-        {
-            if (AreEqual(known.Key, data, pos, size)) return known.Value;
-        }
         LogIndexSchema schema;
         try
         {
-            int readPos = pos;
-            schema = LogIndexSchemaCodec.Read(data, ref readPos, pos + size);
-            if (readPos != pos + size) return null;
+            schema = schemas.Get(data, pos, size);
         }
         catch (InvalidDataException)
         {
             return null;
         }
-        var bytes = new byte[size];
-        Buffer.BlockCopy(data, pos, bytes, 0, size);
-        var layout = new LogZoneMapLayout(schema);
-        layouts.Add(new KeyValuePair<byte[], LogZoneMapLayout>(bytes, layout));
+        if (!layouts.TryGetValue(schema, out var layout)) layouts[schema] = layout = new LogZoneMapLayout(schema);
         return layout;
-    }
-
-    private static bool AreEqual(byte[] a, byte[] b) => a.Length == b.Length && AreEqual(a, b, 0, b.Length);
-
-    private static bool AreEqual(byte[] known, byte[] data, int pos, int size)
-    {
-        if (known.Length != size) return false;
-        for (int i = 0; i < size; i++)
-        {
-            if (known[i] != data[pos + i]) return false;
-        }
-        return true;
-    }
-
-    private static bool ReadExactly(Stream stream, byte[] buffer, int count) => ReadAtMost(stream, buffer, count) == count;
-
-    private static int ReadAtMost(Stream stream, byte[] buffer, int count)
-    {
-        int offset = 0;
-        while (offset < count)
-        {
-            int read = stream.Read(buffer, offset, count - offset);
-            if (read <= 0) break;
-            offset += read;
-        }
-        return offset;
     }
 }

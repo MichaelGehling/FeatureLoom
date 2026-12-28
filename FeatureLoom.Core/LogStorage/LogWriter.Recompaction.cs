@@ -133,7 +133,7 @@ public sealed partial class LogWriter
     /// </summary>
     private RecompactionOutcome TryRecompactSegment(uint sequence, List<uint> entries, double threshold)
     {
-        string indexFile = FindIndexFile(sequence);
+        string indexFile = LogSegmentFiles.FindIndexFile(directory, sequence);
         // Removed (e.g. by retention).
         if (indexFile == null) return RecompactionOutcome.Dropped;
         GetDataFiles(indexFile, out string segmentFile, out string compressedFile);

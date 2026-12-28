@@ -210,6 +210,16 @@ public class LogPayloadTypeTests
     }
 
     [Fact]
+    public void TypeMap_StaysDirtyIfWritingFails()
+    {
+        var map = new LogPayloadTypeMap();
+        Assert.True(map.TryAdd("a", 255, out _));
+        string missing = System.IO.Path.Combine(System.IO.Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        Assert.Throws<System.IO.DirectoryNotFoundException>(() => map.Write(missing));
+        Assert.True(map.IsDirty);
+    }
+
+    [Fact]
     public void TypeMap_NeverReusesIds()
     {
         var map = new LogPayloadTypeMap();

@@ -161,6 +161,8 @@ public class LogMaintenanceTests : IDisposable
         {
             Fill(writer, 3);
             await WaitUntil(() => File.Exists(CompressedFile(1)) && File.Exists(CompressedFile(2)));
+            // The original is deleted after the compressed file appears; an explicit run waits for the automatic one.
+            await writer.RunMaintenanceAsync();
             Assert.False(File.Exists(SegmentFile(1)));
             Assert.False(File.Exists(SegmentFile(2)));
             Assert.True(File.Exists(SegmentFile(3)));

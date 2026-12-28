@@ -106,7 +106,7 @@ public static class LogCompressedIndex
         }
         catch
         {
-            LogCompressedSegment.TryDelete(tempFile);
+            AtomicFile.TryDelete(tempFile);
             throw;
         }
     }
@@ -142,7 +142,7 @@ public static class LogCompressedIndex
             int length = n * recordSize;
             try
             {
-                LogCompressedSegment.ReadExactly(source, rows, length);
+                LogFileIO.ReadExactly(source, rows, length);
             }
             catch (EndOfStreamException e)
             {
@@ -313,14 +313,7 @@ internal static class LogFileReader
     public static LogFileReadAt ForStream(Stream stream) => (fileOffset, buffer, offset, count) =>
     {
         stream.Position = fileOffset;
-        int total = 0;
-        while (total < count)
-        {
-            int n = stream.Read(buffer, offset + total, count - total);
-            if (n <= 0) break;
-            total += n;
-        }
-        return total;
+        return LogFileIO.ReadAtMost(stream, buffer, offset, count);
     };
 }
 

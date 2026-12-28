@@ -146,14 +146,14 @@ public sealed partial class LogWriter
             stream = new FileStream(file, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read, StreamBufferSize);
             var buffer = new byte[Math.Max(LogZoneMap.HeaderSize, entrySize)];
             long kept = 0;
-            if (ReadExactly(stream, buffer, LogZoneMap.HeaderSize) && LogZoneMap.TryParseHeader(buffer, LogZoneMap.HeaderSize, activeHeader, out int blockSize))
+            if (LogFileIO.TryReadExactly(stream, buffer, LogZoneMap.HeaderSize) && LogZoneMap.TryParseHeader(buffer, LogZoneMap.HeaderSize, activeHeader, out int blockSize))
             {
                 long completeBlocks = entryCount / blockSize;
                 long available = (stream.Length - LogZoneMap.HeaderSize) / entrySize;
                 long candidates = Math.Min(available, completeBlocks);
                 while (kept < candidates)
                 {
-                    if (!ReadExactly(stream, buffer, entrySize)) break;
+                    if (!LogFileIO.TryReadExactly(stream, buffer, entrySize)) break;
                     if (!LogZoneMap.IsValidEntry(buffer, 0, entrySize) || LittleEndian.ReadUInt32(buffer, 0) != blockSize) break;
                     kept++;
                 }
@@ -209,7 +209,7 @@ public sealed partial class LogWriter
         while (next < entryCount && zoneMapBuilder != null)
         {
             int records = (int)Math.Min(chunkRecords, entryCount - next);
-            if (!ReadExactly(indexStream, chunk, records * recordSize)) throw new InvalidDataException("Index record is truncated.");
+            if (!LogFileIO.TryReadExactly(indexStream, chunk, records * recordSize)) throw new InvalidDataException("Index record is truncated.");
             for (int i = 0; i < records && zoneMapBuilder != null; i++)
             {
                 zoneMapBuilder.AddRecord(chunk, i * recordSize);

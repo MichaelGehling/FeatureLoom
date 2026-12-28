@@ -46,7 +46,7 @@ public sealed partial class LogWriter
 
     private bool TryDeleteInClosedSegment(LogEntryId id)
     {
-        string indexFile = FindIndexFile(id.SegmentSequence);
+        string indexFile = LogSegmentFiles.FindIndexFile(directory, id.SegmentSequence);
         // Removed by retention: the entry may live on as retired value of its key.
         if (indexFile == null) return TryDeleteRetiredValue(id);
         using (var index = LogIndexFile.Open(indexFile, FileAccess.ReadWrite, FileShare.Read))
@@ -124,12 +124,6 @@ public sealed partial class LogWriter
         }
         indexStream.Position = indexEnd;
         return undeleted;
-    }
-
-    private string FindIndexFile(uint sequence)
-    {
-        var files = System.IO.Directory.GetFiles(directory, LogSegmentFiles.GetIndexSearchPattern(sequence));
-        return files.Length == 1 ? files[0] : null;
     }
 
     private static bool TryReadUndeleted(FileStream index, LogIndexSchema segmentSchema, long headerSize, uint entryIndex, byte[] record)
@@ -253,7 +247,7 @@ public sealed partial class LogWriter
             int available = (int)Math.Min(LogBinaryRecordFraming.MaxLengthPrefixSize, end - position);
             var prefix = new byte[available];
             segment.Position = position;
-            if (ReadExactly(segment, prefix, available) &&
+            if (LogFileIO.TryReadExactly(segment, prefix, available) &&
                 LogBinaryRecordFraming.TryGetPrefixSize(mode, prefix, 0, available, out int prefixSize) == LogRecordReadStatus.Ok)
             {
                 // Bytes 4..7 hold the CRC in all modes with a header.
@@ -343,7 +337,7 @@ public sealed partial class LogWriter
 
     private void RezeroClosedEntry(LogEntryId id)
     {
-        string indexFile = FindIndexFile(id.SegmentSequence);
+        string indexFile = LogSegmentFiles.FindIndexFile(directory, id.SegmentSequence);
         if (indexFile == null) return;
         LogIndexFile index;
         try

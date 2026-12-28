@@ -214,7 +214,7 @@ public static class LogCompressedSegment
             long size = end - blockStart;
             if (size > int.MaxValue) throw new ArgumentException("A record exceeds the maximum block size.", nameof(records));
             if (block.Length < size) block = new byte[size];
-            ReadExactly(source, block, (int)size);
+            LogFileIO.ReadExactly(source, block, (int)size);
             if (zeroStarts != null && zeroStarts.Count > 0)
             {
                 for (int i = 0; i < zeroStarts.Count; i++) LogWriter.ZeroRecord(block, (int)(zeroStarts[i] - blockStart), (int)(zeroEnds[i] - zeroStarts[i]), compactMode.Value);
@@ -267,7 +267,7 @@ public static class LogCompressedSegment
     }
 
     /// <summary>Suffix of the temporary file a compressed segment is written to before it is renamed.</summary>
-    public const string TempExtension = ".tmp";
+    public const string TempExtension = AtomicFile.TempExtension;
 
     /// <summary>
     /// Replaces the segment file of a closed segment by its compressed version (<c>segment.*.log</c> to <c>segment.*.log.gz</c> for GZip):
@@ -299,41 +299,29 @@ public static class LogCompressedSegment
         if (!HasLaterSegment(indexFile)) throw new InvalidOperationException($"'{indexFile}' is the last segment of the log; it can't be compressed because it is (or becomes) the writer's active segment.");
         string segmentFile = Path.ChangeExtension(indexFile, LogSegmentFiles.SegmentExtension);
         string compressedFile = segmentFile + compression.FileExtension;
-        string tempFile = compressedFile + TempExtension;
 
         using (var index = LogIndexFile.Open(indexFile, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
         using (var segment = new FileStream(segmentFile, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete, 64 * 1024, FileOptions.SequentialScan))
         {
             var header = index.Header;
             long length = segment.Length;
-            try
+            // A leftover compressed file (crash after a previous rename) is replaced.
+            AtomicFile.Write(compressedFile, output =>
             {
-                using (var output = new FileStream(tempFile, FileMode.Create, FileAccess.ReadWrite, FileShare.None, 64 * 1024))
+                try
                 {
-                    try
-                    {
-                        Compress(segment, length, ReadRecords(index), compact ? header.Schema.HeaderMode : (LogHeaderMode?)null, output, compression, targetBlockSize, cancellationToken);
-                    }
-                    catch (ArgumentException e)
-                    {
-                        throw new InvalidDataException($"Index file '{indexFile}' doesn't match its segment file: {e.Message}", e);
-                    }
-                    output.Flush(true);
-                    output.Position = 0;
-                    using (var check = LogCompressedSegmentReader.Open(output, compression, leaveOpen: true))
-                    {
-                        if (check.Length != length) throw new InvalidDataException("The compressed segment has a wrong length.");
-                    }
+                    Compress(segment, length, ReadRecords(index), compact ? header.Schema.HeaderMode : (LogHeaderMode?)null, output, compression, targetBlockSize, cancellationToken);
                 }
-                // A leftover compressed file (crash after a previous rename) is replaced; File.Replace works while readers hold it open.
-                if (File.Exists(compressedFile)) File.Replace(tempFile, compressedFile, null);
-                else File.Move(tempFile, compressedFile);
-            }
-            catch
-            {
-                TryDelete(tempFile);
-                throw;
-            }
+                catch (ArgumentException e)
+                {
+                    throw new InvalidDataException($"Index file '{indexFile}' doesn't match its segment file: {e.Message}", e);
+                }
+                output.Position = 0;
+                using (var check = LogCompressedSegmentReader.Open(output, compression, leaveOpen: true))
+                {
+                    if (check.Length != length) throw new InvalidDataException("The compressed segment has a wrong length.");
+                }
+            });
         }
         File.Delete(segmentFile);
         return compressedFile;
@@ -460,7 +448,7 @@ public static class LogCompressedSegment
                             int size = reader.GetCompressedBlockLength(b);
                             if (raw == null || raw.Length < size) raw = new byte[size];
                             input.Position = reader.GetCompressedBlockStart(b);
-                            ReadExactly(input, raw, size);
+                            LogFileIO.ReadExactly(input, raw, size);
                             output.Write(raw, 0, size);
                             compressedSize = size;
                         }
@@ -484,7 +472,7 @@ public static class LogCompressedSegment
         }
         catch
         {
-            TryDelete(tempFile);
+            AtomicFile.TryDelete(tempFile);
             throw;
         }
     }
@@ -509,20 +497,6 @@ public static class LogCompressedSegment
         }
     }
 
-    internal static void TryDelete(string file)
-    {
-        try
-        {
-            File.Delete(file);
-        }
-        catch (IOException)
-        {
-        }
-        catch (UnauthorizedAccessException)
-        {
-        }
-    }
-
     private static long WriteMetadata(ILogSegmentCompression compression, byte[] data, int offset, int count, MemoryStream chunk, Stream output)
     {
         chunk.SetLength(0);
@@ -530,17 +504,6 @@ public static class LogCompressedSegment
         chunk.Position = 0;
         chunk.CopyTo(output);
         return chunk.Length;
-    }
-
-    internal static void ReadExactly(Stream stream, byte[] buffer, int count)
-    {
-        int total = 0;
-        while (total < count)
-        {
-            int n = stream.Read(buffer, total, count - total);
-            if (n <= 0) throw new EndOfStreamException($"The stream ended after {total} of {count} bytes.");
-            total += n;
-        }
     }
 }
 
@@ -603,7 +566,7 @@ public sealed class LogCompressedSegmentReader : IDisposable
             int compressedLength = GetCompressedBlockLength(block);
             if (compressedBuffer == null || compressedBuffer.Length < compressedLength) compressedBuffer = new byte[compressedLength];
             stream.Position = compressedStarts[block];
-            LogCompressedSegment.ReadExactly(stream, compressedBuffer, compressedLength);
+            LogFileIO.ReadExactly(stream, compressedBuffer, compressedLength);
             Compression.ReadBlock(compressedBuffer, 0, compressedLength, destination, 0, GetBlockLength(block));
         }
     }
@@ -649,7 +612,7 @@ public sealed class LogCompressedSegmentReader : IDisposable
 
         var tableChunks = new byte[footer.TableLength];
         stream.Position = footer.TableOffset;
-        LogCompressedSegment.ReadExactly(stream, tableChunks, tableChunks.Length);
+        LogFileIO.ReadExactly(stream, tableChunks, tableChunks.Length);
         var table = new MemoryStream();
         for (int pos = 0; pos < tableChunks.Length;)
         {
@@ -692,7 +655,7 @@ public sealed class LogCompressedSegmentReader : IDisposable
             if (fileLength < chunkSize) continue;
             var buffer = new byte[chunkSize];
             stream.Position = fileLength - chunkSize;
-            LogCompressedSegment.ReadExactly(stream, buffer, chunkSize);
+            LogFileIO.ReadExactly(stream, buffer, chunkSize);
             if (!candidate.TryReadMetadata(buffer, 0, chunkSize, out int dataOffset, out int dataLength, out int chunkLength) || chunkLength != chunkSize) continue;
             var footer = LogCompressedSegmentFooter.Parse(buffer, dataOffset, dataLength);
             if (footer.CodecId != candidate.CodecId) throw new InvalidDataException($"The file was compressed with codec {footer.CodecId}, not {candidate.CodecId}.");
@@ -748,7 +711,7 @@ public sealed class LogCompressedSegmentReader : IDisposable
         // Invalidate first: a failed read must not leave a partly overwritten block marked as cached.
         cachedIndex = -1;
         stream.Position = compressedStarts[block];
-        LogCompressedSegment.ReadExactly(stream, compressedBuffer, compressedLength);
+        LogFileIO.ReadExactly(stream, compressedBuffer, compressedLength);
         Compression.ReadBlock(compressedBuffer, 0, compressedLength, cachedBlock, 0, (int)(blockStarts[block + 1] - blockStarts[block]));
         cachedIndex = block;
     }

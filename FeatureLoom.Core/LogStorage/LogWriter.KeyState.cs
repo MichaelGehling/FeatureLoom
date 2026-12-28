@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Threading;
 using System.Threading.Tasks;
+using FeatureLoom.Helpers;
 using FeatureLoom.Logging;
 using FeatureLoom.Synchronization;
 
@@ -108,33 +109,13 @@ public sealed partial class LogWriter
         var file = new LogKeyFile { LogId = logId, Sequence = activeHeader.SegmentSequence, Config = keyConfig, Entries = activeKeys };
         try
         {
-            WriteKeyFile(LogKeyStateFiles.GetKeyFilePath(indexStream.Name), file.ToBytes(), false);
+            AtomicFile.Write(LogKeyStateFiles.GetKeyFilePath(indexStream.Name), file.ToBytes(), false);
         }
         catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
         {
             OptLog.WARNING()?.Build($"Writing the key file of log segment {file.Sequence} in '{directory}' failed; it is rebuilt by the maintenance.", e);
         }
         activeKeys = new Dictionary<LogKey, LogKeyRange>();
-    }
-
-    private static void WriteKeyFile(string path, byte[] data, bool toDisk)
-    {
-        string tempFile = path + LogCompressedSegment.TempExtension;
-        try
-        {
-            using (var output = new FileStream(tempFile, FileMode.Create, FileAccess.Write, FileShare.None, 1))
-            {
-                output.Write(data, 0, data.Length);
-                output.Flush(toDisk);
-            }
-            if (File.Exists(path)) File.Replace(tempFile, path, null);
-            else File.Move(tempFile, path);
-        }
-        catch
-        {
-            LogKeyStateFiles.TryDelete(tempFile);
-            throw;
-        }
     }
 
     /// <summary>
@@ -149,7 +130,7 @@ public sealed partial class LogWriter
         RecoverKeyStateTemp(retiredPath, data => LogRetiredValuesFile.TryParse(data) != null);
         foreach (var tempFile in System.IO.Directory.GetFiles(directory, LogSegmentFiles.Prefix + ".*" + LogSegmentFiles.KeyFileExtension + LogCompressedSegment.TempExtension))
         {
-            LogKeyStateFiles.TryDelete(tempFile);
+            AtomicFile.TryDelete(tempFile);
         }
 
         if (keyConfig == null)
@@ -160,20 +141,20 @@ public sealed partial class LogWriter
             return;
         }
 
-        var state = LogKeyStateFile.TryParse(LogKeyStateFiles.TryReadShared(statePath));
+        var state = LogKeyStateFile.TryParse(LogFileIO.TryReadShared(statePath));
         if (state != null && state.LogId == logId && keyConfig.Equals(state.Config))
         {
             keyStateCovered = state.Covered;
             if (state.MaxAgeTicks != keyMaxAgeTicks)
             {
                 state.MaxAgeTicks = keyMaxAgeTicks;
-                LogKeyStateFiles.WriteAtomic(statePath, state.ToBytes());
+                AtomicFile.Write(statePath, state.ToBytes());
             }
             return;
         }
-        var retired = LogRetiredValuesFile.TryParse(LogKeyStateFiles.TryReadShared(retiredPath));
+        var retired = LogRetiredValuesFile.TryParse(LogFileIO.TryReadShared(retiredPath));
         if (File.Exists(retiredPath) && (retired == null || retired.LogId != logId || !keyConfig.Equals(retired.Config))) File.Delete(retiredPath);
-        LogKeyStateFiles.WriteAtomic(statePath, new LogKeyStateFile { LogId = logId, Config = keyConfig, MaxAgeTicks = keyMaxAgeTicks }.ToBytes());
+        AtomicFile.Write(statePath, new LogKeyStateFile { LogId = logId, Config = keyConfig, MaxAgeTicks = keyMaxAgeTicks }.ToBytes());
         keyStateCovered = 0;
     }
 
@@ -182,12 +163,11 @@ public sealed partial class LogWriter
     {
         string tempFile = path + LogCompressedSegment.TempExtension;
         if (!File.Exists(tempFile)) return;
-        if (isValid(LogKeyStateFiles.TryReadShared(tempFile)) && !isValid(LogKeyStateFiles.TryReadShared(path)))
+        if (isValid(LogFileIO.TryReadShared(tempFile)) && !isValid(LogFileIO.TryReadShared(path)))
         {
-            if (File.Exists(path)) File.Replace(tempFile, path, null);
-            else File.Move(tempFile, path);
+            AtomicFile.Replace(tempFile, path);
         }
-        else LogKeyStateFiles.TryDelete(tempFile);
+        else AtomicFile.TryDelete(tempFile);
     }
 
     /// <summary>
@@ -203,7 +183,7 @@ public sealed partial class LogWriter
             uint covered = keyStateCovered;
             if (!segments.Exists(s => s.Sequence > covered && s.Sequence < active)) return 0;
 
-            var state = LogKeyStateFile.TryParse(LogKeyStateFiles.TryReadShared(KeyStatePath));
+            var state = LogKeyStateFile.TryParse(LogFileIO.TryReadShared(KeyStatePath));
             if (state == null || state.LogId != logId || !keyConfig.Equals(state.Config)) state = new LogKeyStateFile { LogId = logId, Config = keyConfig };
             state.MaxAgeTicks = keyMaxAgeTicks;
             int merged = 0;
@@ -232,7 +212,7 @@ public sealed partial class LogWriter
                         file.Entries[key] = range;
                     }
                     file.Linked = true;
-                    WriteKeyFile(keyPath, file.ToBytes(), true);
+                    AtomicFile.Write(keyPath, file.ToBytes());
                 }
                 foreach (var key in keys)
                 {
@@ -249,7 +229,7 @@ public sealed partial class LogWriter
                 state.Covered = sequence;
                 merged++;
             }
-            LogKeyStateFiles.WriteAtomic(KeyStatePath, state.ToBytes());
+            AtomicFile.Write(KeyStatePath, state.ToBytes());
             keyStateCovered = state.Covered;
             return merged;
         }
@@ -281,7 +261,7 @@ public sealed partial class LogWriter
         var keys = LogKeyRange.ScanIndexFile(segment.IndexFile, keyConfig);
         if (keys.Count == 0) return;
 
-        var retired = LogRetiredValuesFile.TryParse(LogKeyStateFiles.TryReadShared(RetiredValuesPath));
+        var retired = LogRetiredValuesFile.TryParse(LogFileIO.TryReadShared(RetiredValuesPath));
         if (retired == null || retired.LogId != logId || !keyConfig.Equals(retired.Config)) retired = new LogRetiredValuesFile { LogId = logId, Config = keyConfig };
         // Newest keyed entry of the segment: all entries of the remaining log are at least as new.
         long boundary = 0;
@@ -308,7 +288,7 @@ public sealed partial class LogWriter
                 if (position < 0 || end < position || end > dataLength || end - position > int.MaxValue) throw new InvalidDataException($"Index of log segment {segment.Sequence} is damaged.");
                 var record = new byte[end - position];
                 data.Position = position;
-                if (!ReadExactly(data, record, record.Length)) throw new InvalidDataException($"Log segment {segment.Sequence} is truncated.");
+                if (!LogFileIO.TryReadExactly(data, record, record.Length)) throw new InvalidDataException($"Log segment {segment.Sequence} is truncated.");
                 var indexRecord = new byte[recordSize];
                 Buffer.BlockCopy(records, 0, indexRecord, 0, recordSize);
                 retired.Entries[pair.Key] = new LogRetiredValue
@@ -332,7 +312,7 @@ public sealed partial class LogWriter
             }
             foreach (var key in expired) retired.Entries.Remove(key);
         }
-        LogKeyStateFiles.WriteAtomic(RetiredValuesPath, retired.ToBytes());
+        AtomicFile.Write(RetiredValuesPath, retired.ToBytes());
     }
 
     /// <summary>
@@ -346,7 +326,7 @@ public sealed partial class LogWriter
             using (maintenanceLock.Lock())
             {
                 if (disposed) return;
-                var state = LogKeyStateFile.TryParse(LogKeyStateFiles.TryReadShared(KeyStatePath));
+                var state = LogKeyStateFile.TryParse(LogFileIO.TryReadShared(KeyStatePath));
                 if (state == null || state.LogId != logId || !keyConfig.Equals(state.Config)) return;
                 var stale = new List<LogKey>();
                 foreach (var pair in state.Entries)
@@ -355,7 +335,7 @@ public sealed partial class LogWriter
                 }
                 if (stale.Count == 0) return;
                 foreach (var key in stale) state.Entries.Remove(key);
-                LogKeyStateFiles.WriteAtomic(KeyStatePath, state.ToBytes());
+                AtomicFile.Write(KeyStatePath, state.ToBytes());
             }
         }
         catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
@@ -372,7 +352,7 @@ public sealed partial class LogWriter
     {
         if (keyConfig == null) return false;
         string path = RetiredValuesPath;
-        var retired = LogRetiredValuesFile.TryParse(LogKeyStateFiles.TryReadShared(path));
+        var retired = LogRetiredValuesFile.TryParse(LogFileIO.TryReadShared(path));
         if (retired == null) return false;
         LogRetiredValue value = null;
         foreach (var candidate in retired.Entries.Values)
@@ -391,7 +371,7 @@ public sealed partial class LogWriter
         var data = retired.ToBytes();
         if (!options.Maintenance.SecureDelete)
         {
-            LogKeyStateFiles.WriteAtomic(path, data);
+            AtomicFile.Write(path, data);
             return true;
         }
         // The temp file is complete before the old file is zeroed; an interrupted replacement is completed on open (RecoverKeyStateTemp).

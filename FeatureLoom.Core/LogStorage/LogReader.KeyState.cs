@@ -186,7 +186,7 @@ public sealed partial class LogReader
                 DateTime lastWrite = info.LastWriteTimeUtc;
                 var cached = Volatile.Read(ref cache);
                 if (cached != null && cached.Length == length && cached.LastWriteUtc == lastWrite) return cached.Content;
-                var data = LogKeyStateFiles.TryReadShared(path);
+                var data = LogFileIO.TryReadShared(path);
                 if (data == null) return null;
                 var content = parse(data) ?? throw new InvalidDataException($"The key state file '{path}' is damaged; it is repaired when the log writer opens the log.");
                 // Stat taken before reading: if the file changed in between, the next stat differs and the file is read again.

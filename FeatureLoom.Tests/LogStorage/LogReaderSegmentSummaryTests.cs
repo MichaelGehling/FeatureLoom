@@ -322,4 +322,32 @@ public partial class LogReaderTests
         await AssertQueryMatches(reader, newSchema, records, new LogQuery { RequiredFlags = audit }, r => false);
         await AssertAllFilterShapes(reader, newSchema, records);
     }
+
+    // The reader reuses the filter of the previous segment while the schema stays the same, so it must notice every change.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AlternatingSchemas_QueriesMatchReference(bool withSummaries)
+    {
+        var plain = CreateSchema();
+        var audited = CreateSchema(withAudit: true);
+        var records = new List<ZoneRecord>();
+        int next = 0;
+        foreach (var schema in new[] { plain, audited, plain, plain, audited })
+        {
+            using var writer = CreateZoneMapWriter(schema, 64);
+            for (int segment = 0; segment < 2; segment++)
+            {
+                await writer.RolloverAsync();
+                for (int i = 0; i < SummarySegmentSize; i++) records.Add(AppendZoneRecord(writer, next++));
+            }
+        }
+        if (!withSummaries) File.Delete(SummaryFile);
+
+        using var reader = CreateZoneMapReader(audited);
+        Assert.True(audited.TryGetFlagMask("audit", out ulong audit));
+        await AssertQueryMatches(reader, audited, records, new LogQuery { RequiredFlags = audit }, r => false);
+        await AssertQueryMatches(reader, audited, records, new LogQuery { ExcludedFlags = audit | LogReservedFlags.Deleted }, NotDeleted);
+        await AssertAllFilterShapes(reader, audited, records);
+    }
 }

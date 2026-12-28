@@ -13,6 +13,8 @@ public sealed partial class LogReader
     private readonly MicroLock handleLock = new MicroLock();
     private readonly Dictionary<uint, SegmentHandle> handles = new Dictionary<uint, SegmentHandle>();
     private readonly List<uint> evictionList = new List<uint>();
+    // Segments and summaries with equal schemas share one instance, so queries can reuse filters across segments. Used under handleLock.
+    private readonly LogSchemaCache schemaCache = new LogSchemaCache();
     private long nextEvictionCheckTicks;
 
     /// <summary>
@@ -165,7 +167,7 @@ public sealed partial class LogReader
     private LogSegmentSummary[] GetValidSummaries(List<KeyValuePair<uint, FileInfo>> files)
     {
         if (files.Count < 2) return null;
-        summaryCache ??= new LogSegmentSummaryCache(Path.Combine(Directory, LogSegmentSummaryFile.FileName));
+        summaryCache ??= new LogSegmentSummaryCache(Path.Combine(Directory, LogSegmentSummaryFile.FileName), schemaCache);
         summaryCache.Refresh();
         if (summaryCache.Count == 0) return null;
         LogSegmentSummary[] summaries = null;
@@ -251,9 +253,9 @@ public sealed partial class LogReader
     {
         handle = null;
         if (!System.IO.Directory.Exists(Directory)) return false;
-        var files = System.IO.Directory.GetFiles(Directory, LogSegmentFiles.GetIndexSearchPattern(sequence));
-        if (files.Length != 1) return false;
-        handle = SegmentHandle.TryOpen(files[0], sequence);
+        string indexFile = LogSegmentFiles.FindIndexFile(Directory, sequence);
+        if (indexFile == null) return false;
+        handle = SegmentHandle.TryOpen(indexFile, sequence, schemaCache);
         if (handle == null) return false;
         handles.Add(sequence, handle);
         return true;
@@ -760,14 +762,7 @@ public sealed partial class LogReader
         private int ReadZoneMapAt(long fileOffset, byte[] buffer, int offset, int count)
         {
             zoneMapStream.Position = fileOffset;
-            int total = 0;
-            while (total < count)
-            {
-                int n = zoneMapStream.Read(buffer, offset + total, count - total);
-                if (n <= 0) break;
-                total += n;
-            }
-            return total;
+            return LogFileIO.ReadAtMost(zoneMapStream, buffer, offset, count);
         }
 
         private long GetIndexLength() { using (readLock.Lock()) return indexStream.Length; }
@@ -785,7 +780,7 @@ public sealed partial class LogReader
             using (readLock.Lock())
             {
                 stream.Position = offset;
-                return ReadExactly(stream, buffer, count);
+                return LogFileIO.TryReadExactly(stream, buffer, count);
             }
         }
 #endif
@@ -811,14 +806,14 @@ public sealed partial class LogReader
             this.headerSize = headerSize;
         }
 
-        public static SegmentHandle TryOpen(string indexFile, uint sequence)
+        public static SegmentHandle TryOpen(string indexFile, uint sequence, LogSchemaCache schemas)
         {
             Microsoft.Win32.SafeHandles.SafeFileHandle index = null, segment = null;
             try
             {
                 // The header is read through the read handle itself: a separate stream would cost another file open.
                 index = OpenRead(indexFile);
-                var header = ReadHeader(index, out int headerSize);
+                var header = ReadHeader(index, schemas, out int headerSize);
                 if (header.SegmentSequence != sequence) throw new InvalidDataException($"Index file '{indexFile}' has sequence {header.SegmentSequence}, expected {sequence}.");
                 var indexHandle = index;
                 var compressedIndex = TryOpenCompressedIndex(header, headerSize, RandomAccess.GetLength(index),
@@ -858,7 +853,7 @@ public sealed partial class LogReader
         // Typical headers are a few hundred bytes, so one read usually suffices.
         private const int InitialHeaderRead = 1024;
 
-        private static LogIndexFileHeader ReadHeader(Microsoft.Win32.SafeHandles.SafeFileHandle handle, out int headerSize)
+        private static LogIndexFileHeader ReadHeader(Microsoft.Win32.SafeHandles.SafeFileHandle handle, LogSchemaCache schemas, out int headerSize)
         {
             var buffer = new byte[InitialHeaderRead];
             int read = ReadAtMost(handle, buffer, 0);
@@ -874,7 +869,7 @@ public sealed partial class LogReader
                 else if (size < read) read = (int)size;
             }
             if (read != buffer.Length) Array.Resize(ref buffer, read);
-            var header = LogIndexFileHeader.Parse(buffer);
+            var header = LogIndexFileHeader.Parse(buffer, schemas);
             headerSize = buffer.Length;
             return header;
         }
@@ -964,13 +959,13 @@ public sealed partial class LogReader
             recordBuffer = new byte[header.Schema.RecordSize * 2];
         }
 
-        public static SegmentHandle TryOpen(string indexFile, uint sequence)
+        public static SegmentHandle TryOpen(string indexFile, uint sequence, LogSchemaCache schemas)
         {
             FileStream index = null, segment = null;
             try
             {
                 index = OpenRead(indexFile);
-                var header = LogIndexFileHeader.Read(index);
+                var header = LogIndexFileHeader.Read(index, schemas);
                 if (header.SegmentSequence != sequence) throw new InvalidDataException($"Index file '{indexFile}' has sequence {header.SegmentSequence}, expected {sequence}.");
                 int headerSize = (int)index.Position;
                 // The compressed index reader serializes its reads itself; they don't take readLock (TryRead calls it while holding readLock).
@@ -1025,7 +1020,7 @@ public sealed partial class LogReader
                 else
                 {
                     indexStream.Position = headerSize + (long)entryIndex * recordSize;
-                    read = ReadAtMost(indexStream, recordBuffer, 2 * recordSize);
+                    read = LogFileIO.ReadAtMost(indexStream, recordBuffer, 2 * recordSize);
                 }
                 if (read < recordSize) return false;
                 bool hasNext = read == 2 * recordSize;
@@ -1048,7 +1043,7 @@ public sealed partial class LogReader
                 else
                 {
                     segmentStream.Position = position;
-                    if (!ReadExactly(segmentStream, payloadBuffer, (int)length)) return false;
+                    if (!LogFileIO.TryReadExactly(segmentStream, payloadBuffer, (int)length)) return false;
                 }
 
                 if (LogBinaryRecordFraming.TryRead(schema, payloadBuffer, 0, (int)length, ref record) != LogRecordReadStatus.Ok) return false;
@@ -1058,21 +1053,6 @@ public sealed partial class LogReader
                 entry = new LogEntry<T>(new LogEntryInfo(new LogEntryId(header.SegmentSequence, entryIndex), timestamp, flags, typeId), payload);
                 return true;
             }
-        }
-
-        private static bool ReadExactly(Stream stream, byte[] buffer, int count) => ReadAtMost(stream, buffer, count) == count;
-
-        /// <summary>Reads until <paramref name="count"/> bytes are read or the stream ends; returns the number of bytes read.</summary>
-        private static int ReadAtMost(Stream stream, byte[] buffer, int count)
-        {
-            int offset = 0;
-            while (offset < count)
-            {
-                int n = stream.Read(buffer, offset, count - offset);
-                if (n <= 0) break;
-                offset += n;
-            }
-            return offset;
         }
 
         private void CloseFiles()

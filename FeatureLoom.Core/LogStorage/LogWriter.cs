@@ -255,69 +255,67 @@ public sealed partial class LogWriter : ILogWriter
     /// <param name="reservedFlags">Reserved flags to set; only <see cref="LogReservedFlags.KeyDropped"/>, which requires a keyed entry.</param>
     private LogEntryId AppendLocked<T>(T payload, bool flush, LogPayloadType<T> payloadType, DateTime now, ulong reservedFlags = 0)
     {
+        metadata.Clear();
+        payloadType.Extract(payload, now, metadata);
+
+        payloadStream.SetLength(0);
+        payloadType.Codec.Encode(payload, payloadStream);
+        var payloadSegment = new ByteSegment(payloadStream.GetBuffer(), 0, (int)payloadStream.Length);
+
+        for (int i = 0; i < fieldValues.Length; i++)
         {
-            metadata.Clear();
-            payloadType.Extract(payload, now, metadata);
-
-            payloadStream.SetLength(0);
-            payloadType.Codec.Encode(payload, payloadStream);
-            var payloadSegment = new ByteSegment(payloadStream.GetBuffer(), 0, (int)payloadStream.Length);
-
-            for (int i = 0; i < fieldValues.Length; i++)
-            {
-                var field = schema.Fields[i];
-                var kind = field.Kind;
-                fieldValues[i] = kind == LogFieldKind.Hash ? LogFieldHash.Compute(metadata.GetSource(i), field.MaxValue)
-                    : kind == LogFieldKind.Handle ? GetHandle(i, metadata.GetSource(i), field.MaxValue)
-                    : metadata.GetValue(i);
-            }
-            if (monotonicFields.Length != 0) ApplyMonotonicOrder();
-            // Rejects entries with an overflowed key field before anything is written.
-            bool keyed = TryGetAppendKey(out var key);
-            if (reservedFlags != 0)
-            {
-                if (!keyed) throw new ArgumentException("The payload has no key (all key fields must be set).", nameof(payload));
-                metadata.Flags |= reservedFlags;
-            }
-
-            DateTime timestamp = metadata.Timestamp.ToUniversalTime();
-            if (timestamp < lastTimestamp) timestamp = lastTimestamp;
-
-            int headerSize = LogBinaryRecordFraming.GetHeaderSize(schema, metadata, sourceCache);
-            long recordLength = headerSize + (long)payloadSegment.Count;
-            if (NeedsRollover(now, timestamp, recordLength)) StartNewSegment(now);
-            // An empty segment adopts the first entry's timestamp as base time, so older (e.g. imported) timestamps are kept.
-            if (entryCount == 0 && timestamp != activeHeader.BaseTime) RewriteHeader(timestamp);
-            if (timestamp < activeHeader.BaseTime) timestamp = activeHeader.BaseTime;
-
-            // Encode everything first: a validation error must not leave a partial record on disk.
-            long position = segmentEnd;
-            LogIndexRecordCodec.Write(schema, indexBuffer, 0, activeHeader.ToTimeOffset(timestamp), (ulong)position, metadata.Flags, metadata.TypeId, fieldValues);
-            if (recordBuffer.Length < recordLength) recordBuffer = new byte[Math.Max(recordLength, recordBuffer.Length * 2L)];
-            int written = LogBinaryRecordFraming.Write(schema, recordBuffer, 0, metadata, payloadSegment, headerSize, sourceCache);
-
-            try
-            {
-                segmentStream.Write(recordBuffer, 0, written);
-                indexStream.Write(indexBuffer, 0, indexBuffer.Length);
-                if (flush) FlushStreams();
-            }
-            catch
-            {
-                TryTruncate(segmentStream, position);
-                TryTruncate(indexStream, indexEnd);
-                throw;
-            }
-            segmentEnd = position + written;
-            indexEnd += indexBuffer.Length;
-            // Only records that were written successfully are summarized.
-            if (zoneMapBuilder != null) AddToZoneMap(flush);
-            if (monotonicFields.Length != 0) RememberMonotonicValues();
-            if (keyed) TrackAppendedKey(key, entryCount, timestamp);
-
-            lastTimestamp = timestamp;
-            return new LogEntryId(activeHeader.SegmentSequence, entryCount++);
+            var field = schema.Fields[i];
+            var kind = field.Kind;
+            fieldValues[i] = kind == LogFieldKind.Hash ? LogFieldHash.Compute(metadata.GetSource(i), field.MaxValue)
+                : kind == LogFieldKind.Handle ? GetHandle(i, metadata.GetSource(i), field.MaxValue)
+                : metadata.GetValue(i);
         }
+        if (monotonicFields.Length != 0) ApplyMonotonicOrder();
+        // Rejects entries with an overflowed key field before anything is written.
+        bool keyed = TryGetAppendKey(out var key);
+        if (reservedFlags != 0)
+        {
+            if (!keyed) throw new ArgumentException("The payload has no key (all key fields must be set).", nameof(payload));
+            metadata.Flags |= reservedFlags;
+        }
+
+        DateTime timestamp = metadata.Timestamp.ToUniversalTime();
+        if (timestamp < lastTimestamp) timestamp = lastTimestamp;
+
+        int headerSize = LogBinaryRecordFraming.GetHeaderSize(schema, metadata, sourceCache);
+        long recordLength = headerSize + (long)payloadSegment.Count;
+        if (NeedsRollover(now, timestamp, recordLength)) StartNewSegment(now);
+        // An empty segment adopts the first entry's timestamp as base time, so older (e.g. imported) timestamps are kept.
+        if (entryCount == 0 && timestamp != activeHeader.BaseTime) RewriteHeader(timestamp);
+        if (timestamp < activeHeader.BaseTime) timestamp = activeHeader.BaseTime;
+
+        // Encode everything first: a validation error must not leave a partial record on disk.
+        long position = segmentEnd;
+        LogIndexRecordCodec.Write(schema, indexBuffer, 0, activeHeader.ToTimeOffset(timestamp), (ulong)position, metadata.Flags, metadata.TypeId, fieldValues);
+        if (recordBuffer.Length < recordLength) recordBuffer = new byte[Math.Max(recordLength, recordBuffer.Length * 2L)];
+        int written = LogBinaryRecordFraming.Write(schema, recordBuffer, 0, metadata, payloadSegment, headerSize, sourceCache);
+
+        try
+        {
+            segmentStream.Write(recordBuffer, 0, written);
+            indexStream.Write(indexBuffer, 0, indexBuffer.Length);
+            if (flush) FlushStreams();
+        }
+        catch
+        {
+            TryTruncate(segmentStream, position);
+            TryTruncate(indexStream, indexEnd);
+            throw;
+        }
+        segmentEnd = position + written;
+        indexEnd += indexBuffer.Length;
+        // Only records that were written successfully are summarized.
+        if (zoneMapBuilder != null) AddToZoneMap(flush);
+        if (monotonicFields.Length != 0) RememberMonotonicValues();
+        if (keyed) TrackAppendedKey(key, entryCount, timestamp);
+
+        lastTimestamp = timestamp;
+        return new LogEntryId(activeHeader.SegmentSequence, entryCount++);
     }
 
     /// <inheritdoc/>
@@ -526,7 +524,7 @@ public sealed partial class LogWriter : ILogWriter
         int prefixSize = (int)Math.Min(LogBinaryRecordFraming.MaxLengthPrefixSize, segmentLength - position);
         var header = new byte[prefixSize];
         stream.Position = position;
-        if (!ReadExactly(stream, header, prefixSize)) return -1;
+        if (!LogFileIO.TryReadExactly(stream, header, prefixSize)) return -1;
         if (LogBinaryRecordFraming.TryGetRecordLength(mode, header, 0, prefixSize, out long length) != LogRecordReadStatus.Ok) return -1;
         return position + length <= segmentLength ? length : -1;
     }
@@ -582,19 +580,7 @@ public sealed partial class LogWriter : ILogWriter
     private static void ReadIndexRecord(FileStream stream, long headerSize, int recordSize, long entryIndex, byte[] record)
     {
         stream.Position = headerSize + entryIndex * recordSize;
-        if (!ReadExactly(stream, record, recordSize)) throw new InvalidDataException("Index record is truncated.");
-    }
-
-    private static bool ReadExactly(Stream stream, byte[] buffer, int count)
-    {
-        int offset = 0;
-        while (offset < count)
-        {
-            int read = stream.Read(buffer, offset, count - offset);
-            if (read <= 0) return false;
-            offset += read;
-        }
-        return true;
+        if (!LogFileIO.TryReadExactly(stream, record, recordSize)) throw new InvalidDataException("Index record is truncated.");
     }
 
     private void FlushStreams()

@@ -338,9 +338,9 @@ public sealed partial class LogReader : ILogReader
         LogEntryId fromId = query.FromId ?? default;
         LogEntryId? toId = query.ToId;
         if (toId.HasValue && toId.Value <= fromId) yield break;
-        // Filter for the schema of the last summary; consecutive segments usually share one schema instance.
-        LogIndexSchema summarySchema = null;
-        SegmentFilter summaryFilter = null;
+        // Filter for the schema of the last segment (null if none of its entries can match); segments with equal schemas share one schema instance.
+        LogIndexSchema filterSchema = null;
+        SegmentFilter filter = null;
         var handles = HasSourceFilters(query) ? new HandleResolver(this, query) : null;
         var cursor = Interlocked.Exchange(ref cachedCursor, null) ?? new IndexCursor();
         try
@@ -357,13 +357,9 @@ public sealed partial class LogReader : ILogReader
                 {
                     if (to.HasValue && summary.FirstTime >= to.Value) continue;
                     if (from.HasValue && summary.LastTime < from.Value) continue;
-                    if (!ReferenceEquals(summary.Layout.Schema, summarySchema))
-                    {
-                        summarySchema = summary.Layout.Schema;
-                        SegmentFilter.TryCreate(Schema, summarySchema, query, typeId, handles, out summaryFilter);
-                    }
-                    if (summaryFilter == null) continue;
-                    if (summaryFilter.UsesZoneMap && !summaryFilter.MayMatchBlock(summary.Layout, summary.ZoneMapEntry, 0)) continue;
+                    SelectFilter(summary.Layout.Schema, query, typeId, handles, ref filterSchema, ref filter);
+                    if (filter == null) continue;
+                    if (filter.UsesZoneMap && !filter.MayMatchBlock(summary.Layout, summary.ZoneMapEntry, 0)) continue;
                 }
                 var handle = AcquireHandle(sequence);
                 if (handle == null)
@@ -375,7 +371,8 @@ public sealed partial class LogReader : ILogReader
                 try
                 {
                     if (to.HasValue && handle.Header.BaseTime >= to.Value) continue;
-                    if (!SegmentFilter.TryCreate(Schema, handle.Schema, query, typeId, handles, out var filter)) continue;
+                    SelectFilter(handle.Schema, query, typeId, handles, ref filterSchema, ref filter);
+                    if (filter == null) continue;
                     uint count = handle.GetCount();
                     if (count == 0) continue;
 
@@ -425,6 +422,14 @@ public sealed partial class LogReader : ILogReader
             cursor.Clear();
             Volatile.Write(ref cachedCursor, cursor);
         }
+    }
+
+    // Creates a new filter only if the schema changed; it is null if no entry of the schema can match.
+    private void SelectFilter(LogIndexSchema schema, LogQuery query, ushort? typeId, HandleResolver handles, ref LogIndexSchema filterSchema, ref SegmentFilter filter)
+    {
+        if (ReferenceEquals(schema, filterSchema)) return;
+        SegmentFilter.TryCreate(Schema, schema, query, typeId, handles, out filter);
+        filterSchema = schema;
     }
 
     private static bool IsBelow(uint sequence, uint entryIndex, LogEntryId bound) => new LogEntryId(sequence, entryIndex) < bound;
@@ -736,7 +741,7 @@ public sealed partial class LogReader : ILogReader
 
         public bool VerifySources(IndexCursor cursor)
         {
-            // One source array per filter (i.e. per segment), reused for all entries.
+            // One source array per filter (i.e. per segment schema), reused for all entries.
             if (sourceBuffer == null) sourceBuffer = new string[cursor.Schema.Fields.Count];
             else Array.Clear(sourceBuffer, 0, sourceBuffer.Length);
             var record = new LogRecord { FieldSources = sourceBuffer };

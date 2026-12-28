@@ -77,9 +77,9 @@ public sealed partial class LogWriter
         if (previous == 0) return;
         try
         {
-            var files = System.IO.Directory.GetFiles(directory, LogSegmentFiles.GetIndexSearchPattern(previous));
-            if (files.Length != 1) return;
-            using var index = LogIndexFile.Open(files[0], FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            string indexFile = LogSegmentFiles.FindIndexFile(directory, previous);
+            if (indexFile == null) return;
+            using var index = LogIndexFile.Open(indexFile, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             if (index.Count == 0) return;
             var record = new byte[index.Schema.RecordSize];
             index.ReadRecord(index.Count - 1, record);

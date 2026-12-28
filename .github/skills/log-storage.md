@@ -17,6 +17,7 @@ applyTo: "**/LogStorage/**"
   - `.SecureDelete.cs`, `.ZoneMap.cs`, `.SegmentSummary.cs`, `.HandleFields.cs`, `.Monotonic.cs`
   - `.KeyState.cs`: key state (per-append key tracking, `.key` file at rollover, merge into `keys.state`, retired values); formats in `LogKeyState.cs`
 - `LogReader` (`.cs`, `.Handles.cs` segment handle cache, `.HandleFields.cs`, `.KeyState.cs` latest-value/series queries) never writes; it also reads archives and snapshots. `MultiLogReader` merges logs by timestamp.
+- Shared helpers: `AtomicFile` (FeatureLoom.Helpers) for every whole-file write or replacement, `LogFileIO` for exact/partial stream reads and shared file reads, `LogSegmentFiles.FindIndexFile` for a segment's index file. Don't write these out again.
 
 ## Invariants
 - **Single writer per log folder**, enforced by `writer.lock` (`FileShare.None`). Readers may run in other processes on the same machine.
@@ -29,6 +30,8 @@ applyTo: "**/LogStorage/**"
 - Compaction never changes positions or ids: deleted records are zeroed (secure-delete layout) while compressing, and the footer flag `Compacted` makes readers skip deleted records. Any reader path that decodes records must honor `SegmentHandle.DeletedRecordsZeroed` (secure delete or compacted).
 - Recompaction (`RecompactThreshold`) zeroes records of entries deleted after compaction, driven by the hint journal `compaction.jnl` (guarded by `maintenanceLock`). Hint files must stay harmless when lost or damaged: verify each id against the index (deleted flag) and the footer (`Compacted`) before zeroing.
 - A closed `.idx` may be compressed (header setting `CompressedRecords`, FileFormats.md §7.3; deletes set bitmap bits). Writer code reads/modifies closed indexes only via `LogIndexFile` (handles both layouts); reader code only via `SegmentHandle.ReadIndexAt` / `ReadCompressedRecordPair`. Never compute record counts from the file length of a closed index. Same-process readers retire handles whose index file length changed (`IsReplacedIndex`).
+- A reader has one `LogIndexSchema` instance per distinct schema (`LogSchemaCache`, under `handleLock`), so data derived from a schema (filters, layouts, key mappings) can be cached by reference. New code that opens index headers in the reader must pass the cache.
+- `AtomicFile.Write` creates a missing target. Where a target deleted meanwhile must not come back (rewriting a compressed segment or index), use `File.Replace` directly.
 - The writer tracks `segmentEnd`, `indexEnd`, `zoneMapEnd`, `handleTableEnd` itself; querying `FileStream.Length`/`Position` flushes the write buffer and is avoided on the hot path.
 - File formats follow FileFormats.md §1 (little-endian, magic, u16 version, CRC-32 for headers, CRC-32C for records/entries). Format changes bump the version and keep readers compatible with older versions; readers ignore invalid optional accelerator files (`.zmp`, `segments.sum`) instead of failing.
 - Key state files (FileFormats.md §11) only hold hints: entry ids in `.key` / `keys.state` may point to deleted entries, so deletes never modify them and readers verify every candidate in the index (deleted flag, time) and fall back to scans. Never make query results depend on these files being present or current; the active segment's keys live in writer memory only (no append-path writes).

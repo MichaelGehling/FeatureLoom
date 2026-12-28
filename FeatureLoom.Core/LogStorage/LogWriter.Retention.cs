@@ -285,21 +285,14 @@ public sealed partial class LogWriter
     private void CompactSegmentSummaries(uint firstKept)
     {
         string path = SummaryFilePath;
-        string tempFile = path + LogCompressedSegment.TempExtension;
         try
         {
             // Appends happen at rollover under the write lock.
             using (writeLock.Lock())
             {
                 if (disposed || !File.Exists(path)) return;
-                byte[] data;
-                using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1))
-                {
-                    if (stream.Length > int.MaxValue) return;
-                    data = new byte[stream.Length];
-                    if (!ReadExactly(stream, data, data.Length)) return;
-                }
-                if (!LogSegmentSummaryFile.TryParseHeader(data, data.Length, out var fileLogId) || fileLogId != logId) return;
+                var data = LogFileIO.TryReadShared(path);
+                if (data == null || !LogSegmentSummaryFile.TryParseHeader(data, data.Length, out var fileLogId) || fileLogId != logId) return;
 
                 int stale = 0, live = 0;
                 int pos = LogSegmentSummaryFile.HeaderSize;
@@ -312,7 +305,7 @@ public sealed partial class LogWriter
                 }
                 if (stale == 0 || stale < live) return;
 
-                using (var output = new FileStream(tempFile, FileMode.Create, FileAccess.Write, FileShare.None, 4096))
+                AtomicFile.Write(path, output =>
                 {
                     var header = LogSegmentSummaryFile.CreateHeader(logId);
                     output.Write(header, 0, header.Length);
@@ -322,17 +315,13 @@ public sealed partial class LogWriter
                         if (ReadSummarySequence(data, pos) >= firstKept) output.Write(data, pos, entryLength);
                         pos += entryLength;
                     }
-                    output.Flush(options.Flush.FlushToDisk);
-                }
-                // Atomic; works while readers hold the file open (they share delete access).
-                File.Replace(tempFile, path, null);
+                }, options.Flush.FlushToDisk);
                 summaryFileEnd = -1;
             }
         }
         catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
         {
             OptLog.WARNING()?.Build($"Compacting '{path}' failed.", e);
-            TryDeleteFile(tempFile);
         }
     }
 

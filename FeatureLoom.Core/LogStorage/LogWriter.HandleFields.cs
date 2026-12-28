@@ -120,7 +120,7 @@ public sealed partial class LogWriter
         {
             var data = new byte[length];
             handleTableStream.Position = 0;
-            valid = ReadExactly(handleTableStream, data, data.Length) &&
+            valid = LogFileIO.TryReadExactly(handleTableStream, data, data.Length) &&
                 LogHandleTableFile.TryParseHeader(data, data.Length, out Guid tableLogId) && tableLogId == logId;
             if (valid)
             {
@@ -265,7 +265,7 @@ public sealed partial class LogWriter
         if (length <= 0 || length > int.MaxValue) return null;
         var data = new byte[length];
         segment.Position = position;
-        if (!ReadExactly(segment, data, data.Length)) return null;
+        if (!LogFileIO.TryReadExactly(segment, data, data.Length)) return null;
         Array.Clear(sources, 0, sources.Length);
         var record = new LogRecord { FieldSources = sources };
         if (LogBinaryRecordFraming.TryRead(segmentSchema, data, 0, data.Length, ref record) != LogRecordReadStatus.Ok) return null;

@@ -44,7 +44,7 @@ public sealed partial class LogWriter
         while (remaining > 0)
         {
             int entries = (int)Math.Min(chunkEntries, remaining);
-            if (!ReadExactly(zoneMapStream, chunk, entries * entrySize)) return null;
+            if (!LogFileIO.TryReadExactly(zoneMapStream, chunk, entries * entrySize)) return null;
             for (int i = 0; i < entries; i++)
             {
                 if (!LogZoneMap.IsValidEntry(chunk, i * entrySize, entrySize)) return null;
@@ -96,7 +96,7 @@ public sealed partial class LogWriter
         {
             var data = new byte[length];
             stream.Position = 0;
-            if (ReadExactly(stream, data, data.Length) && LogSegmentSummaryFile.TryParseHeader(data, data.Length, out var fileLogId) && fileLogId == logId)
+            if (LogFileIO.TryReadExactly(stream, data, data.Length) && LogSegmentSummaryFile.TryParseHeader(data, data.Length, out var fileLogId) && fileLogId == logId)
             {
                 int pos = LogSegmentSummaryFile.HeaderSize;
                 int entryLength;
@@ -124,24 +124,19 @@ public sealed partial class LogWriter
             try
             {
                 byte[] entry = null;
-                using (var stream = new FileStream(SummaryFilePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 1))
+                var data = LogFileIO.ReadShared(SummaryFilePath);
+                if (!LogSegmentSummaryFile.TryParseHeader(data, data.Length, out var fileLogId) || fileLogId != logId) return;
+                int pos = LogSegmentSummaryFile.HeaderSize;
+                int entryLength;
+                while ((entryLength = LogSegmentSummaryFile.GetValidEntryLength(data, pos, data.Length - pos)) > 0)
                 {
-                    long length = stream.Length;
-                    if (length > int.MaxValue) return;
-                    var data = new byte[length];
-                    if (!ReadExactly(stream, data, data.Length) || !LogSegmentSummaryFile.TryParseHeader(data, data.Length, out var fileLogId) || fileLogId != logId) return;
-                    int pos = LogSegmentSummaryFile.HeaderSize;
-                    int entryLength;
-                    while ((entryLength = LogSegmentSummaryFile.GetValidEntryLength(data, pos, data.Length - pos)) > 0)
+                    if (LogSegmentSummaryFile.ReadEntrySequence(data, pos) == sequence)
                     {
-                        if (LogSegmentSummaryFile.ReadEntrySequence(data, pos) == sequence)
-                        {
-                            entry = LogSegmentSummaryFile.ReadEntryIndexLength(data, pos) == oldLength
-                                ? LogSegmentSummaryFile.WithIndexLength(data, pos, entryLength, newLength)
-                                : null;
-                        }
-                        pos += entryLength;
+                        entry = LogSegmentSummaryFile.ReadEntryIndexLength(data, pos) == oldLength
+                            ? LogSegmentSummaryFile.WithIndexLength(data, pos, entryLength, newLength)
+                            : null;
                     }
+                    pos += entryLength;
                 }
                 if (entry != null) WriteSegmentSummaryEntry(entry);
             }

@@ -216,9 +216,17 @@ public sealed class LogPayloadTypeMap
         string path = Path.Combine(directory, FileName);
         if (!File.Exists(path))
         {
-            string tempPath = path + ".tmp";
-            File.WriteAllBytes(tempPath, ToBytes());
-            File.Move(tempPath, path);
+            var data = ToBytes();
+            try
+            {
+                AtomicFile.Write(path, data);
+            }
+            catch
+            {
+                // ToBytes reset it, but the entries are not persisted yet.
+                IsDirty = true;
+                throw;
+            }
             return;
         }
 

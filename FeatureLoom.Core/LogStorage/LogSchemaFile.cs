@@ -74,15 +74,11 @@ public static class LogSchemaFile
     }
 
     /// <summary>
-    /// Writes the schema to <paramref name="directory"/> via a temp file and replace, so a crash never leaves a torn file.
+    /// Writes the schema to <paramref name="directory"/> atomically (see <see cref="AtomicFile"/>), so a crash never leaves a torn file.
     /// Must happen before the first entry of a segment using a new schema is written.
     /// </summary>
     public static void Write(string directory, LogIndexSchema schema, Guid logId)
     {
-        string path = Path.Combine(directory, FileName);
-        string tempPath = path + ".tmp";
-        File.WriteAllBytes(tempPath, ToBytes(schema, logId));
-        if (File.Exists(path)) File.Replace(tempPath, path, null);
-        else File.Move(tempPath, path);
+        AtomicFile.Write(Path.Combine(directory, FileName), ToBytes(schema, logId));
     }
 }

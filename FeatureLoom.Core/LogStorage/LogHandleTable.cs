@@ -322,14 +322,14 @@ internal sealed class LogHandleTableCache : IDisposable
             long length = stream.Length;
             var headerBytes = new byte[LogHandleTableFile.HeaderSize];
             stream.Position = 0;
-            if (length < headerBytes.Length || ReadAtMost(stream, headerBytes, headerBytes.Length) != headerBytes.Length ||
+            if (length < headerBytes.Length || !LogFileIO.TryReadExactly(stream, headerBytes, headerBytes.Length) ||
                 !LogHandleTableFile.TryParseHeader(headerBytes, headerBytes.Length, out _))
             {
                 Reset();
                 return;
             }
             // A different header (new file id) means the file was recreated; a shorter file means it was rewritten.
-            if (header == null || !AreEqual(header, headerBytes) || length < offset)
+            if (header == null || !LogFileIO.BytesEqual(header, headerBytes) || length < offset)
             {
                 table = new LogHandleTable();
                 header = headerBytes;
@@ -339,7 +339,7 @@ internal sealed class LogHandleTableCache : IDisposable
             if (available <= 0 || available > int.MaxValue) return;
             var data = new byte[available];
             stream.Position = offset;
-            int read = ReadAtMost(stream, data, data.Length);
+            int read = LogFileIO.ReadAtMost(stream, data, data.Length);
             // Stops at a torn (concurrently written) entry; it is completed by a later refresh.
             offset += table.Load(data, 0, read);
         }
@@ -361,27 +361,5 @@ internal sealed class LogHandleTableCache : IDisposable
         stream?.Dispose();
         stream = null;
         Reset();
-    }
-
-    private static bool AreEqual(byte[] a, byte[] b)
-    {
-        if (a.Length != b.Length) return false;
-        for (int i = 0; i < a.Length; i++)
-        {
-            if (a[i] != b[i]) return false;
-        }
-        return true;
-    }
-
-    private static int ReadAtMost(Stream stream, byte[] buffer, int count)
-    {
-        int read = 0;
-        while (read < count)
-        {
-            int n = stream.Read(buffer, read, count - read);
-            if (n <= 0) break;
-            read += n;
-        }
-        return read;
     }
 }

@@ -101,11 +101,14 @@ public sealed class LogIndexFileHeader
 
     /// <summary>Reads a header from the start of <paramref name="stream"/>.</summary>
     /// <exception cref="InvalidDataException">The header is truncated, corrupt or of an unsupported version.</exception>
-    public static LogIndexFileHeader Read(Stream stream)
+    public static LogIndexFileHeader Read(Stream stream) => Read(stream, null);
+
+    /// <summary>Like <see cref="Read(Stream)"/>, but takes the schema instance from <paramref name="schemas"/> (if not null).</summary>
+    internal static LogIndexFileHeader Read(Stream stream, LogSchemaCache schemas)
     {
         if (stream == null) throw new ArgumentNullException(nameof(stream));
         var prefix = new byte[10];
-        ReadExactly(stream, prefix, 0, prefix.Length);
+        if (!LogFileIO.TryReadExactly(stream, prefix, prefix.Length)) throw new InvalidDataException("Index header is truncated.");
         if (LittleEndian.ReadUInt32(prefix, 0) != Magic) throw new InvalidDataException("Not a log index file (magic mismatch).");
         ushort version = LittleEndian.ReadUInt16(prefix, 4);
         if (version != CurrentVersion) throw new InvalidDataException($"Unsupported index file version {version}.");
@@ -114,13 +117,17 @@ public sealed class LogIndexFileHeader
 
         var buffer = new byte[size];
         Array.Copy(prefix, buffer, prefix.Length);
-        ReadExactly(stream, buffer, prefix.Length, buffer.Length - prefix.Length);
-        return Parse(buffer);
+        int rest = buffer.Length - prefix.Length;
+        if (LogFileIO.ReadAtMost(stream, buffer, prefix.Length, rest) != rest) throw new InvalidDataException("Index header is truncated.");
+        return Parse(buffer, schemas);
     }
 
     /// <summary>Parses a serialized header.</summary>
     /// <exception cref="InvalidDataException">The header is truncated, corrupt or of an unsupported version.</exception>
-    public static LogIndexFileHeader Parse(byte[] buffer)
+    public static LogIndexFileHeader Parse(byte[] buffer) => Parse(buffer, null);
+
+    /// <summary>Like <see cref="Parse(byte[])"/>, but takes the schema instance from <paramref name="schemas"/> (if not null).</summary>
+    internal static LogIndexFileHeader Parse(byte[] buffer, LogSchemaCache schemas)
     {
         if (buffer == null) throw new ArgumentNullException(nameof(buffer));
         if (buffer.Length < FixedSize + 4) throw new InvalidDataException("Index header is truncated.");
@@ -140,22 +147,10 @@ public sealed class LogIndexFileHeader
         uint seq = LittleEndian.ReadUInt32(buffer, pos); pos += 4;
         long baseTicks = (long)LittleEndian.ReadUInt64(buffer, pos); pos += 8;
         if (baseTicks < DateTime.MinValue.Ticks || baseTicks > DateTime.MaxValue.Ticks) throw new InvalidDataException("Index header contains an invalid base time.");
-        var schema = LogIndexSchemaCodec.Read(buffer, ref pos, crcPos);
-        if (pos != crcPos) throw new InvalidDataException("Index header size mismatch.");
+        var schema = (schemas ?? new LogSchemaCache()).Get(buffer, pos, crcPos - pos);
         return new LogIndexFileHeader(schema, seq, new DateTime(baseTicks, DateTimeKind.Utc), (settings & SecureDeleteSetting) != 0, new Guid(idBytes), version)
         {
             CompressedRecords = (settings & CompressedRecordsSetting) != 0,
         };
-    }
-
-    private static void ReadExactly(Stream stream, byte[] buffer, int offset, int count)
-    {
-        while (count > 0)
-        {
-            int read = stream.Read(buffer, offset, count);
-            if (read <= 0) throw new InvalidDataException("Index header is truncated.");
-            offset += read;
-            count -= read;
-        }
     }
 }

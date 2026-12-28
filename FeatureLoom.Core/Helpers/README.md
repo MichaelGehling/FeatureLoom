@@ -105,6 +105,10 @@ If you are unsure where to start, jump to the feature group that matches your us
 - `EncodableStringWriter`: `StringWriter` with explicit encoding exposure.
 - `RandomGenerator`: Thread-local pseudo-random plus optional crypto-random helpers.
 
+### Files
+
+- `AtomicFile`: Creates or replaces files atomically (temp file, optional flush to disk, rename).
+
 ### Workflow and Test Helpers
 
 - `UndoRedo + UndoRedo.Transaction`: In-memory undo/redo with transaction grouping and async support.
@@ -130,6 +134,19 @@ args.TryGetFirstByKey<int>("retry", out var retryCount);
 ```csharp
 var args = new ArgsHelper(new[] { "-name=Teddy", "-tags", "blue", "green" });
 IEnumerable<string> tags = args.GetAllAfterKey("tags");
+```
+
+### AtomicFile
+
+- Purpose: Create or replace a file so that others see either the old or the new content, also after a crash.
+- Benefit vs usual approach: Handles the temp file, flush, replace-or-move and cleanup on failure, which `File.WriteAllBytes` doesn't.
+- Main options:
+  `flushToDisk` (default true) protects against power loss; the callback variant can validate its output before the file is replaced.
+- Key APIs: `Write(path, data)`, `Write(path, stream => ...)`, `Replace(tempFile, path)`.
+
+```csharp
+AtomicFile.Write("settings.bin", data);
+AtomicFile.Write("export.csv", stream => WriteRows(stream), flushToDisk: false);
 ```
 
 ### Box<T> and IBox

@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using FeatureLoom.Helpers;
 using FeatureLoom.Logging;
 
 namespace FeatureLoom.LogStorage;
@@ -49,12 +50,7 @@ public sealed partial class LogWriter
     {
         try
         {
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1);
-            long length = maxLength < 0 ? stream.Length : Math.Min(maxLength, stream.Length);
-            if (length > int.MaxValue) throw new IOException($"'{path}' is too large to be copied.");
-            var data = new byte[length];
-            if (!ReadExactly(stream, data, data.Length)) throw new IOException($"'{path}' was truncated while it was read.");
-            return data;
+            return LogFileIO.ReadShared(path, maxLength);
         }
         catch (FileNotFoundException)
         {
@@ -84,39 +80,13 @@ public sealed partial class LogWriter
         WriteFileIfChanged(Path.Combine(archive, LogHandleTableFile.FileName), metadata.HandleTable);
     }
 
-    /// <summary>Replaces a file atomically (temp file, flushed to disk, then replace), unless it already has the content.</summary>
+    /// <summary>Replaces a file atomically, unless it already has the content.</summary>
     private static void WriteFileIfChanged(string path, byte[] data)
     {
         if (data == null) return;
         var existing = ReadSharedFile(path, -1);
-        if (existing != null && BytesEqual(existing, data)) return;
-        string tempFile = path + LogCompressedSegment.TempExtension;
-        try
-        {
-            using (var output = new FileStream(tempFile, FileMode.Create, FileAccess.Write, FileShare.None, 1))
-            {
-                output.Write(data, 0, data.Length);
-                output.Flush(true);
-            }
-            // Works while readers hold the file open (they share delete access).
-            if (existing != null) File.Replace(tempFile, path, null);
-            else File.Move(tempFile, path);
-        }
-        catch
-        {
-            TryDeleteFile(tempFile);
-            throw;
-        }
-    }
-
-    private static bool BytesEqual(byte[] a, byte[] b)
-    {
-        if (a.Length != b.Length) return false;
-        for (int i = 0; i < a.Length; i++)
-        {
-            if (a[i] != b[i]) return false;
-        }
-        return true;
+        if (existing != null && LogFileIO.BytesEqual(existing, data)) return;
+        AtomicFile.Write(path, data);
     }
 
     private static string GetArchivePath(string archive, string file) => Path.Combine(archive, Path.GetFileName(file));

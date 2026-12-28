@@ -1,5 +1,6 @@
 using System;
 using System.Globalization;
+using System.IO;
 
 namespace FeatureLoom.LogStorage;
 
@@ -35,6 +36,13 @@ public static class LogSegmentFiles
     /// <summary>Search pattern matching the index file of one segment.</summary>
     public static string GetIndexSearchPattern(uint segmentSequence) =>
         Prefix + "." + segmentSequence.ToString("D10", CultureInfo.InvariantCulture) + ".*" + IndexExtension;
+
+    /// <summary>Returns the path of the index file of a segment; null if there is none or if it is ambiguous. The folder must exist.</summary>
+    internal static string FindIndexFile(string directory, uint segmentSequence)
+    {
+        var files = Directory.GetFiles(directory, GetIndexSearchPattern(segmentSequence));
+        return files.Length == 1 ? files[0] : null;
+    }
 
     /// <summary>Search pattern matching all files of all segments (data, index, zone map, compressed and temporary files).</summary>
     internal const string AllFilesSearchPattern = Prefix + ".*";
