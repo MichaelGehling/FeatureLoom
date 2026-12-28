@@ -19,6 +19,12 @@ public static class LogSegmentFiles
     /// <summary>Extension of index files.</summary>
     public const string IndexExtension = ".idx";
 
+    /// <summary>
+    /// Extension appended to the name of a damaged index file that was kept as a copy when the <see cref="LogWriter"/> rebuilt the index.
+    /// It isn't used anymore and may be deleted.
+    /// </summary>
+    public const string DamagedExtension = ".damaged";
+
     /// <summary>Extension of the optional zone map files (block summaries of the index, see <see cref="LogZoneMap"/>).</summary>
     public const string ZoneMapExtension = ".zmp";
 

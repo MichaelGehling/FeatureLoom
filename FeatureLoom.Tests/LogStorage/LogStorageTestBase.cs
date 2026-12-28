@@ -71,6 +71,25 @@ public abstract class LogStorageTestBase : IDisposable
         return false;
     }
 
+    /// <summary> Changes the last byte of the (unique) text in a file, so the checksum of the record containing it fails. </summary>
+    protected static void CorruptText(string file, string text)
+    {
+        var data = File.ReadAllBytes(file);
+        var pattern = Encoding.UTF8.GetBytes(text);
+        int found = -1;
+        for (int i = 0; i + pattern.Length <= data.Length; i++)
+        {
+            int j = 0;
+            while (j < pattern.Length && data[i + j] == pattern[j]) j++;
+            if (j < pattern.Length) continue;
+            Assert.Equal(-1, found);
+            found = i;
+        }
+        Assert.NotEqual(-1, found);
+        data[found + pattern.Length - 1] ^= 1;
+        File.WriteAllBytes(file, data);
+    }
+
     /// <summary> Waits until background work reached the condition; fails after 20 seconds. </summary>
     protected static async Task WaitUntil(Func<bool> condition)
     {

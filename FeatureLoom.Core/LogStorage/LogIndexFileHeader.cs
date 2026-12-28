@@ -119,15 +119,23 @@ public sealed class LogIndexFileHeader
         return Parse(buffer);
     }
 
-    /// <summary>True if the file ends within the header. Other damages are not detected (see <see cref="Read"/>).</summary>
-    internal static bool IsTruncated(Stream stream)
+    /// <summary>
+    /// True if the file starts with a damaged header: truncated, overwritten or with a wrong checksum. False for valid headers and for headers of
+    /// another format version, which must not be replaced.
+    /// </summary>
+    internal static bool IsDamaged(Stream stream)
     {
         var prefix = new byte[10];
         stream.Position = 0;
         if (!LogFileIO.TryReadExactly(stream, prefix, prefix.Length)) return true;
-        if (LittleEndian.ReadUInt32(prefix, 0) != Magic) return false;
+        if (LittleEndian.ReadUInt32(prefix, 0) != Magic) return true;
+        if (LittleEndian.ReadUInt16(prefix, 4) != CurrentVersion) return false;
         uint size = LittleEndian.ReadUInt32(prefix, 6);
-        return size <= MaxSize && stream.Length < size;
+        if (size < FixedSize + 4 || size > MaxSize || size > stream.Length) return true;
+        var buffer = new byte[size];
+        stream.Position = 0;
+        if (!LogFileIO.TryReadExactly(stream, buffer, buffer.Length)) return true;
+        return Crc32.Compute(buffer, 0, buffer.Length - 4) != LittleEndian.ReadUInt32(buffer, buffer.Length - 4);
     }
 
     /// <summary>Parses a serialized header.</summary>

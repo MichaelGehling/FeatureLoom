@@ -28,7 +28,7 @@ An embedded, zero-install log store for applications where a server-based soluti
 | D7 | Durability: batched flush with a configurable policy (max entries / max delay / explicit FlushAsync) | Balances throughput and safety. |
 | D8 | Use `.ConfiguredAwait()`; no new external dependencies; `#if NETSTANDARD2_0` only where needed | Follows the repo rules. |
 | D9 | Segment lifecycle policy: rotation (max age, soft max size), optional compression (after age or N newer segments), retention/deletion (max age, max total size, max segment count) | User requirement; all limits configurable and optional. |
-| D10 | Query API offers both: a batch API (`Task<LogBatch<T>> ReadBatchAsync(query, continuation)`) on all targets, plus `IAsyncEnumerable<LogEntry<T>>` where available (netstandard2.1, net8+), implemented on top of the batch API and conditionally compiled | One core implementation; no extra package for net48/netstandard2.0. |
+| D10 | Query API offers both: a batch API (`Task<LogBatch<T>> ReadBatchAsync(query, continuation)`) on all targets, plus `IAsyncEnumerable<LogEntry<T>>` where available (netstandard2.1, net8+), conditionally compiled; both use the same scan | One core implementation; no extra package for net48/netstandard2.0. |
 | D11 | Performance and allocations are primary design goals: zero-allocation steady-state hot paths, pooled buffers, batched IO, benchmarks with `MemoryDiagnoser` as acceptance criterion | Storage is infrastructure on hot paths; waste multiplies. |
 
 ## Phases

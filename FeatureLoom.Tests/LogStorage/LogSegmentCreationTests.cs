@@ -21,18 +21,19 @@ public class LogSegmentCreationTests : LogStorageTestBase
         public int Level { get; set; }
     }
 
-    private static LogIndexSchema CreateSchema() => new LogIndexSchema(fields: new[] { new LogFieldDefinition("level", LogFieldKind.Raw, 4) }, typeIdSize: 1);
+    private static LogIndexSchema CreateSchema(LogHeaderMode headerMode = LogHeaderMode.Full) =>
+        new LogIndexSchema(fields: new[] { new LogFieldDefinition("level", LogFieldKind.Raw, 4) }, typeIdSize: 1, headerMode: headerMode);
 
-    private LogPayloadTypeRegistry CreateRegistry()
+    private LogPayloadTypeRegistry CreateRegistry(LogHeaderMode headerMode = LogHeaderMode.Full)
     {
-        var registry = new LogPayloadTypeRegistry(CreateSchema(), LogPayloadTypeMap.Load(directory));
+        var registry = new LogPayloadTypeRegistry(CreateSchema(headerMode), LogPayloadTypeMap.Load(directory));
         registry.Register(new LogPayloadType<Msg>(name: "msg").Timestamp(m => m.Time).Field("level", m => (ulong)m.Level));
         return registry;
     }
 
-    private LogWriter CreateWriter()
+    private LogWriter CreateWriter(LogHeaderMode headerMode = LogHeaderMode.Full)
     {
-        var registry = CreateRegistry();
+        var registry = CreateRegistry(headerMode);
         return new LogWriter(new LogStorageOptions { Directory = directory, Schema = registry.Schema }, registry);
     }
 
@@ -137,14 +138,15 @@ public class LogSegmentCreationTests : LogStorageTestBase
         Assert.Equal(new[] { 1, 2, 3 }, Levels(reader));
     }
 
+    // Without full record headers, the index can't be rebuilt from the segment file (see LogIndexRebuildTests).
     [Fact]
     public void Writer_KeepsDataOfSegmentWithIncompleteIndexHeader()
     {
-        using (var writer = CreateWriter()) writer.Append(new Msg { Time = T0, Level = 1 });
+        using (var writer = CreateWriter(LogHeaderMode.Minimal)) writer.Append(new Msg { Time = T0, Level = 1 });
         var data = File.ReadAllBytes(SegmentFile(1));
         Truncate(IndexFile(1), 20);
 
-        Assert.Throws<InvalidDataException>(() => CreateWriter());
+        Assert.Throws<InvalidDataException>(() => CreateWriter(LogHeaderMode.Minimal));
         Assert.Equal(data, File.ReadAllBytes(SegmentFile(1)));
         Assert.Equal(20, new FileInfo(IndexFile(1)).Length);
     }

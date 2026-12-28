@@ -21,6 +21,8 @@ public sealed partial class LogWriter
     private Dictionary<LogKey, LogKeyRange> activeKeys;
     // Covered sequence of keys.state. Guarded by maintenanceLock.
     private uint keyStateCovered;
+    // Newest segment with values in keys.retired; null = not determined yet. Guarded by maintenanceLock.
+    private uint? newestRetiredSegment;
     // LogKeyStatePolicy.MaxAge in ticks (0 = none).
     private long keyMaxAgeTicks;
 
@@ -34,6 +36,7 @@ public sealed partial class LogWriter
         keyConfig.Validate(schema);
         var maxAge = options.KeyState.MaxAge;
         if (maxAge.HasValue && maxAge.Value <= TimeSpan.Zero) throw new ArgumentException($"{nameof(LogKeyStatePolicy)}.{nameof(LogKeyStatePolicy.MaxAge)} must be positive.", "options");
+        if (options.KeyState.MaxRetiredValues < 0) throw new ArgumentException($"{nameof(LogKeyStatePolicy)}.{nameof(LogKeyStatePolicy.MaxRetiredValues)} must not be negative.", "options");
         keyMaxAgeTicks = maxAge?.Ticks ?? 0;
         writerKeyMapping = LogKeyMapping.TryCreate(schema, keyConfig);
         activeKeys = new Dictionary<LogKey, LogKeyRange>();
@@ -252,7 +255,8 @@ public sealed partial class LogWriter
     /// <summary>
     /// Copies the latest undeleted value of each key of a closed segment into <c>keys.retired</c> before retention removes the segment.
     /// Keys whose latest value is a drop entry lose their retired value instead; with <see cref="LogKeyStatePolicy.MaxAge"/>, retired
-    /// values expired for every time after the segment are removed. Must be called under maintenanceLock and deleteLock.
+    /// values expired for every time after the segment are removed; <see cref="LogKeyStatePolicy.MaxRetiredValues"/> is applied last.
+    /// Must be called under maintenanceLock and deleteLock.
     /// </summary>
     /// <exception cref="InvalidOperationException">The segment is not merged into the key state yet (the merge failed); it is kept.</exception>
     private void RetireKeyValues(SegmentFileSet segment)
@@ -263,6 +267,8 @@ public sealed partial class LogWriter
 
         var retired = LogRetiredValuesFile.TryParse(LogFileIO.TryReadShared(RetiredValuesPath));
         if (retired == null || retired.LogId != logId || !keyConfig.Equals(retired.Config)) retired = new LogRetiredValuesFile { LogId = logId, Config = keyConfig };
+        // Set before writing: from then on, deletes in the segment must reach the copies, also if removing the segment fails.
+        newestRetiredSegment = Math.Max(segment.Sequence, newestRetiredSegment ?? GetNewestSegment(retired));
         // Newest keyed entry of the segment: all entries of the remaining log are at least as new.
         long boundary = 0;
         using (var index = LogIndexFile.Open(segment.IndexFile, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1))
@@ -276,6 +282,8 @@ public sealed partial class LogWriter
             {
                 boundary = Math.Max(boundary, pair.Value.LastTicks);
                 uint entryIndex = pair.Value.LastIndex;
+                // Newer value of a segment removed before: this segment was archived and moved back.
+                if (retired.Entries.TryGetValue(pair.Key, out var existing) && existing.Id.SegmentSequence > segment.Sequence) continue;
                 bool hasNext = entryIndex + 1 < index.Count;
                 index.ReadRecords(entryIndex, hasNext ? 2 : 1, records);
                 if ((LogIndexRecordCodec.ReadFlags(segmentSchema, records, 0) & LogReservedFlags.KeyDropped) != 0)
@@ -312,7 +320,40 @@ public sealed partial class LogWriter
             }
             foreach (var key in expired) retired.Entries.Remove(key);
         }
+        if (options.KeyState.MaxRetiredValues.HasValue) LimitRetiredValues(retired.Entries, options.KeyState.MaxRetiredValues.Value);
         AtomicFile.Write(RetiredValuesPath, retired.ToBytes());
+    }
+
+    private static uint GetNewestSegment(LogRetiredValuesFile retired)
+    {
+        uint newest = 0;
+        foreach (var value in retired.Entries.Values) newest = Math.Max(newest, value.Id.SegmentSequence);
+        return newest;
+    }
+
+    /// <summary>
+    /// True if <c>keys.retired</c> may hold values of an existing segment: its removal failed or was interrupted after its values were
+    /// retired, or it was archived and moved back. Must be called under maintenanceLock.
+    /// </summary>
+    private bool MayHaveRetiredValues(uint sequence)
+    {
+        if (keyConfig == null) return false;
+        if (newestRetiredSegment == null)
+        {
+            var retired = LogRetiredValuesFile.TryParse(LogFileIO.TryReadShared(RetiredValuesPath));
+            newestRetiredSegment = retired == null ? 0 : GetNewestSegment(retired);
+        }
+        return sequence <= newestRetiredSegment.Value;
+    }
+
+    // Removes deleted values first (queries treat them like missing ones), then the ones with the oldest entries.
+    private static void LimitRetiredValues(Dictionary<LogKey, LogRetiredValue> entries, int max)
+    {
+        int excess = entries.Count - max;
+        if (excess <= 0) return;
+        var ordered = new List<KeyValuePair<LogKey, LogRetiredValue>>(entries);
+        ordered.Sort((a, b) => a.Value.Deleted != b.Value.Deleted ? (a.Value.Deleted ? -1 : 1) : a.Value.Id.CompareTo(b.Value.Id));
+        for (int i = 0; i < excess; i++) entries.Remove(ordered[i].Key);
     }
 
     /// <summary>
@@ -345,34 +386,32 @@ public sealed partial class LogWriter
     }
 
     /// <summary>
-    /// Deletes a retired value by its original id (its segment was removed by retention): marks it deleted and drops its record.
+    /// Deletes retired values by their original ids: marks them deleted and drops their records.
     /// With secure delete, the old file is overwritten with zeros before it is replaced. Must be called under maintenanceLock and deleteLock.
     /// </summary>
-    private bool TryDeleteRetiredValue(LogEntryId id)
+    /// <param name="ids">Ascending ids.</param>
+    /// <returns>Number of deleted values.</returns>
+    private int DeleteRetiredValues(List<LogEntryId> ids)
     {
-        if (keyConfig == null) return false;
         string path = RetiredValuesPath;
         var retired = LogRetiredValuesFile.TryParse(LogFileIO.TryReadShared(path));
-        if (retired == null) return false;
-        LogRetiredValue value = null;
-        foreach (var candidate in retired.Entries.Values)
+        if (retired == null) return 0;
+        int deleted = 0;
+        foreach (var value in retired.Entries.Values)
         {
-            if (candidate.Id == id && !candidate.Deleted)
-            {
-                value = candidate;
-                break;
-            }
+            if (value.Deleted || ids.BinarySearch(value.Id) < 0) continue;
+            value.Deleted = true;
+            value.Record = Array.Empty<byte>();
+            ulong flags = LogIndexRecordCodec.ReadFlags(value.Schema, value.IndexRecord, 0);
+            LogIndexRecordCodec.WriteFlags(value.Schema, value.IndexRecord, 0, flags | LogReservedFlags.Deleted);
+            deleted++;
         }
-        if (value == null) return false;
-        value.Deleted = true;
-        value.Record = Array.Empty<byte>();
-        ulong flags = LogIndexRecordCodec.ReadFlags(value.Schema, value.IndexRecord, 0);
-        LogIndexRecordCodec.WriteFlags(value.Schema, value.IndexRecord, 0, flags | LogReservedFlags.Deleted);
+        if (deleted == 0) return 0;
         var data = retired.ToBytes();
         if (!options.Maintenance.SecureDelete)
         {
             AtomicFile.Write(path, data);
-            return true;
+            return deleted;
         }
         // The temp file is complete before the old file is zeroed; an interrupted replacement is completed on open (RecoverKeyStateTemp).
         string tempFile = path + LogCompressedSegment.TempExtension;
@@ -393,6 +432,6 @@ public sealed partial class LogWriter
             old.Flush(true);
         }
         AtomicFile.ReplaceExisting(tempFile, path);
-        return true;
+        return deleted;
     }
 }

@@ -65,11 +65,9 @@ public partial class LogReaderTests
             if (i == 1500 || i == 3000) await writer.RolloverAsync();
             records.Add(AppendZoneRecord(writer, i));
         }
-        for (int i = 0; i < records.Count; i += 13)
-        {
-            Assert.True(await writer.TryDeleteAsync(records[i].Id));
-            records[i].Deleted = true;
-        }
+        for (int i = 0; i < records.Count; i += 13) records[i].Deleted = true;
+        var deleted = records.Where(r => r.Deleted).Select(r => r.Id).ToList();
+        Assert.Equal(deleted.Count, await writer.TryDeleteManyAsync(deleted));
         return records;
     }
 
@@ -249,14 +247,21 @@ public partial class LogReaderTests
         int entrySize = LogZoneMap.GetEntrySize(schema);
         Assert.Equal(LogZoneMap.HeaderSize + 6 * entrySize, new FileInfo(GetZoneMapFile(1)).Length);
 
-        // Simulates a crash that lost the index tail: only 40 records survive, but the zone map still summarizes 96.
+        // Simulates a power loss that lost the tail of index and segment: only 40 records survive, but the zone map still summarizes 96.
         string indexFile = Assert.Single(Directory.GetFiles(directory, "*" + LogSegmentFiles.IndexExtension));
         long indexHeaderSize;
+        var lostRecord = new byte[schema.RecordSize];
         using (var stream = new FileStream(indexFile, FileMode.Open, FileAccess.ReadWrite))
         {
             LogIndexFileHeader.Read(stream);
             indexHeaderSize = stream.Position;
+            stream.Position += 40L * schema.RecordSize;
+            Assert.Equal(lostRecord.Length, stream.Read(lostRecord, 0, lostRecord.Length));
             stream.SetLength(indexHeaderSize + 40L * schema.RecordSize);
+        }
+        using (var stream = new FileStream(Path.ChangeExtension(indexFile, LogSegmentFiles.SegmentExtension), FileMode.Open, FileAccess.Write))
+        {
+            stream.SetLength((long)LogIndexRecordCodec.ReadPosition(schema, lostRecord, 0));
         }
         records.RemoveRange(40, 60);
 

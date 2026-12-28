@@ -49,6 +49,92 @@ public readonly struct LogEntry<T>
     }
 }
 
+/// <summary>One batch of query results (see <see cref="ILogReader.ReadBatchAsync"/>).</summary>
+public readonly struct LogBatch<T>
+{
+    /// <summary>Entries of the batch in query order; may be empty.</summary>
+    public IReadOnlyList<LogEntry<T>> Entries { get; }
+
+    /// <summary>
+    /// Position to continue at: pass it to the next call. It can be stored and used after a restart. For forward queries it is the id
+    /// of the next entry to read (inclusive), for reverse queries an exclusive upper bound.
+    /// </summary>
+    public LogEntryId Continuation { get; }
+
+    /// <summary>
+    /// False if the query range was read completely, as far as the log was filled when the batch was read. True if there may be more
+    /// entries; the next batch can still be empty.
+    /// </summary>
+    public bool HasMore { get; }
+
+    public LogBatch(IReadOnlyList<LogEntry<T>> entries, LogEntryId continuation, bool hasMore)
+    {
+        Entries = entries;
+        Continuation = continuation;
+        HasMore = hasMore;
+    }
+}
+
+/// <summary>One batch of merged query results of several logs (see <see cref="MultiLogReader.ReadBatchAsync"/>).</summary>
+public readonly struct MultiLogBatch<T>
+{
+    /// <summary>Entries of the batch, merged by timestamp; may be empty.</summary>
+    public IReadOnlyList<LogEntry<T>> Entries { get; }
+
+    /// <summary>One position per log, in the order of the readers (see <see cref="LogBatch{T}.Continuation"/>). Pass it to the next call.</summary>
+    public IReadOnlyList<LogEntryId> Continuation { get; }
+
+    /// <summary>False if the query range was read completely in all logs (see <see cref="LogBatch{T}.HasMore"/>).</summary>
+    public bool HasMore { get; }
+
+    public MultiLogBatch(IReadOnlyList<LogEntry<T>> entries, IReadOnlyList<LogEntryId> continuation, bool hasMore)
+    {
+        Entries = entries;
+        Continuation = continuation;
+        HasMore = hasMore;
+    }
+}
+
+/// <summary>Number of entries with one field value (see <see cref="LogReader.CountByFieldAsync"/>).</summary>
+public readonly struct LogFieldCount
+{
+    /// <summary>Raw value (Raw/Ascending/Descending fields); 0 for Hash/Handle fields.</summary>
+    public ulong Value { get; }
+
+    /// <summary>Source value (Hash/Handle fields; empty for null and empty sources); null for other fields.</summary>
+    public string Source { get; }
+
+    /// <summary>Number of entries.</summary>
+    public long Count { get; }
+
+    public LogFieldCount(ulong value, string source, long count)
+    {
+        Value = value;
+        Source = source;
+        Count = count;
+    }
+
+    public override string ToString() => $"{Source ?? Value.ToString()}: {Count}";
+}
+
+/// <summary>Number of entries in one time bucket (see <see cref="LogReader.CountByTimeAsync"/>).</summary>
+public readonly struct LogTimeCount
+{
+    /// <summary>Inclusive start of the bucket (UTC).</summary>
+    public DateTime Start { get; }
+
+    /// <summary>Number of entries.</summary>
+    public long Count { get; }
+
+    public LogTimeCount(DateTime start, long count)
+    {
+        Start = start;
+        Count = count;
+    }
+
+    public override string ToString() => $"{Start:O}: {Count}";
+}
+
 /// <summary>
 /// Index metadata of one entry, derived from the payload by its <see cref="LogPayloadType{T}"/>.
 /// Writer-owned scratch object: filled per append and copied into the write buffer, never exposed to callers for writing.
@@ -194,4 +280,6 @@ public sealed class LogQuery
 
     /// <summary>Maximum number of results. Null means unlimited.</summary>
     public int? Limit { get; set; }
+
+    internal LogQuery Clone() => (LogQuery)MemberwiseClone();
 }

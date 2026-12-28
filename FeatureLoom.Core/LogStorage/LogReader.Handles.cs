@@ -29,6 +29,7 @@ public sealed partial class LogReader
     private DateTime segmentListStamp;
     private bool segmentListValid;
     private long segmentListChangeVersion;
+    private long indexReplacedVersion;
     private long nextSegmentListCheckMs;
     private TimeSpan segmentListRefreshInterval = TimeSpan.FromSeconds(1);
     private static readonly DateTime MissingFileTime = DateTime.FromFileTimeUtc(0);
@@ -106,15 +107,23 @@ public sealed partial class LogReader
     /// (<see cref="TryReadAsync{T}"/>) stop serving their entries. Running reads finish first: a handle in use closes on release.
     /// Handles beyond the newest listed segment are kept: they may belong to a segment created after listing.
     /// Handles of closed segments whose uncompressed index was replaced by a compressed one (its listed length differs) are disposed too:
-    /// later deletes only reach the new file's deleted bitmap.
+    /// later deletes only reach the new file's deleted bitmap. If a writer of this process rebuilt damaged indexes, all handles are disposed.
     /// Must be called under handleLock.
     /// </summary>
     private void RetireRemovedHandles(uint[] sequences, List<KeyValuePair<uint, FileInfo>> files)
     {
+        long replacedVersion = segmentListChanges.ReplacedVersion;
+        bool replaced = replacedVersion != indexReplacedVersion;
+        indexReplacedVersion = replacedVersion;
         if (handles.Count == 0) return;
         uint newest = sequences.Length == 0 ? 0 : sequences[sequences.Length - 1];
         foreach (var pair in handles)
         {
+            if (replaced)
+            {
+                evictionList.Add(pair.Key);
+                continue;
+            }
             if (sequences.Length != 0 && pair.Key >= newest) continue;
             int i = Array.BinarySearch(sequences, pair.Key);
             if (i < 0 || IsReplacedIndex(pair.Value, files[i].Value)) evictionList.Add(pair.Key);

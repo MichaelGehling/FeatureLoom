@@ -251,14 +251,25 @@ public class LogRetentionTests : LogStorageTestBase
     {
         using (var writer = CreateWriter()) Fill(writer, 4);
         // A crash after deleting the index file of segment 1 leaves its other files. A missing index file of a later segment
-        // is no retention leftover: those files are kept.
+        // is no retention leftover: it is rebuilt.
         File.Delete(Assert.Single(SegmentFilesOf(1), f => f.EndsWith(LogSegmentFiles.IndexExtension)));
         File.Delete(Assert.Single(SegmentFilesOf(3), f => f.EndsWith(LogSegmentFiles.IndexExtension)));
         Assert.NotEmpty(SegmentFilesOf(1));
 
-        using (var writer = CreateWriter()) { }
+        using (var writer = CreateWriter(r => r.MaxSegmentCount = 10)) { }
         Assert.Equal(new uint[] { 2, 3, 4 }, FileSequences());
-        Assert.Equal(Texts(2, 2).Concat(Texts(4, 4)), await QueryTexts());
+        Assert.Equal(Texts(2, 4), await QueryTexts());
+    }
+
+    [Fact]
+    public async Task MissingIndexOfOldestSegment_IsRebuiltWithoutRetention()
+    {
+        using (var writer = CreateWriter()) Fill(writer, 4);
+        File.Delete(IndexFile(1));
+
+        using (var writer = CreateWriter()) { }
+        Assert.Equal(new uint[] { 1, 2, 3, 4 }, FileSequences());
+        Assert.Equal(Texts(1, 4), await QueryTexts());
     }
 
     [Fact]

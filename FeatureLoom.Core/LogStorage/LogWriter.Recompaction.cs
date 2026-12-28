@@ -31,20 +31,15 @@ public sealed partial class LogWriter
 
     // Called by non-secure closed-segment deletes, which hold maintenanceLock; it also guards the journal.
     // Not flushed: a lost entry only leaves a hidden record unzeroed.
-    private void AppendToCompactionJournal(LogEntryId id)
+    private void AppendToCompactionJournal(List<LogEntryId> ids)
     {
-        var bytes = new byte[8];
-        LittleEndian.WriteUInt64(bytes, 0, id.Value);
         try
         {
-            using (var journal = new FileStream(CompactionJournalPath, FileMode.Append, FileAccess.Write, FileShare.None))
-            {
-                journal.Write(bytes, 0, bytes.Length);
-            }
+            AppendToJournal(CompactionJournalPath, ids, false);
         }
         catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
         {
-            OptLog.WARNING()?.Build($"Recording deleted log entry {id} for recompaction failed; its record stays in the compressed segment.", e);
+            OptLog.WARNING()?.Build($"Recording {ids.Count} deleted entries of log segment {ids[0].SegmentSequence} for recompaction failed; their records stay in the compressed segment.", e);
         }
     }
 
@@ -190,8 +185,6 @@ public sealed partial class LogWriter
             File.Delete(path);
             return;
         }
-        var bytes = new byte[entries.Count * 8];
-        for (int i = 0; i < entries.Count; i++) LittleEndian.WriteUInt64(bytes, i * 8, entries[i].Value);
-        File.WriteAllBytes(path, bytes);
+        File.WriteAllBytes(path, ToJournalBytes(entries));
     }
 }

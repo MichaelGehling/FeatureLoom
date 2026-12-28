@@ -30,10 +30,13 @@ Goal: with `LogMaintenancePolicy.SecureDelete`, deleting an entry overwrites its
 4. ✅ `LogReader`: skip deleted entries of secure-delete segments when reading records.
 5. ✅ Docs: `FileFormats.md`, `LogReservedFlags.Deleted`, `LogMaintenancePolicy.SecureDelete`, writer remarks.
 6. ✅ Tests: `LogSecureDeleteTests` (all header modes, active and closed segments, recovery after the length prefix, journal replay, closed segment upgrade, non-secure unchanged, include-deleted queries).
+7. ✅ Batch delete `LogWriter.TryDeleteManyAsync` (secure or not): one pass per segment, single deletes use the same code. Active segment first, then closed segments one by one with the locks released in between, then retired values. Not atomic across segments.
+8. ✅ Fixed: a delete that failed after setting its flags leaves its journal, but the next successful delete removed it, so the record was never zeroed. Now the journal is kept until the next open. The replay works per segment and still zeroes records in intact blocks if another block is damaged.
 
 ## Results
 - 15 tests in `LogSecureDeleteTests`. Mutation check: 12 of 12 mutations caught (reader skip, kept length bytes, CRC zeroing, journal replay and its guards for active and closed segments, closed segment upgrade incl. its last record, zeroing in active and closed segments).
-- Delete cost: secure deletes add a journal file create/append/delete and one segment write; deletes are rare, not benchmarked.
+- Delete cost (net11, three repetitions, 100 of 20,000 entries of one closed segment, single calls / one batch): not secure 0.9 to 1.1 s / 2 to 3 ms, secure 1.1 s / 5 ms, secure and compressed 2.4 s / 26 to 41 ms.
+- Tests for the batch delete and the journal: `LogDeleteManyTests`; `LogCrashRecoveryTests` deletes in batches as well.
 
 ## Limitations
 - Readers that cached a closed segment's header before its upgrade still see the old setting; in `None` mode they could decode zeros when deleted entries are explicitly included. Only relevant for queries with `ExcludedFlags` not containing `Deleted`.

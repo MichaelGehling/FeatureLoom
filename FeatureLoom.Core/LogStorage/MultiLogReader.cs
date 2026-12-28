@@ -27,6 +27,81 @@ public sealed class MultiLogReader
 		}
 	}
 
+	private const int MinBatchSizePerLog = 16;
+
+	/// <summary>
+	/// Reads the next batch of entries of payload type <typeparamref name="T"/> from all logs, merged by timestamp.
+	/// Start without <paramref name="continuation"/>, then pass <see cref="MultiLogBatch{T}.Continuation"/> of the previous batch
+	/// together with the same query.
+	/// </summary>
+	/// <remarks>
+	/// Works like <see cref="ILogReader.ReadBatchAsync"/> with one position per log. Entries that a log gets later with an older timestamp
+	/// than those already returned are not lost, but appear in a later batch, so the order is only guaranteed within a batch then.
+	/// Every batch starts new reads in all logs: with many logs, use large batches (or a stream where available).
+	/// </remarks>
+	/// <param name="query">Filter criteria; not modified. <see cref="LogQuery.Limit"/> is the maximum batch size (default: 1000).</param>
+	/// <param name="continuation">Positions returned by the previous batch; null for the first one.</param>
+	/// <param name="cancellationToken">Cancels the call.</param>
+	/// <exception cref="ArgumentException"><see cref="LogQuery.Limit"/> is not positive, or the number of positions differs from the number of logs.</exception>
+	public async Task<MultiLogBatch<T>> ReadBatchAsync<T>(LogQuery query, IReadOnlyList<LogEntryId> continuation = null, CancellationToken cancellationToken = default)
+	{
+		int batchSize = LogReader.GetBatchSize(query);
+		if (continuation != null && continuation.Count != readers.Length) throw new ArgumentException("One position per log is required.", nameof(continuation));
+		if (readers.Length == 0) return new MultiLogBatch<T>(Array.Empty<LogEntry<T>>(), Array.Empty<LogEntryId>(), false);
+
+		var logQuery = query?.Clone() ?? new LogQuery();
+		bool reverse = logQuery.Reverse;
+		// Entries read but not needed are read again by the next call, so each log only provides its share at a time.
+		int share = Math.Min(batchSize, Math.Max(MinBatchSizePerLog, batchSize / readers.Length));
+		var batches = new LogBatch<T>[readers.Length];
+		var consumed = new int[readers.Length];
+		for (int i = 0; i < readers.Length; i++)
+		{
+			logQuery.Limit = share;
+			batches[i] = await readers[i].ReadBatchAsync<T>(logQuery, continuation?[i], cancellationToken).ConfiguredAwait();
+		}
+
+		var merged = new List<LogEntry<T>>();
+		while (merged.Count < batchSize)
+		{
+			int best = -1;
+			for (int i = 0; i < batches.Length; i++)
+			{
+				// The next entry of every log must be known to pick the first one.
+				while (consumed[i] == batches[i].Entries.Count && batches[i].HasMore)
+				{
+					logQuery.Limit = Math.Min(share, batchSize - merged.Count);
+					batches[i] = await readers[i].ReadBatchAsync<T>(logQuery, batches[i].Continuation, cancellationToken).ConfiguredAwait();
+					consumed[i] = 0;
+				}
+				if (consumed[i] == batches[i].Entries.Count) continue;
+				if (best < 0) { best = i; continue; }
+				var candidate = batches[i].Entries[consumed[i]].Info.Timestamp;
+				var current = batches[best].Entries[consumed[best]].Info.Timestamp;
+				if (reverse ? candidate > current : candidate < current) best = i;
+			}
+			if (best < 0) break;
+			merged.Add(batches[best].Entries[consumed[best]++]);
+		}
+
+		bool hasMore = false;
+		var positions = new LogEntryId[readers.Length];
+		for (int i = 0; i < batches.Length; i++)
+		{
+			if (consumed[i] == batches[i].Entries.Count)
+			{
+				positions[i] = batches[i].Continuation;
+				hasMore |= batches[i].HasMore;
+				continue;
+			}
+			// Continue with the first entry not consumed (reverse positions are exclusive).
+			var next = batches[i].Entries[consumed[i]].Info.Id;
+			positions[i] = reverse ? new LogEntryId(next.Value + 1) : next;
+			hasMore = true;
+		}
+		return new MultiLogBatch<T>(merged, positions, hasMore);
+	}
+
 	/// <summary>Queries all logs for entries of payload type <typeparamref name="T"/> and merges results by timestamp.</summary>
 	public async Task<IReadOnlyList<LogEntry<T>>> QueryAsync<T>(LogQuery query, CancellationToken cancellationToken = default)
 	{

@@ -110,6 +110,12 @@ public sealed partial class LogWriter
     private void OpenHandleTable(string activeIndexFile)
     {
         if (handleFields.Length == 0) return;
+        if (handleTableStream != null)
+        {
+            // Opened before to repair index files; the active segment may have been one of them.
+            if (activeIndexFile != null) RepairHandleTable(new[] { activeIndexFile });
+            return;
+        }
         string path = Path.Combine(directory, LogHandleTableFile.FileName);
         handleTableStream = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read, 4096);
         handleTable = new LogHandleTable();
@@ -261,7 +267,7 @@ public sealed partial class LogWriter
     private static string TryReadSource(Stream segment, LogIndexSchema segmentSchema, long position, int fieldIndex, string[] sources)
     {
         if (!segmentSchema.HasFullHeader) return null;
-        long length = ReadRecordLength(segment, segmentSchema.HeaderMode, position, segment.Length);
+        long length = ReadRecordLength(segment, segmentSchema, position, segment.Length);
         if (length <= 0 || length > int.MaxValue) return null;
         var data = new byte[length];
         segment.Position = position;

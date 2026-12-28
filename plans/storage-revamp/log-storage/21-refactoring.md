@@ -4,7 +4,7 @@ Parent: [log-storage.md](../log-storage.md) (step 11)
 
 Goal: less duplication and easier navigation, plus efficiency where the code shows a real cost. No behavior or file format changes, except where noted. Hot paths must not get slower.
 
-Status: stages A and B done, stage C optional. "Checked" = confirmed in the code; "reported" = found in the review, to be confirmed before starting.
+Status: done (stages A to C). "Checked" = confirmed in the code; "reported" = found in the review, to be confirmed before starting.
 
 ## Stage A: done
 1. ✅ **Shared schema instances in the reader**. The caches in `LogReader.KeyState.cs` `LatestRun` are keyed by schema *reference*, but every segment handle parsed its own instance, so they never hit across segments.
@@ -12,7 +12,7 @@ Status: stages A and B done, stage C optional. "Checked" = confirmed in the code
    - Measured (net11, new `LogReaderLatestBenchmark`, one key per segment): `GetLatestInfo` over 1,000 segments allocates 821 instead of 1,244 KB; `CountBatch` 760 B instead of 28.6 KB (without summaries) / 1.3 KB (with).
    - No speedup proven: differences between interleaved runs were within the noise. The expected quadratic lookup cost does not matter at up to 1,000 segments; the gain is allocations only.
 2. ✅ **One helper for atomic file replacement**: `AtomicFile` in `FeatureLoom.Helpers` (byte array and stream callback variant, optional flush to disk), used for the whole-file writes of the log storage except those below and the hint journal `compaction.jnl`, which may be torn.
-   - `CompressIndex` and `RewriteRecords` keep their own temp file handling (early returns, source closed before the replacement) and use `File.Replace` directly, so a target deleted meanwhile does not come back.
+   - `CompressIndex` and `RewriteRecords` keep their own temp file handling (early returns, source closed before the replacement) and use `AtomicFile.ReplaceExisting`, so a target deleted meanwhile does not come back.
    - Fixed: `schema.def` and a new `types.map` were not flushed to disk, so a power loss could leave them damaged. `types.map` also counted as saved after a failed first write, so later entries could have used type ids missing in the file.
    - Stays separate: the `keys.retired` replacement that zeroes the old file first (secure delete).
 3. ✅ **One set of small IO helpers**: `LogFileIO` (partial / exact stream reads, shared whole-file reads, byte comparison) and `LogSegmentFiles.FindIndexFile` replace the copies. The archive lookup in `Retention` stays, because it only asks whether any index file exists.
@@ -30,9 +30,12 @@ Also fixed: `AutoRun_CompressesClosedSegmentsAfterRollover_NeverTheActiveOne` wa
 8. ✅ **Test helpers**: `LogStorageTestBase` (temp folder, segment file lookup, shared reads, `WaitUntil`) replaces the copies in 15 test classes.
    - `CreateRegistry`, `CreateWriter` and `Fill` stay in the classes: they differ in schema, payload and options, so a shared version would need more parameters than it saves lines.
 
-## Stage C: only if measured
-9. ⬜ **Append path**: `LogIndexSchema.Fields` is an `IReadOnlyList` over an array, so each field access in `AppendLocked` and the framing is an interface call. Try an internal array access; keep it only if `LogWriterCpuBenchmark` shows a gain.
-10. ⬜ **Test run time**: LogStorage tests on net11 take 88 s, of which `LogCrashRecoveryTests` 36 s (12 seeds, about 3 s each), `LogReaderTests` 24 s, `LogMaintenanceTests` 7 s. Tests run one after another because `xUnitBehaviour.cs` disables parallelization for the whole assembly (other tests may rely on it). Options: run the crash seeds in parallel inside one test, or fewer seeds by default.
+## Stage C: done
+9. ❌ **Append path**: tried and reverted, no gain. `LogIndexSchema.Fields` is an `IReadOnlyList` over an array; an internal array access was used in `AppendLocked`, the framing and `LogIndexRecordCodec`.
+   - Measured (net11, `LogWriterCpuBenchmark`, two interleaved runs each, unchanged / array): `CpuFraming` `Full` 66.7, 68.4 / 67.2, 68.0 ns, `FullReadable` 66.0, 65.8 / 64.1, 64.2 ns, `Minimal` 28.5, 26.9 / 26.6, 27.0 ns. `PartRecordFraming` alone got 6 ns faster with `Full` and about 1.5 ns slower with `FullReadable`. An append takes 300 to 430 ns in batches.
+10. ✅ **Test run time**: LogStorage and MessageLog tests on net11 take 55 instead of 89 s.
+   - The crash seeds run in parallel inside one test (10 instead of 32 s); a failure reports its seed.
+   - Zone map and compaction tests delete their entries with one `TryDeleteManyAsync` call (added afterwards; first solved by deleting while the segment was active). A delete in a closed segment took about 9 ms on the test machine, as long as a plain open, one-byte change and close of an existing file (raw `FileStream`; opening for reading only takes 0.2 ms).
 
 ## Deferred
 - **Splitting the `LogWriter` state** into active-segment and maintenance classes: would clarify lock ownership, but touches every partial file and the crash-safety order. Reconsider after stage B.

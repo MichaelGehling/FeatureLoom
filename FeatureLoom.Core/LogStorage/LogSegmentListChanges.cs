@@ -40,6 +40,18 @@ internal static class LogSegmentListChanges
         /// <summary>Signals that the set of segments changed. Call after the change is visible in the file system.</summary>
         public void NotifyChanged() => Interlocked.Increment(ref version);
 
+        private long replacedVersion;
+
+        /// <summary>Changes whenever index files were replaced by rebuilt ones, so open handles of readers are outdated.</summary>
+        public long ReplacedVersion => Volatile.Read(ref replacedVersion);
+
+        /// <summary>Signals that index files were replaced by rebuilt ones. Call after the change is visible in the file system.</summary>
+        public void NotifyReplaced()
+        {
+            Interlocked.Increment(ref replacedVersion);
+            NotifyChanged();
+        }
+
         private long writeVersion;
         // Completed and removed by the next write; null while nobody waits, so writes without waiters don't allocate.
         private TaskCompletionSource<bool> writeSignal;

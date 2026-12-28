@@ -405,8 +405,8 @@ public class LogMaintenanceTests : LogStorageTestBase
                 Maintenance = { CompressAfter = TimeSpan.Zero, AutoRun = false, CompactClosedSegments = compact },
             }, CreateRegistry());
             var ids = texts.Select(t => writer.Append(new Secret { Text = t })).ToList();
-            await writer.RolloverAsync();
             for (int i = 0; i < ids.Count; i++) if (i % 10 != 0) Assert.True(await writer.TryDeleteAsync(ids[i]));
+            await writer.RolloverAsync();
             Assert.Equal(1, (await writer.RunMaintenanceAsync()).CompressedSegments);
             Assert.Equal(texts.Where((t, i) => i % 10 == 0), await QueryTexts());
             return new FileInfo(CompressedFile(1)).Length;
@@ -474,7 +474,7 @@ public class LogMaintenanceTests : LogStorageTestBase
     {
         // Incompressible payloads; 9 of 10 entries deleted after the compaction.
         var random = new Random(7);
-        var texts = Enumerable.Range(0, 200).Select(_ => string.Concat(Enumerable.Range(0, 400).Select(_ => (char)('!' + random.Next(90))))).ToList();
+        var texts = Enumerable.Range(0, 40).Select(_ => string.Concat(Enumerable.Range(0, 2000).Select(_ => (char)('!' + random.Next(90))))).ToList();
         using var writer = new LogWriter(new LogStorageOptions
         {
             Directory = directory,
@@ -486,7 +486,7 @@ public class LogMaintenanceTests : LogStorageTestBase
         Assert.Equal(1, (await writer.RunMaintenanceAsync()).CompressedSegments);
         long before = new FileInfo(CompressedFile(1)).Length;
 
-        for (int i = 0; i < ids.Count; i++) if (i % 10 != 0) Assert.True(await writer.TryDeleteAsync(ids[i]));
+        Assert.Equal(36, await writer.TryDeleteManyAsync(ids.Where((id, i) => i % 10 != 0)));
         Assert.Equal(1, (await writer.RunMaintenanceAsync()).RecompactedSegments);
 
         long after = new FileInfo(CompressedFile(1)).Length;

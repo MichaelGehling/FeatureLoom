@@ -48,9 +48,9 @@ retired table after retention removed its segment.
   scanned once per query. Keys with oldest timestamp > T didn't exist at T.
 
 ## Open points / later stage
-- Key expiry by count (`MaxKeys`); `MaxAge` and manual key dropping are done (stage 2).
+- Key expiry by count is done as a limit of the retired values (stage 3), like `MaxAge` and manual key dropping (stage 2).
 - Initial (first) value and aggregations in the retired table (aggregates can't undo deletes).
-- State file rewrite cost for very many keys (~40 B per key per merge): append-only update file with compaction (open point 9).
+- State file rewrite cost for very many keys: measured, append-only updates not needed (stage 3).
 - Writer memory: ~70 B per key of the active segment (dictionary of 4-handle keys); packing keys could halve it.
 - `MultiLogReader` support; key state of archives (no state file).
 
@@ -107,4 +107,38 @@ Stage 2 findings:
 - `PurgeKeyState` runs after the retention loop under the maintenance lock only; IO failures are logged and leave stale entries.
 - A purged key that gets new entries is merged with link 0, so older reference times resolve to its retired value (tested).
 
-Still open: `MaxKeys`; initial (first) values / aggregates in the retired table; append-only state updates; the handle table never shrinks.
+## Stage 3: limit of retired values
+Decisions:
+- `LogKeyStatePolicy.MaxRetiredValues` (null = no limit, 0 = none) instead of the planned `MaxKeys`: only `keys.retired` can grow without bound,
+  since the state only holds keys of the remaining segments. A limit on query results would need a rank over all keys for every filtered query.
+- Applied when retention removes a segment with keys, after drop and expiry: deleted values go first, then the lowest entry ids. Keys with newer
+  entries in the remaining log only lose the value before those; static keys go first, so the limit must be above the number of keys in use.
+- Not stored in a file: readers just don't find the value. A changed limit applies with the next removed segment.
+- **No append-only state updates**: the cost doesn't justify another file format with its crash states. Measured (net11, one run, 3 merges each;
+  whole maintenance pass after a segment with 100 changed keys, in the background once per rollover):
+
+| Keys | `keys.state` | Pass with merge | Allocated | `keys.retired` | Retention per segment with 100 keys |
+|---|---|---|---|---|---|
+| 1,000 | 0.03 MB | 41 to 56 ms | 0.5 MB | 0.09 MB | 28 to 46 ms |
+| 10,000 | 0.34 MB | 41 to 46 ms | 4.4 MB | 0.88 MB | 51 to 62 ms |
+| 100,000 | 3.5 MB | 55 to 59 ms | 41 MB | 9.1 MB | 131 to 164 ms |
+| 1,000,000 | 35 MB | 420 to 435 ms | 386 MB | 93 MB | 1.2 s |
+
+- Retiring a segment that holds the latest value of every key took 0.7 s with 100,000 and 7 s with 1,000,000 keys (one read per value).
+
+Steps:
+1. ✅ Option, validation, limit in `RetireKeyValues`.
+2. ✅ Tests in `LogKeyStateTests`, docs (`FileFormats.md` §11.4, XML docs).
+
+## Retired values of existing segments (fixes)
+`keys.retired` can hold values of a segment that still exists: its removal failed or was interrupted after its values were retired, or it was archived and
+moved back. Two bugs:
+- Deleting such an entry only marked it in its segment. The copy stayed, so latest queries returned the deleted value again, and secure delete left its data
+  in `keys.retired`. Now the copy is deleted first (`MayHaveRetiredValues`; the file is only read if the segment can have copies).
+- Retiring a segment that was moved back overwrote newer retired values with its older ones. Now newer values are kept.
+
+**Not done: one rewrite of `keys.retired` per retention pass** instead of one per segment. It only helps if a pass removes several segments (28 to 46 ms each with
+1,000 keys, in the background). In return, every interrupted pass would leave retired copies of all remaining segments, and older retired values that queries for
+earlier times still need would be replaced long before their segments are gone.
+
+Still open (no concrete need yet): initial (first) values / aggregates in the retired table; `MultiLogReader` support and key state of archives; the handle table never shrinks.

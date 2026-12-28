@@ -150,7 +150,8 @@ public class LogKeyStateTests : LogStorageTestBase
                 if (segment == 2 && merge) await writer.RunMaintenanceAsync();
                 if (segment < 5) await writer.RolloverAsync();
             }
-            foreach (var id in ids.Where((id, i) => i > 0 && random.Next(4) == 0)) Assert.True(await writer.TryDeleteAsync(id));
+            var deleted = ids.Where((id, i) => i > 0 && random.Next(4) == 0).ToList();
+            Assert.Equal(deleted.Count, await writer.TryDeleteManyAsync(deleted));
             if (merge) await writer.RunMaintenanceAsync();
             await writer.FlushAsync();
 
@@ -235,6 +236,97 @@ public class LogKeyStateTests : LogStorageTestBase
         var bytes = File.ReadAllBytes(Path.Combine(directory, "keys.retired"));
         Assert.Equal(-1, IndexOf(bytes, System.Text.Encoding.UTF8.GetBytes("\"Value\":77")));
         Assert.NotEqual(-1, IndexOf(bytes, System.Text.Encoding.UTF8.GetBytes("\"Value\":5")));
+    }
+
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task Delete_AfterFailedRemoval_AlsoDeletesTheRetiredCopy(bool secureDelete, bool reopen)
+    {
+        string archive = Path.Combine(directory, "archive");
+        Action<LogStorageOptions> configure = o =>
+        {
+            o.Retention.MaxSegmentCount = 1;
+            o.Retention.ArchiveDirectory = archive;
+            o.Maintenance.SecureDelete = secureDelete;
+        };
+        var writer = CreateWriter(configure: configure);
+        try
+        {
+            var deleted = Write(writer, "a", 77, 0);
+            Write(writer, "b", 5, 1);
+            await writer.RolloverAsync();
+            Write(writer, "c", 1, 2);
+            await writer.RolloverAsync();
+            Write(writer, "c", 2, 3);
+            await writer.FlushAsync();
+
+            // A folder in place of the archived index file: the values are retired, but the segment can't be removed.
+            string blocker = Path.Combine(archive, Path.GetFileName(Directory.GetFiles(directory, LogSegmentFiles.GetIndexSearchPattern(1)).Single()));
+            Directory.CreateDirectory(blocker);
+            Assert.NotNull(await Record.ExceptionAsync(() => writer.RunMaintenanceAsync()));
+            string retiredPath = Path.Combine(directory, "keys.retired");
+            var value = System.Text.Encoding.UTF8.GetBytes("\"Value\":77");
+            Assert.NotEqual(-1, IndexOf(File.ReadAllBytes(retiredPath), value));
+            if (reopen)
+            {
+                writer.Dispose();
+                writer = CreateWriter(configure: configure);
+            }
+
+            Assert.True(await writer.TryDeleteAsync(deleted));
+            Assert.False(await writer.TryDeleteAsync(deleted));
+            var expected = new Dictionary<string, int> { ["b"] = 5, ["c"] = 2 };
+            using (var reader = CreateReader()) AssertSame(expected, await Latest(reader));
+            Assert.Equal(-1, IndexOf(File.ReadAllBytes(retiredPath), value));
+
+            // The next pass removes the segment; the deleted value stays deleted.
+            Directory.Delete(blocker);
+            Assert.Equal(1, (await writer.RunMaintenanceAsync()).RemovedSegments);
+            using (var reader = CreateReader()) AssertSame(expected, await Latest(reader));
+            Assert.Equal(-1, IndexOf(File.ReadAllBytes(retiredPath), value));
+        }
+        finally
+        {
+            writer.Dispose();
+        }
+    }
+
+    [Fact]
+    public async Task Retention_OfASegmentMovedBackFromTheArchive_KeepsNewerRetiredValues()
+    {
+        string archive = Path.Combine(directory, "archive");
+        Action<LogStorageOptions> configure = o =>
+        {
+            o.Retention.MaxSegmentCount = 1;
+            o.Retention.ArchiveDirectory = archive;
+        };
+        using (var writer = CreateWriter(configure: configure))
+        {
+            Write(writer, "a", 1, 0);
+            Write(writer, "b", 1, 1);
+            await writer.RolloverAsync();
+            Write(writer, "a", 2, 2);
+            await writer.RolloverAsync();
+            Write(writer, "c", 1, 3);
+            await writer.RolloverAsync();
+            Write(writer, "c", 2, 4);
+            Assert.Equal(2, (await writer.RunMaintenanceAsync()).RemovedSegments);
+        }
+        foreach (var file in Directory.GetFiles(archive, "segment.*1.*").Where(f => LogSegmentFiles.TryParseSequence(Path.GetFileName(f), out uint sequence) && sequence == 1))
+        {
+            File.Move(file, Path.Combine(directory, Path.GetFileName(file)));
+        }
+        Assert.Single(Directory.GetFiles(directory, LogSegmentFiles.GetIndexSearchPattern(1)));
+
+        using (var writer = CreateWriter(configure: configure))
+        {
+            Assert.Equal(1, (await writer.RunMaintenanceAsync()).RemovedSegments);
+            using var reader = CreateReader();
+            AssertSame(new Dictionary<string, int> { ["a"] = 2, ["b"] = 1, ["c"] = 2 }, await Latest(reader));
+        }
     }
 
     private static int IndexOf(byte[] data, byte[] pattern)
@@ -446,6 +538,7 @@ public class LogKeyStateTests : LogStorageTestBase
         Assert.Throws<ArgumentException>(() => CreateWriter(configure: o => o.KeyState.KeyFields = new[] { "sensor", "sensor" }));
         Assert.Throws<ArgumentException>(() => CreateWriter(configure: o => o.KeyState = new LogKeyStatePolicy { IncludeTypeInKey = false }));
         Assert.Throws<ArgumentException>(() => CreateWriter(configure: o => o.KeyState.MaxAge = TimeSpan.Zero));
+        Assert.Throws<ArgumentException>(() => CreateWriter(configure: o => o.KeyState.MaxRetiredValues = -1));
 
         using var writer = CreateWriter();
         using var reader = CreateReader();
@@ -619,6 +712,67 @@ public class LogKeyStateTests : LogStorageTestBase
                 AssertSame(new Dictionary<string, int> { ["b"] = 9, ["c"] = 2, ["d"] = 1, ["e"] = 1 }, await Latest(reader));
                 AssertSame(expected, await Latest(reader, At(6)));
             }
+        }
+    }
+
+    [Fact]
+    public async Task MaxRetiredValues_DropsOldestValues_KeepsKeysOfRemainingLog()
+    {
+        using var writer = CreateWriter(configure: o =>
+        {
+            o.KeyState.MaxRetiredValues = 2;
+            o.Retention.MaxSegmentCount = 1;
+        });
+        Write(writer, "a", 1, 0);
+        Write(writer, "b", 1, 1);
+        Write(writer, "c", 1, 2);
+        await writer.RolloverAsync();
+        Write(writer, "d", 1, 3);
+        await writer.RolloverAsync();
+        Write(writer, "a", 2, 4);
+        await writer.RolloverAsync();
+        Write(writer, "e", 1, 5);
+        await writer.FlushAsync();
+
+        // Segments 1 and 2 are removed: of a1, b1, c1, d1 the two newest are kept.
+        Assert.Equal(2, (await writer.RunMaintenanceAsync()).RemovedSegments);
+        using (var reader = CreateReader())
+        {
+            AssertSame(new Dictionary<string, int> { ["a"] = 2, ["c"] = 1, ["d"] = 1, ["e"] = 1 }, await Latest(reader));
+            // The remaining log knows a only from its newer entry on.
+            AssertSame(new Dictionary<string, int> { ["c"] = 1, ["d"] = 1 }, await Latest(reader, At(3)));
+        }
+
+        // Deleted values don't take the place of others, even if they are newer: d is dropped before c.
+        Assert.True(await writer.TryDeleteAsync(new LogEntryId(2, 0)));
+        await writer.RolloverAsync();
+        Write(writer, "b", 5, 6);
+        await writer.FlushAsync();
+        Assert.Equal(1, (await writer.RunMaintenanceAsync()).RemovedSegments);
+        using (var reader = CreateReader()) AssertSame(new Dictionary<string, int> { ["a"] = 2, ["b"] = 5, ["c"] = 1, ["e"] = 1 }, await Latest(reader));
+    }
+
+    [Fact]
+    public async Task MaxRetiredValuesZero_KeepsOnlyKeysOfRemainingLog_AlsoAfterReopen()
+    {
+        using (var writer = CreateWriter(configure: o => o.Retention.MaxSegmentCount = 1))
+        {
+            Write(writer, "a", 1, 0);
+            await writer.RolloverAsync();
+            Write(writer, "b", 1, 1);
+            await writer.RolloverAsync();
+            Write(writer, "c", 1, 2);
+            Assert.Equal(1, (await writer.RunMaintenanceAsync()).RemovedSegments);
+            await writer.RolloverAsync();
+            using var reader = CreateReader();
+            AssertSame(new Dictionary<string, int> { ["a"] = 1, ["b"] = 1, ["c"] = 1 }, await Latest(reader));
+        }
+        // A limit set later applies to earlier retired values with the next removed segment.
+        using (var writer = CreateWriter(configure: o => { o.Retention.MaxSegmentCount = 1; o.KeyState.MaxRetiredValues = 0; }))
+        {
+            Assert.Equal(1, (await writer.RunMaintenanceAsync()).RemovedSegments);
+            using var reader = CreateReader();
+            AssertSame(new Dictionary<string, int> { ["c"] = 1 }, await Latest(reader));
         }
     }
 

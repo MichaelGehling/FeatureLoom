@@ -34,6 +34,8 @@ namespace FeatureLoom.LogStorage;
 /// summary (see <see cref="LogZoneMap"/>) rules out a match. Zone maps never change results; missing or corrupt ones only disable skipping.</item>
 /// <item>Closed segments are skipped without opening their files if their summary (see <see cref="LogSegmentSummaryFile"/>) rules out
 /// a match by time range, schema, flags, type ids or field values.</item>
+/// <item>Paging and following: <see cref="ReadBatchAsync"/>. Index-only statistics: <see cref="CountAsync"/>,
+/// <see cref="CountByFieldAsync"/>, <see cref="CountByTimeAsync"/>.</item>
 /// <item>Not yet supported: index caching (each query reads the index files), truly asynchronous I/O.</item>
 /// </list>
 /// </remarks>
@@ -233,6 +235,7 @@ public sealed partial class LogReader : ILogReader
             {
                 yield return new LogEntry<T>(cursor.GetInfo(), payload);
             }
+            else cursor.IsDiscarded = true;
         }
     }
 
@@ -322,8 +325,10 @@ public sealed partial class LogReader : ILogReader
     /// <summary>
     /// Yields a cursor positioned on each matching index record. The cursor is reused: its data is only valid until the next iteration.
     /// Segments are accessed through the cached handles; index records are read in chunks, never as whole files.
+    /// An entry doesn't count towards the limit if the caller sets <see cref="IndexCursor.IsDiscarded"/> before the next iteration.
     /// </summary>
-    private IEnumerable<IndexCursor> Scan(LogQuery query, ushort? typeId, CancellationToken cancellationToken)
+    /// <param name="requiredField">Name of a field: segments without it are skipped. Null for no restriction.</param>
+    private IEnumerable<IndexCursor> Scan(LogQuery query, ushort? typeId, CancellationToken cancellationToken, string requiredField = null)
     {
         CheckNotDisposed();
         query ??= new LogQuery();
@@ -357,7 +362,7 @@ public sealed partial class LogReader : ILogReader
                 {
                     if (to.HasValue && summary.FirstTime >= to.Value) continue;
                     if (from.HasValue && summary.LastTime < from.Value) continue;
-                    SelectFilter(summary.Layout.Schema, query, typeId, handles, ref filterSchema, ref filter);
+                    SelectFilter(summary.Layout.Schema, query, typeId, requiredField, handles, ref filterSchema, ref filter);
                     if (filter == null) continue;
                     if (filter.UsesZoneMap && !filter.MayMatchBlock(summary.Layout, summary.ZoneMapEntry, 0)) continue;
                 }
@@ -371,7 +376,7 @@ public sealed partial class LogReader : ILogReader
                 try
                 {
                     if (to.HasValue && handle.Header.BaseTime >= to.Value) continue;
-                    SelectFilter(handle.Schema, query, typeId, handles, ref filterSchema, ref filter);
+                    SelectFilter(handle.Schema, query, typeId, requiredField, handles, ref filterSchema, ref filter);
                     if (filter == null) continue;
                     uint count = handle.GetCount();
                     if (count == 0) continue;
@@ -406,7 +411,9 @@ public sealed partial class LogReader : ILogReader
                             // Bounds the payload read-ahead to the results still needed.
                             cursor.Remaining = remaining;
                             if (filter.NeedsVerification && !filter.VerifySources(cursor)) continue;
+                            cursor.IsDiscarded = false;
                             yield return cursor;
+                            if (cursor.IsDiscarded) continue;
                             if (--remaining == 0) yield break;
                         }
                     }
@@ -425,10 +432,11 @@ public sealed partial class LogReader : ILogReader
     }
 
     // Creates a new filter only if the schema changed; it is null if no entry of the schema can match.
-    private void SelectFilter(LogIndexSchema schema, LogQuery query, ushort? typeId, HandleResolver handles, ref LogIndexSchema filterSchema, ref SegmentFilter filter)
+    private void SelectFilter(LogIndexSchema schema, LogQuery query, ushort? typeId, string requiredField, HandleResolver handles, ref LogIndexSchema filterSchema, ref SegmentFilter filter)
     {
         if (ReferenceEquals(schema, filterSchema)) return;
-        SegmentFilter.TryCreate(Schema, schema, query, typeId, handles, out filter);
+        if (requiredField != null && !schema.TryGetFieldIndex(requiredField, out _)) filter = null;
+        else SegmentFilter.TryCreate(Schema, schema, query, typeId, handles, out filter);
         filterSchema = schema;
     }
 
@@ -803,6 +811,9 @@ public sealed partial class LogReader : ILogReader
 
         /// <summary>Number of results still needed, including the current one; bounds the payload read-ahead.</summary>
         public long Remaining { get; set; }
+
+        /// <summary>Set by the consumer of the scan if it can't use the current entry, which then doesn't count towards the limit.</summary>
+        public bool IsDiscarded { get; set; }
 
         /// <summary>Provides a buffer for single-record probes; invalidates the loaded chunk.</summary>
         public byte[] GetProbeBuffer(int size)

@@ -283,6 +283,33 @@ public static class LogBinaryRecordFraming
     internal static LogRecordReadStatus TryGetPrefixSize(LogHeaderMode mode, byte[] buffer, int offset, int count, out int prefixSize) =>
         ReadPrefix(mode, buffer, offset, count, out _, out _, out prefixSize, out _);
 
+    /// <summary>Smallest meta block of a record of <paramref name="schema"/> (all sources empty).</summary>
+    internal static int GetMinMetaSize(LogIndexSchema schema)
+    {
+        if (!schema.HasFullHeader) return 0;
+        bool readable = schema.HeaderMode == LogHeaderMode.FullReadable;
+        int size = readable ? ReadableFixedMetaSize : 8 + schema.FlagSize + schema.TypeIdSize;
+        foreach (var field in schema.Fields)
+        {
+            if (IsSourceField(field.Kind)) size += readable ? 2 : 1;
+            else size += readable ? 8 : field.Size;
+        }
+        return size;
+    }
+
+    /// <summary>
+    /// Like <see cref="TryGetRecordLength"/>, but also rejects lengths no record of the schema can have. In full header modes this includes
+    /// zero bytes, which a power loss can leave at the end of a file; in <see cref="LogHeaderMode.Minimal"/> they are a valid empty record.
+    /// </summary>
+    internal static bool TryGetPlausibleLength(LogIndexSchema schema, int minMetaSize, byte[] buffer, int offset, int count, out long recordLength, out int prefixSize)
+    {
+        recordLength = 0;
+        if (ReadPrefix(schema.HeaderMode, buffer, offset, count, out uint payloadLength, out _, out prefixSize, out int metaSize) != LogRecordReadStatus.Ok) return false;
+        if (metaSize < minMetaSize) return false;
+        recordLength = prefixSize + (long)metaSize + payloadLength;
+        return true;
+    }
+
     // Reads payload length, CRC and meta length; prefixSize is the number of bytes in front of the meta block.
     private static LogRecordReadStatus ReadPrefix(LogHeaderMode mode, byte[] buffer, int offset, int count, out uint payloadLength, out uint crc, out int prefixSize, out int metaSize)
     {

@@ -248,6 +248,8 @@ public sealed partial class LogWriter
         return list;
     }
 
+    private bool MayHaveLeftovers => HasRetentionLimits || options.Retention?.ArchiveDirectory != null;
+
     /// <summary>
     /// Removes the files of all sequences below the oldest index file (leftovers of interrupted removals, see class comment): moves them to
     /// the archive if it holds the segment's index file, keeps them while the configured archive folder is missing, deletes them otherwise.
@@ -256,7 +258,8 @@ public sealed partial class LogWriter
     private int RemoveLeftovers(List<SegmentFileSet> segments)
     {
         int first = segments.FindIndex(s => s.IndexFile != null);
-        if (first <= 0) return first;
+        // Without retention these files are segments that lost their index and can't be rebuilt (see RepairIndexes).
+        if (first <= 0 || !MayHaveLeftovers) return first;
         string archive = options.Retention?.ArchiveDirectory;
         bool archiveExists = archive != null && System.IO.Directory.Exists(archive);
         using (maintenanceLock.Lock())

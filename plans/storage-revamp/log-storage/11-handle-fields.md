@@ -41,6 +41,6 @@ Parent: [log-storage.md](../log-storage.md)
 - Benchmark (short job, indicative; 100k entries, 1000 random values, zone maps 64): equality count 1.39 ms (Hash 2.16 ms), prefix count (10% of values) 4.4 ms / 4 KB (Hash 9.8 ms / 7 MB), append ~515 vs. ~485 ns per entry (within noise). Random values defeat zone maps; clustered values would skip blocks.
 
 ## Open
-- Distinct-value API (list known sources of a field, e.g. for UI filters).
+- Distinct-value API (list known sources of a field, e.g. for UI filters): done as `LogReader.CountByFieldAsync` ([23-batch-and-statistics.md](23-batch-and-statistics.md)).
 - Repair scan on open reads the whole active index file; could use the zone map maxima to skip blocks on large segments.
 - Table compaction is not planned (handles are never reused).

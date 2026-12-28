@@ -7,7 +7,7 @@ Parent: [log-storage.md](../log-storage.md)
 
 ## Design
 - **`MessageLog<T>` + `LogWriter`** (optional constructor argument): every added message goes into the circular buffer (unchanged in-memory window, long ids) and is queued to the writer (`Enqueue`, group commit, no per-message task). Write errors go to an optional handler. `Reset` only clears the buffer. The buffer ids are not persisted; storage consumers use `LogEntryId`s.
-- **`MessageLogReader<T>` + `LogReader`** (new constructor): reads entries of `T` from the log in id order, starting at `Position` (`LogEntryId`, inclusive; default: start of the log; `LogReader.GetEndId()` = only new entries). `Position` advances after each forwarded message, so consumers can persist it and resume. Catch-up runs in batches (`QueryAsync` with `FromId` / `ToId` / `Limit`); then the reader waits for new entries.
+- **`MessageLogReader<T>` + `LogReader`** (new constructor): reads entries of `T` from the log in id order, starting at `Position` (`LogEntryId`, inclusive; default: start of the log; `LogReader.GetEndId()` = only new entries). `Position` advances after each forwarded message, so consumers can persist it and resume. Catch-up runs in batches (`ReadBatchAsync`; unreadable entries are skipped); then the reader waits for new entries.
 - **LogStorage additions**:
   - `LogQuery.FromId` (inclusive) / `ToId` (exclusive): id range filter; segments outside the range are skipped, the range within a segment narrows the scanned index records.
   - `LogReader.GetEndId()`: id following the last entry visible to the reader (`(lastSequence, count)`; default id for an empty log).

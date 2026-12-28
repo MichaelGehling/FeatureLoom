@@ -33,6 +33,7 @@ public class MultiLogReaderTests
         public Task<(bool found, LogEntry<T> entry)> TryReadAsync<T>(LogEntryId id, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<IReadOnlyList<LogEntryInfo>> QueryInfoAsync(LogQuery query, CancellationToken cancellationToken = default) => throw new NotSupportedException();
         public Task<long> CountAsync(LogQuery query, CancellationToken cancellationToken = default) => throw new NotSupportedException();
+        public Task<LogBatch<T>> ReadBatchAsync<T>(LogQuery query, LogEntryId? continuation = null, CancellationToken cancellationToken = default) => throw new NotSupportedException();
 
         public Task<IReadOnlyList<LogEntry<T>>> QueryAsync<T>(LogQuery query, CancellationToken cancellationToken = default) =>
             Task.FromResult<IReadOnlyList<LogEntry<T>>>(entries.Cast<object>().Cast<LogEntry<T>>().ToList());

@@ -229,6 +229,27 @@ public class MessageLogStorageTests : LogStorageTestBase
     }
 
     [Fact]
+    public async Task Reader_UnreadableEntryInAFullBatch_DoesNotSkipTheFollowingEntries()
+    {
+        using (var writer = CreateWriter())
+        {
+            foreach (int number in new[] { 1, 777, 3, 4, 5 }) writer.Append(new Event { Number = number });
+        }
+        CorruptText(SegmentFile(1), "777");
+
+        using var storage = CreateReader();
+        var reader = new MessageLogReader<Event>(storage, batchSize: 2);
+        var sink = new CollectingSink<Event>();
+        reader.ConnectTo(sink);
+        using var cts = new CancellationTokenSource();
+        var run = reader.Run(cts.Token);
+        await WaitUntil(() => reader.Position == storage.GetEndId());
+        cts.Cancel();
+        await run;
+        Assert.Equal(new[] { 1, 3, 4, 5 }, Numbers(sink));
+    }
+
+    [Fact]
     public async Task Reader_FaultsOnStorageErrors()
     {
         var storage = CreateReader();

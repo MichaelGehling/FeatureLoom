@@ -132,7 +132,9 @@ public sealed partial class LogWriter
     /// truncates everything else and rebuilds missing entries and the current block from the index records.
     /// With zone maps disabled, an existing file is only truncated to its valid entries (stale entries would be wrong after recovery).
     /// </summary>
-    private void RecoverZoneMap(string indexFile)
+    /// <param name="indexFile">Index file of the active segment.</param>
+    /// <param name="unchangedEntries">Number of index records that existing zone map entries may describe; later ones were restored.</param>
+    private void RecoverZoneMap(string indexFile, long unchangedEntries)
     {
         string file = Path.ChangeExtension(indexFile, LogSegmentFiles.ZoneMapExtension);
         bool enabled = options.ZoneMapBlockSize != 0;
@@ -148,7 +150,7 @@ public sealed partial class LogWriter
             long kept = 0;
             if (LogFileIO.TryReadExactly(stream, buffer, LogZoneMap.HeaderSize) && LogZoneMap.TryParseHeader(buffer, LogZoneMap.HeaderSize, activeHeader, out int blockSize))
             {
-                long completeBlocks = entryCount / blockSize;
+                long completeBlocks = Math.Min(entryCount, unchangedEntries) / blockSize;
                 long available = (stream.Length - LogZoneMap.HeaderSize) / entrySize;
                 long candidates = Math.Min(available, completeBlocks);
                 while (kept < candidates)

@@ -247,6 +247,17 @@ public sealed class LogStorageOptions
     /// <see cref="LogReader.QueryLatestAsync{T}"/>, <see cref="LogReader.QueryLatestInfoAsync"/> and <see cref="LogReader.QuerySeriesAsync{T}"/>.
     /// </summary>
     public LogKeyStatePolicy KeyState { get; set; }
+
+    /// <summary>
+    /// Compare the index files of all segments with their segment files when the log is opened and repair differences. This reads the whole log,
+    /// so it is meant for a check after storage problems. Requires a full record header (see <see cref="LogIndexSchema.HasFullHeader"/>); other
+    /// segments are skipped. Default false.
+    /// </summary>
+    /// <remarks>
+    /// Usual damages are always repaired on open: missing index files, damaged headers and lost records at the end of an index. The former index
+    /// file is kept with the additional extension <c>.damaged</c>. Repairs are logged as warnings.
+    /// </remarks>
+    public bool VerifyIndexes { get; set; }
 }
 
 /// <summary>
@@ -259,7 +270,8 @@ public sealed class LogStorageOptions
 /// Values are never copied per segment, so keys that never change cost nothing per segment.</item>
 /// <item>An entry has a key only if all key fields are set (handle ≠ 0). An append whose key field would get the overflow handle
 /// (the field's handle space is exhausted) is rejected with an <see cref="System.InvalidOperationException"/>, so use fields of 4 bytes.</item>
-/// <item>Before retention removes a segment, the latest value of each of its keys is copied to <c>keys.retired</c>.</item>
+/// <item>Before retention removes a segment, the latest value of each of its keys is copied to <c>keys.retired</c>
+/// (optionally limited, see <see cref="MaxRetiredValues"/>).</item>
 /// <item>Keys can be dropped explicitly (<see cref="LogWriter.DropKey{T}(T)"/>) or expire (<see cref="MaxAge"/>); retention then
 /// removes them from the state files once their entries are removed.</item>
 /// <item>Changing the key configuration rebuilds the state in the background; disabling it deletes the state files.</item>
@@ -282,4 +294,13 @@ public sealed class LogKeyStatePolicy
     /// log. Stored in <c>keys.state</c>, so readers in other processes apply it, too. Must be positive.
     /// </summary>
     public TimeSpan? MaxAge { get; set; }
+
+    /// <summary>
+    /// Maximum number of values kept in <c>keys.retired</c> after retention removed their segments; null (default) = no limit, 0 = none.
+    /// Bounds the storage of logs with ever new keys. If exceeded, retention drops the values with the oldest entries first. Their keys are
+    /// then unknown until their next entry (keys with newer entries in the remaining log only lose the value before those). Keys that are
+    /// set once and never change are dropped first, so choose a limit above the number of keys in use. Must not be negative.
+    /// </summary>
+    /// <remarks>Applied whenever retention removes a segment that contains keys; keys with entries in the remaining log are not limited.</remarks>
+    public int? MaxRetiredValues { get; set; }
 }

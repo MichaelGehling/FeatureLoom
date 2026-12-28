@@ -23,50 +23,103 @@ public sealed partial class LogWriter
     // FeatureLock, because closed-segment deletes may rewrite a compressed file while holding it.
     private readonly FeatureLock deleteLock = new FeatureLock();
 
-    private bool TryDelete(LogEntryId id)
+    /// <summary>Deletes entries, each segment in one pass (its files are opened, flushed and rewritten once).</summary>
+    /// <param name="ids">Ascending, distinct ids.</param>
+    /// <returns>Number of entries that existed and were not deleted yet.</returns>
+    private int DeleteEntries(List<LogEntryId> ids)
     {
-        uint active;
+        int deleted = 0;
+        // Ids from here on are done.
+        int end = ids.Count;
         using (deleteLock.Lock())
         using (writeLock.Lock())
         {
             CheckNotDisposed();
-            active = activeHeader.SegmentSequence;
-            if (id.SegmentSequence == active) return TryDeleteInActiveSegment(id);
+            uint active = activeHeader.SegmentSequence;
+            while (end > 0 && ids[end - 1].SegmentSequence > active) end--;
+            int first = end;
+            while (first > 0 && ids[first - 1].SegmentSequence == active) first--;
+            if (first < end) deleted = DeleteInActiveSegment(ids.GetRange(first, end - first));
+            end = first;
         }
-        if (id.SegmentSequence > active) return false;
         // A closed segment stays closed. Without the write lock, appends don't wait for zeroing (which rewrites compressed files);
-        // the maintenance lock keeps the segment from being compressed meanwhile.
-        using (maintenanceLock.Lock())
-        using (deleteLock.Lock())
+        // the maintenance lock keeps the segment from being compressed meanwhile. Both locks are released between segments.
+        List<LogEntryId> removed = null;
+        for (int i = 0; i < end;)
         {
-            CheckNotDisposed();
-            return TryDeleteInClosedSegment(id);
+            var segmentIds = GetSegmentRun(ids, i, end);
+            i += segmentIds.Count;
+            using (maintenanceLock.Lock())
+            using (deleteLock.Lock())
+            {
+                CheckNotDisposed();
+                string indexFile = LogSegmentFiles.FindIndexFile(directory, segmentIds[0].SegmentSequence);
+                if (indexFile != null)
+                {
+                    // The copies first: if the delete is interrupted, it can be repeated as long as the entries aren't marked.
+                    if (MayHaveRetiredValues(segmentIds[0].SegmentSequence)) DeleteRetiredValues(segmentIds);
+                    deleted += DeleteInClosedSegment(indexFile, segmentIds);
+                }
+                else (removed ??= new List<LogEntryId>()).AddRange(segmentIds);
+            }
         }
+        // Removed by retention: the entries may live on as retired values of their keys.
+        if (removed != null && keyConfig != null)
+        {
+            using (maintenanceLock.Lock())
+            using (deleteLock.Lock())
+            {
+                CheckNotDisposed();
+                deleted += DeleteRetiredValues(removed);
+            }
+        }
+        return deleted;
     }
 
-    private bool TryDeleteInClosedSegment(LogEntryId id)
+    // Ids of the segment of ids[start]; ids must be ascending.
+    private static List<LogEntryId> GetSegmentRun(List<LogEntryId> ids, int start, int end)
     {
-        string indexFile = LogSegmentFiles.FindIndexFile(directory, id.SegmentSequence);
-        // Removed by retention: the entry may live on as retired value of its key.
-        if (indexFile == null) return TryDeleteRetiredValue(id);
+        int next = start + 1;
+        while (next < end && ids[next].SegmentSequence == ids[start].SegmentSequence) next++;
+        return ids.GetRange(start, next - start);
+    }
+
+    // Sorts and deduplicates in place.
+    private static void SortDistinct(List<LogEntryId> ids)
+    {
+        ids.Sort();
+        int count = 0;
+        for (int i = 0; i < ids.Count; i++)
+        {
+            if (count == 0 || ids[i] != ids[count - 1]) ids[count++] = ids[i];
+        }
+        ids.RemoveRange(count, ids.Count - count);
+    }
+
+    private int DeleteInClosedSegment(string indexFile, List<LogEntryId> ids)
+    {
         using (var index = LogIndexFile.Open(indexFile, FileAccess.ReadWrite, FileShare.Read))
         {
             var header = index.Header;
             var segmentSchema = index.Schema;
-            long count = index.Count;
-            if (id.EntryIndex >= count) return false;
             var record = new byte[segmentSchema.RecordSize];
-            index.ReadRecord(id.EntryIndex, record);
-            if (IsDeleted(segmentSchema, record)) return false;
+            var undeleted = new List<LogEntryId>(ids.Count);
+            foreach (var id in ids)
+            {
+                if (id.EntryIndex >= index.Count) break;
+                index.ReadRecord(id.EntryIndex, record);
+                if (!IsDeleted(segmentSchema, record)) undeleted.Add(id);
+            }
+            if (undeleted.Count == 0) return 0;
 
             bool toDisk = options.Flush.FlushToDisk;
             if (!header.SecureDelete && !options.Maintenance.SecureDelete)
             {
-                index.MarkDeleted(id.EntryIndex, record);
+                MarkDeleted(index, undeleted, record);
                 index.Flush(toDisk);
                 // Without a segment file the records are compressed; the pass checks whether the segment is compacted.
-                if (RecompactionEnabled && !File.Exists(Path.ChangeExtension(indexFile, LogSegmentFiles.SegmentExtension))) AppendToCompactionJournal(id);
-                return true;
+                if (RecompactionEnabled && !File.Exists(Path.ChangeExtension(indexFile, LogSegmentFiles.SegmentExtension))) AppendToCompactionJournal(undeleted);
+                return undeleted.Count;
             }
 
             // The records are in the segment file, its compressed file or, after an interrupted compression, both.
@@ -83,13 +136,23 @@ public sealed partial class LogWriter
                 starts.Clear();
                 ends.Clear();
             }
-            AppendToZeroingJournal(id);
-            index.MarkDeleted(id.EntryIndex, record);
+            bool newJournal = AppendToZeroingJournal(undeleted);
+            MarkDeleted(index, undeleted, record);
             index.Flush(toDisk);
-            AddRecordRange(index, id.EntryIndex, starts, ends);
+            foreach (var id in undeleted) AddRecordRange(index, id.EntryIndex, starts, ends);
             ZeroRecords(segmentFile, compressedFile, segmentSchema.HeaderMode, starts, ends);
-            DeleteZeroingJournal();
-            return true;
+            if (newJournal) DeleteZeroingJournal();
+            return undeleted.Count;
+        }
+    }
+
+    private static void MarkDeleted(LogIndexFile index, List<LogEntryId> ids, byte[] record)
+    {
+        foreach (var id in ids)
+        {
+            // In a compressed index only a bit of its bitmap is set.
+            if (!index.IsCompressed) index.ReadRecord(id.EntryIndex, record);
+            index.MarkDeleted(id.EntryIndex, record);
         }
     }
 
@@ -101,29 +164,44 @@ public sealed partial class LogWriter
         if (!File.Exists(segmentFile)) segmentFile = null;
     }
 
-    private bool TryDeleteInActiveSegment(LogEntryId id)
+    private int DeleteInActiveSegment(List<LogEntryId> ids)
     {
-        if (id.EntryIndex >= entryCount) return false;
         var segmentSchema = activeHeader.Schema;
-        var record = new byte[segmentSchema.RecordSize];
-        bool undeleted = TryReadUndeleted(indexStream, segmentSchema, indexHeaderSize, id.EntryIndex, record);
-        if (undeleted)
+        int recordSize = segmentSchema.RecordSize;
+        bool secure = activeHeader.SecureDelete;
+        var record = new byte[recordSize];
+        var undeleted = new List<LogEntryId>(ids.Count);
+        // Kept in memory: alternating reads and writes would refill the stream's buffer for every entry while appends wait.
+        var records = new MemoryStream();
+        try
         {
-            bool secure = activeHeader.SecureDelete;
-            if (secure) AppendToZeroingJournal(id);
-            WriteDeletedFlag(indexStream, segmentSchema, indexHeaderSize, id.EntryIndex, record);
+            foreach (var id in ids)
+            {
+                if (id.EntryIndex >= entryCount) break;
+                if (!TryReadUndeleted(indexStream, segmentSchema, indexHeaderSize, id.EntryIndex, record)) continue;
+                undeleted.Add(id);
+                records.Write(record, 0, recordSize);
+            }
+            if (undeleted.Count == 0) return 0;
+
+            bool newJournal = secure && AppendToZeroingJournal(undeleted);
+            WriteDeletedFlags(undeleted, records.GetBuffer());
             indexStream.Position = indexEnd;
             FlushStreams();
             if (secure)
             {
-                ZeroEntry(indexStream, segmentStream, segmentSchema, indexHeaderSize, entryCount, segmentEnd, id.EntryIndex);
-                segmentStream.Position = segmentEnd;
+                foreach (var id in undeleted) ZeroEntry(indexStream, segmentStream, segmentSchema, indexHeaderSize, entryCount, segmentEnd, id.EntryIndex);
                 segmentStream.Flush(options.Flush.FlushToDisk);
-                DeleteZeroingJournal();
+                if (newJournal) DeleteZeroingJournal();
             }
+            return undeleted.Count;
         }
-        indexStream.Position = indexEnd;
-        return undeleted;
+        finally
+        {
+            // Also after a failure: the next append must continue at the end.
+            indexStream.Position = indexEnd;
+            if (secure) segmentStream.Position = segmentEnd;
+        }
     }
 
     private static bool TryReadUndeleted(FileStream index, LogIndexSchema segmentSchema, long headerSize, uint entryIndex, byte[] record)
@@ -134,12 +212,20 @@ public sealed partial class LogWriter
 
     private static bool IsDeleted(LogIndexSchema segmentSchema, byte[] record) => (LogIndexRecordCodec.ReadFlags(segmentSchema, record, 0) & LogReservedFlags.Deleted) != 0;
 
-    private static void WriteDeletedFlag(FileStream index, LogIndexSchema segmentSchema, long headerSize, uint entryIndex, byte[] record)
+    // For the active segment; records holds the current index records of ids.
+    private void WriteDeletedFlags(List<LogEntryId> ids, byte[] records)
     {
-        ulong flags = LogIndexRecordCodec.ReadFlags(segmentSchema, record, 0);
-        LogIndexRecordCodec.WriteFlags(segmentSchema, record, 0, flags | LogReservedFlags.Deleted);
-        index.Position = headerSize + (long)entryIndex * segmentSchema.RecordSize;
-        index.Write(record, 0, record.Length);
+        var segmentSchema = activeHeader.Schema;
+        int recordSize = segmentSchema.RecordSize;
+        for (int i = 0; i < ids.Count; i++)
+        {
+            int offset = i * recordSize;
+            ulong flags = LogIndexRecordCodec.ReadFlags(segmentSchema, records, offset);
+            LogIndexRecordCodec.WriteFlags(segmentSchema, records, offset, flags | LogReservedFlags.Deleted);
+            // Setting the position flushes the write buffer, so adjacent records are written without it.
+            if (i == 0 || ids[i].EntryIndex != ids[i - 1].EntryIndex + 1) indexStream.Position = indexHeaderSize + (long)ids[i].EntryIndex * recordSize;
+            indexStream.Write(records, offset, recordSize);
+        }
     }
 
     /// <summary>
@@ -288,15 +374,32 @@ public sealed partial class LogWriter
 
     private string ZeroingJournalPath => Path.Combine(directory, ZeroingJournalFileName);
 
-    private void AppendToZeroingJournal(LogEntryId id)
+    /// <returns>
+    /// False if the journal already had entries: they belong to a delete that failed after setting its flags (e.g. an IO error), so the
+    /// journal must be kept for the next open.
+    /// </returns>
+    private bool AppendToZeroingJournal(List<LogEntryId> ids) => AppendToJournal(ZeroingJournalPath, ids, options.Flush.FlushToDisk);
+
+    /// <summary>Appends ids to a journal file (u64, little-endian), overwriting a partially written id at its end.</summary>
+    /// <returns>True if the journal had no complete id before.</returns>
+    private static bool AppendToJournal(string path, List<LogEntryId> ids, bool toDisk)
     {
-        var bytes = new byte[8];
-        LittleEndian.WriteUInt64(bytes, 0, id.Value);
-        using (var journal = new FileStream(ZeroingJournalPath, FileMode.Append, FileAccess.Write, FileShare.None))
+        var bytes = ToJournalBytes(ids);
+        using (var journal = new FileStream(path, FileMode.OpenOrCreate, FileAccess.Write, FileShare.None))
         {
+            long end = journal.Length - journal.Length % 8;
+            journal.Position = end;
             journal.Write(bytes, 0, bytes.Length);
-            journal.Flush(options.Flush.FlushToDisk);
+            journal.Flush(toDisk);
+            return end == 0;
         }
+    }
+
+    private static byte[] ToJournalBytes(List<LogEntryId> ids)
+    {
+        var bytes = new byte[ids.Count * 8];
+        for (int i = 0; i < ids.Count; i++) LittleEndian.WriteUInt64(bytes, i * 8, ids[i].Value);
+        return bytes;
     }
 
     // Not flushed: if the deletion is lost, the next open just re-zeroes the journaled entries (idempotent).
@@ -312,11 +415,15 @@ public sealed partial class LogWriter
         if (!File.Exists(path)) return;
         var data = File.ReadAllBytes(path);
         bool toDisk = options.Flush.FlushToDisk;
-        for (int i = 0; i + 8 <= data.Length; i += 8)
+        var ids = new List<LogEntryId>(data.Length / 8);
+        for (int i = 0; i + 8 <= data.Length; i += 8) ids.Add(new LogEntryId(LittleEndian.ReadUInt64(data, i)));
+        SortDistinct(ids);
+        for (int i = 0; i < ids.Count;)
         {
-            var id = new LogEntryId(LittleEndian.ReadUInt64(data, i));
-            if (id.SegmentSequence == activeHeader.SegmentSequence) RezeroActiveEntry(id.EntryIndex, toDisk);
-            else RezeroClosedEntry(id);
+            var segmentIds = GetSegmentRun(ids, i, ids.Count);
+            i += segmentIds.Count;
+            if (segmentIds[0].SegmentSequence != activeHeader.SegmentSequence) RezeroClosedEntries(segmentIds);
+            else foreach (var id in segmentIds) RezeroActiveEntry(id.EntryIndex, toDisk);
         }
         File.Delete(path);
     }
@@ -335,9 +442,9 @@ public sealed partial class LogWriter
         indexStream.Position = indexEnd;
     }
 
-    private void RezeroClosedEntry(LogEntryId id)
+    private void RezeroClosedEntries(List<LogEntryId> ids)
     {
-        string indexFile = LogSegmentFiles.FindIndexFile(directory, id.SegmentSequence);
+        string indexFile = LogSegmentFiles.FindIndexFile(directory, ids[0].SegmentSequence);
         if (indexFile == null) return;
         LogIndexFile index;
         try
@@ -352,30 +459,41 @@ public sealed partial class LogWriter
         {
             if (!index.Header.SecureDelete) return;
             var segmentSchema = index.Schema;
-            if (id.EntryIndex >= index.Count) return;
             var record = new byte[segmentSchema.RecordSize];
-            try
-            {
-                index.ReadRecord(id.EntryIndex, record);
-            }
-            catch (InvalidDataException)
-            {
-                return;
-            }
-            if (!IsDeleted(segmentSchema, record)) return;
-            GetDataFiles(indexFile, out string segmentFile, out string compressedFile);
             var starts = new List<long>();
             var ends = new List<long>();
-            AddRecordRange(index, id.EntryIndex, starts, ends);
-            try
+            foreach (var id in ids)
             {
-                ZeroRecords(segmentFile, compressedFile, segmentSchema.HeaderMode, starts, ends);
+                if (id.EntryIndex >= index.Count) break;
+                try
+                {
+                    index.ReadRecord(id.EntryIndex, record);
+                    if (IsDeleted(segmentSchema, record)) AddRecordRange(index, id.EntryIndex, starts, ends);
+                }
+                catch (InvalidDataException)
+                {
+                    // Damaged index block: readers can't read the entry either.
+                }
             }
-            catch (InvalidDataException e)
-            {
-                // A damaged compressed file must not prevent opening the log; its damaged blocks are unreadable for readers as well.
-                OptLog.WARNING()?.Build($"Zeroing deleted entry {id} in damaged compressed segment '{compressedFile}' failed.", e);
-            }
+            GetDataFiles(indexFile, out string segmentFile, out string compressedFile);
+            if (TryRezeroRecords(segmentFile, compressedFile, segmentSchema.HeaderMode, starts, ends) || starts.Count == 1) return;
+            // One damaged block fails the whole rewrite; the records in intact blocks must be zeroed nevertheless.
+            for (int i = 0; i < starts.Count; i++) TryRezeroRecords(segmentFile, compressedFile, segmentSchema.HeaderMode, starts.GetRange(i, 1), ends.GetRange(i, 1));
+        }
+    }
+
+    private bool TryRezeroRecords(string segmentFile, string compressedFile, LogHeaderMode mode, List<long> starts, List<long> ends)
+    {
+        try
+        {
+            ZeroRecords(segmentFile, compressedFile, mode, starts, ends);
+            return true;
+        }
+        catch (InvalidDataException e)
+        {
+            // A damaged compressed file must not prevent opening the log; its damaged blocks are unreadable for readers as well.
+            OptLog.WARNING()?.Build($"Zeroing {starts.Count} deleted entries in damaged compressed segment '{compressedFile}' failed.", e);
+            return false;
         }
     }
 }

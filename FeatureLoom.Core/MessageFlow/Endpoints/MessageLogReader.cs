@@ -231,9 +231,9 @@ public sealed class MessageLogReader<T> : IMessageSource<T>
             while (!ct.IsCancellationRequested)
             {
                 var from = Position;
-                // A stable upper bound: everything below it exists, so a short batch means the range is done (other entries skipped).
-                var end = storage.GetEndId();
-                if (end <= from)
+                var batch = await storage.ReadBatchAsync<T>(query, from, ct).ConfiguredAwait();
+                // The position only stays the same if there are no new entries, not even of other types.
+                if (batch.Continuation == from)
                 {
                     var timeout = Timeout.InfiniteTimeSpan;
                     // Don't leave a changed position unsaved while idle: wake up when it is due.
@@ -252,9 +252,7 @@ public sealed class MessageLogReader<T> : IMessageSource<T>
                     continue;
                 }
 
-                query.FromId = from;
-                query.ToId = end;
-                var entries = await storage.QueryAsync<T>(query, ct).ConfiguredAwait();
+                var entries = batch.Entries;
                 for (int i = 0; i < entries.Count; i++)
                 {
                     if (ct.IsCancellationRequested) return;
@@ -264,7 +262,7 @@ public sealed class MessageLogReader<T> : IMessageSource<T>
                     else if (ForwardingMethod == ForwardingMethod.Asynchronous) await sourceHelper.ForwardAsync(message).ConfiguredAwait();
                     SetPosition(new LogEntryId(entries[i].Info.Id.Value + 1));
                 }
-                if (entries.Count < batchSize) SetPosition(end);
+                SetPosition(batch.Continuation);
                 if (positionStore != null && AppTime.CoarseNow - lastPositionSave >= positionSaveInterval) await SavePositionAsync().ConfiguredAwait();
             }
         }

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -10,8 +11,8 @@ namespace FeatureLoom.Tests.LogStorage;
 
 /// <summary>
 /// Randomized operation sequences with simulated crashes: the log folder is copied while the writer is open (a process kill between
-/// operations), then damaged the way a crash or a lost optional file can (torn tail of the active segment, missing / truncated / corrupt
-/// accelerator files, leftover temp files). After reopening, all queries must match a model of the written entries.
+/// operations), then damaged the way a crash, a power loss or a lost file can (torn tail of the active segment, lost index files or index
+/// ends, missing / truncated / corrupt accelerator files, leftover temp files). After reopening, all queries must match a model of the written entries.
 /// </summary>
 public class LogCrashRecoveryTests : LogStorageTestBase
 {
@@ -37,12 +38,13 @@ public class LogCrashRecoveryTests : LogStorageTestBase
     private const string KeyStateFileName = "keys.state";
     private static readonly DateTime T0 = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
 
-    public static IEnumerable<object[]> Seeds => Enumerable.Range(0, 12).Select(i => new object[] { i });
+    private static readonly int[] seeds = Enumerable.Range(0, 12).ToArray();
 
     private sealed class Run
     {
         public Random Random;
         public LogIndexSchema Schema;
+        public bool SecureDelete;
         public Action<LogStorageOptions> Configure;
         public string Directory;
         public LogWriter Writer;
@@ -75,9 +77,29 @@ public class LogCrashRecoveryTests : LogStorageTestBase
         return new LogWriter(options, CreateRegistry(run.Schema, run.Directory));
     }
 
-    [Theory]
-    [MemberData(nameof(Seeds))]
-    public async Task RandomOperations_WithCrashes_RecoverConsistently(int seed)
+    /// <remarks>
+    /// The seeds run in parallel (each on its own folders), because test cases of this assembly run one after another. To debug a failure,
+    /// reduce <see cref="seeds"/> to the reported seed.
+    /// </remarks>
+    [Fact]
+    public async Task RandomOperations_WithCrashes_RecoverConsistently()
+    {
+        var failures = new ConcurrentQueue<string>();
+        await Task.WhenAll(seeds.Select(seed => Task.Run(async () =>
+        {
+            try
+            {
+                await RunRandomOperations(seed);
+            }
+            catch (Exception e)
+            {
+                failures.Enqueue($"Seed {seed}: {e}");
+            }
+        })));
+        Assert.True(failures.IsEmpty, string.Join("\n\n", failures));
+    }
+
+    private async Task RunRandomOperations(int seed)
     {
         var random = new Random(seed);
         // Handle fields require full headers.
@@ -92,6 +114,7 @@ public class LogCrashRecoveryTests : LogStorageTestBase
         var run = new Run
         {
             Random = random,
+            SecureDelete = secureDelete,
             Schema = new LogIndexSchema(
                 fields: new[] { new LogFieldDefinition("sensor", LogFieldKind.Handle, 4), new LogFieldDefinition("value", LogFieldKind.Raw, 4) },
                 typeIdSize: 1,
@@ -144,9 +167,22 @@ public class LogCrashRecoveryTests : LogStorageTestBase
                     action = "delete";
                     var candidates = run.Entries.Where(e => !e.Deleted && !e.Removed).ToList();
                     if (candidates.Count == 0) continue;
-                    var entry = candidates[random.Next(candidates.Count)];
-                    Assert.True(await run.Writer.TryDeleteAsync(entry.Id), $"{context}, step {step}: delete {entry.Id}");
-                    entry.Deleted = true;
+                    if (random.Next(2) == 0)
+                    {
+                        var entry = candidates[random.Next(candidates.Count)];
+                        Assert.True(await run.Writer.TryDeleteAsync(entry.Id), $"{context}, step {step}: delete {entry.Id}");
+                        entry.Deleted = true;
+                    }
+                    else
+                    {
+                        action = "delete many";
+                        var batch = candidates.OrderBy(_ => random.Next()).Take(1 + random.Next(8)).ToList();
+                        // The already deleted entry must not be counted.
+                        var ids = batch.Concat(run.Entries.Where(e => e.Deleted).Take(1)).Select(e => e.Id).ToList();
+                        int deleted = await run.Writer.TryDeleteManyAsync(ids);
+                        Assert.True(deleted == batch.Count, $"{context}, step {step}: deleted {deleted} of {string.Join(", ", ids)}");
+                        foreach (var entry in batch) entry.Deleted = true;
+                    }
                 }
                 else if (op < 74)
                 {
@@ -197,8 +233,12 @@ public class LogCrashRecoveryTests : LogStorageTestBase
         Track(run, id, reading, drop);
     }
 
-    private static void Track(Run run, LogEntryId id, Reading reading, bool drop) =>
+    private static void Track(Run run, LogEntryId id, Reading reading, bool drop)
+    {
+        // Ids of entries lost in a crash are used again.
+        run.Entries.RemoveAll(e => e.Id == id);
         run.Entries.Add(new Entry { Id = id, Sensor = reading.Sensor, Value = reading.Value, Second = (long)(reading.Time - T0).TotalSeconds, Drop = drop });
+    }
 
     private static uint[] Sequences(string dir) =>
         Directory.GetFiles(dir, LogSegmentFiles.IndexSearchPattern)
@@ -232,21 +272,73 @@ public class LogCrashRecoveryTests : LogStorageTestBase
 
         uint active = Sequences(crashed).Last();
         bool torn = random.Next(2) == 0;
-        if (torn) TearActiveTail(run, crashed);
+        // First entry per segment whose index record was lost and is restored from the segment file.
+        var lostIndexes = new Dictionary<uint, uint>();
+        if (torn) TearActiveTail(run, crashed, lostIndexes);
+        if (random.Next(3) == 0) DamageIndexFile(random, crashed, active, torn, lostIndexes);
         if (random.Next(2) == 0) DamageOptionalFiles(random, crashed);
         if (random.Next(3) == 0) AddLeftoverTempFiles(random, crashed);
 
         run.Writer = CreateWriter(run);
-        if (!torn) return;
+        if (!torn && lostIndexes.Count == 0) return;
 
-        // The torn active segment keeps a prefix of its entries; later entries of the model are lost.
         using var reader = new LogReader(crashed, CreateRegistry(run.Schema, crashed));
         var present = await reader.QueryAsync<Reading>(new LogQuery());
+        // The deleted flag is only stored in the index; without it, only entries whose content was zeroed stay deleted.
+        var presentIds = new HashSet<LogEntryId>(present.Select(e => e.Info.Id));
+        foreach (var entry in run.Entries)
+        {
+            if (entry.Deleted && lostIndexes.TryGetValue(entry.Id.SegmentSequence, out uint first) && entry.Id.EntryIndex >= first && presentIds.Contains(entry.Id))
+            {
+                Assert.False(run.SecureDelete, $"Secure-deleted entry {entry.Id} came back.");
+                entry.Deleted = false;
+            }
+        }
+        if (!torn) return;
+
+        // The torn active segment keeps a prefix of its entries; later entries of the model are lost. Deleted entries at its end may still
+        // exist and can come back with a later loss of the index.
         uint kept = present.Where(e => e.Info.Id.SegmentSequence == active).Select(e => e.Info.Id.EntryIndex + 1).DefaultIfEmpty(0u).Max();
-        run.Entries.RemoveAll(e => e.Id.SegmentSequence == active && e.Id.EntryIndex >= kept);
+        run.Entries.RemoveAll(e => e.Id.SegmentSequence == active && e.Id.EntryIndex >= kept && !e.Deleted);
     }
 
-    private static void TearActiveTail(Run run, string dir)
+    // Loses a whole index file, its header, or the end of an uncompressed one. The segment files stay intact, so everything can be restored.
+    private static void DamageIndexFile(Random random, string dir, uint active, bool activeTorn, Dictionary<uint, uint> lostIndexes)
+    {
+        var sequences = Sequences(dir);
+        // The oldest one counts as a leftover of the retention if its index is missing.
+        uint sequence = random.Next(2) == 0 || sequences.Length < 3 ? active : sequences[1 + random.Next(sequences.Length - 2)];
+        string indexFile = Directory.GetFiles(dir, LogSegmentFiles.GetIndexSearchPattern(sequence)).Single();
+        string segmentFile = Path.ChangeExtension(indexFile, LogSegmentFiles.SegmentExtension);
+        if (sequence == active && (activeTorn || new FileInfo(segmentFile).Length == 0)) return;
+        lostIndexes[sequence] = 0;
+        if (random.Next(2) == 0)
+        {
+            File.Delete(indexFile);
+            return;
+        }
+        // Closed segments are only checked from the last one down to the first intact one.
+        if (sequence != active && sequence != sequences[sequences.Length - 2]) return;
+        using var stream = new FileStream(indexFile, FileMode.Open, FileAccess.ReadWrite);
+        var header = LogIndexFileHeader.Read(stream);
+        int headerSize = (int)stream.Position;
+        long count = header.CompressedRecords ? 0 : (stream.Length - headerSize) / header.Schema.RecordSize;
+        if (count == 0 || random.Next(2) == 0)
+        {
+            stream.Position = random.Next(headerSize);
+            int value = stream.ReadByte();
+            stream.Position--;
+            // Not in the version field: files of other versions are never replaced.
+            if (stream.Position == 4 || stream.Position == 5) return;
+            stream.WriteByte((byte)(value ^ (1 + random.Next(255))));
+            return;
+        }
+        long length = stream.Length;
+        stream.SetLength(headerSize + random.Next((int)count) * (long)header.Schema.RecordSize + random.Next(header.Schema.RecordSize));
+        if (random.Next(2) == 0) stream.SetLength(length);
+    }
+
+    private static void TearActiveTail(Run run, string dir, Dictionary<uint, uint> lostIndexes)
     {
         var random = run.Random;
         string indexFile = Directory.GetFiles(dir, LogSegmentFiles.IndexSearchPattern).OrderBy(f => f, StringComparer.Ordinal).Last();
@@ -262,6 +354,13 @@ public class LogCrashRecoveryTests : LogStorageTestBase
             int keep = random.Next(count + 1);
             int partial = keep < count && random.Next(2) == 0 ? random.Next(recordSize) : 0;
             Truncate(indexFile, headerSize + (long)keep * recordSize + partial);
+            lostIndexes[Sequences(dir).Last()] = (uint)keep;
+            // A power loss can keep the length, but not the content.
+            if (random.Next(2) == 0)
+            {
+                using var stream = new FileStream(indexFile, FileMode.Open, FileAccess.Write);
+                stream.SetLength(index.Length);
+            }
         }
         if (random.Next(2) == 0)
         {
@@ -352,6 +451,19 @@ public class LogCrashRecoveryTests : LogStorageTestBase
         }
     }
 
+    private static async Task<List<LogEntry<Reading>>> ReadBatches(LogReader reader, LogQuery query)
+    {
+        var result = new List<LogEntry<Reading>>();
+        LogEntryId? position = null;
+        while (true)
+        {
+            var batch = await reader.ReadBatchAsync<Reading>(query, position);
+            result.AddRange(batch.Entries);
+            if (!batch.HasMore) return result;
+            position = batch.Continuation;
+        }
+    }
+
     private static async Task Verify(Run run, string context)
     {
         var random = run.Random;
@@ -359,6 +471,14 @@ public class LogCrashRecoveryTests : LogStorageTestBase
         var live = run.Entries.Where(e => !e.Removed && !e.Deleted).OrderBy(e => e.Id).ToList();
         AssertEntries(live, await reader.QueryAsync<Reading>(new LogQuery()), context + ": all");
         AssertEntries(ExpectedLatest(run, long.MaxValue), await reader.QueryLatestAsync<Reading>(new LogQuery()), context + ": latest");
+
+        int batchSize = 1 + live.Count % 60;
+        AssertEntries(live, await ReadBatches(reader, new LogQuery { Limit = batchSize }), $"{context}: batches of {batchSize}");
+        AssertEntries(live.AsEnumerable().Reverse(), await ReadBatches(reader, new LogQuery { Limit = batchSize, Reverse = true }), $"{context}: reverse batches of {batchSize}");
+        Assert.True(live.GroupBy(e => e.Sensor).OrderByDescending(g => g.Count()).ThenBy(g => g.Key, StringComparer.Ordinal).Select(g => $"{g.Key}: {g.Count()}")
+            .SequenceEqual((await reader.CountByFieldAsync(SensorField, new LogQuery())).Select(c => c.ToString())), context + ": count by sensor");
+        Assert.True(live.GroupBy(e => T0.AddSeconds(e.Second / 10 * 10)).OrderBy(g => g.Key).Select(g => (g.Key, (long)g.Count()))
+            .SequenceEqual((await reader.CountByTimeAsync(TimeSpan.FromSeconds(10), new LogQuery())).Select(c => (c.Start, c.Count))), context + ": count by time");
 
         string sensor = "s" + random.Next(10);
         var filter = new LogQuery { FieldFilters = new[] { LogFieldFilter.SourceEquals(SensorField, sensor) } };

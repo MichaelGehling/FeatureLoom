@@ -24,8 +24,9 @@ namespace FeatureLoom.LogStorage;
 /// the full record header keeps the original timestamp.</item>
 /// <item>Values of <see cref="LogFieldKind.Ascending"/> / <see cref="LogFieldKind.Descending"/> fields keep their order across the log
 /// (clamped or rejected, see <see cref="LogStorageOptions.MonotonicFieldViolation"/>), so readers can binary search them.</item>
-/// <item>Tail recovery on open: torn index records and segment bytes behind the last indexed record are truncated
-/// (not possible in <see cref="LogHeaderMode.None"/>, where record lengths are not stored).</item>
+/// <item>Tail recovery on open: torn index records are truncated and segment records without index record are indexed again, which requires
+/// a full record header (otherwise they are truncated; not possible in <see cref="LogHeaderMode.None"/>, where record lengths are not
+/// stored). Missing and damaged index files are rebuilt from the segment files the same way (see <see cref="LogStorageOptions.VerifyIndexes"/>).</item>
 /// <item><see cref="AppendAsync{T}"/> uses group commit: entries are queued and written by a background flush loop,
 /// which writes all queued entries and flushes once per batch (see <see cref="LogFlushPolicy"/>).
 /// Ordering between synchronous and queued asynchronous appends is not guaranteed.</item>
@@ -36,6 +37,7 @@ namespace FeatureLoom.LogStorage;
 /// are stored as the overflow handle (the field's max value); readers verify those against the record header.</item>
 /// <item>Secure delete (<see cref="LogMaintenancePolicy.SecureDelete"/>): a delete journals the entry id in <c>zeroing.jnl</c>, sets the
 /// deleted flag, zeroes the segment record and removes the journal; an interrupted zeroing is completed on open.</item>
+/// <item><see cref="TryDeleteManyAsync"/> deletes several entries with one pass per segment.</item>
 /// <item>Compression (<see cref="LogMaintenancePolicy.CompressAfter"/>): closed segment files are replaced by block-wise compressed files
 /// (see <see cref="LogCompressedSegment"/>) in the background or via <see cref="RunMaintenanceAsync"/>, without blocking appends. The active
 /// segment is never compressed. Interrupted compressions are cleaned up on open. With <see cref="LogMaintenancePolicy.CompactClosedSegments"/>
@@ -124,7 +126,7 @@ public sealed partial class LogWriter : ILogWriter
             logId = LogSchemaFile.TryLoad(directory, out var storedSchema, out var storedId) ? storedId : Guid.NewGuid();
             if (storedSchema == null || !LogIndexSchemaCodec.AreEqual(storedSchema, schema)) LogSchemaFile.Write(directory, schema, logId);
 
-            OpenActiveSegment();
+            OpenActiveSegment(storedSchema);
             RecoverCompressedSegments();
             RecoverRemovedSegments();
             ReplayZeroingJournal();
@@ -339,7 +341,35 @@ public sealed partial class LogWriter : ILogWriter
     {
         await DrainAsync(cancellationToken).ConfiguredAwait();
         cancellationToken.ThrowIfCancellationRequested();
-        return TryDelete(id);
+        return DeleteEntries(new List<LogEntryId>(1) { id }) > 0;
+    }
+
+    /// <summary>
+    /// Flags several entries as deleted. Much faster than calling <see cref="TryDeleteAsync"/> per entry if several of them are in the
+    /// same closed segment: its files are opened, flushed and (secure delete in a compressed segment) rewritten only once.
+    /// </summary>
+    /// <remarks>
+    /// Ids that don't exist or are already deleted are ignored; duplicates count once. Waits for queued asynchronous appends first;
+    /// cancellation applies to that wait, the deletes themselves are not interrupted.
+    /// Not atomic: if a segment fails (e.g. an IO error), the exception is thrown and entries of other segments may already be deleted;
+    /// calling it again with the same ids deletes the remaining ones. Appends only wait while entries of the active segment are deleted.
+    /// </remarks>
+    /// <param name="ids">Ids in any order; enumerated immediately on the calling thread.</param>
+    /// <param name="cancellationToken">Cancels waiting for queued appends.</param>
+    /// <returns>Number of entries deleted by this call.</returns>
+    public Task<int> TryDeleteManyAsync(IEnumerable<LogEntryId> ids, CancellationToken cancellationToken = default)
+    {
+        if (ids == null) throw new ArgumentNullException(nameof(ids));
+        var sorted = new List<LogEntryId>(ids);
+        SortDistinct(sorted);
+        return DeleteManyAsync(sorted, cancellationToken);
+    }
+
+    private async Task<int> DeleteManyAsync(List<LogEntryId> ids, CancellationToken cancellationToken)
+    {
+        await DrainAsync(cancellationToken).ConfiguredAwait();
+        cancellationToken.ThrowIfCancellationRequested();
+        return DeleteEntries(ids);
     }
 
     /// <inheritdoc/>
@@ -435,7 +465,7 @@ public sealed partial class LogWriter : ILogWriter
     }
 
     /// <summary>
-    /// Deletes an index file with an incomplete header if its segment file exists and is empty: the creation of the segment was interrupted,
+    /// Deletes an index file with an incomplete or damaged header if its segment file exists and is empty: the creation of the segment was interrupted,
     /// so nothing is lost. <see cref="CreateSegment"/> doesn't leave such files itself, but older versions and copies of a log folder can.
     /// </summary>
     private static bool TryDeleteIncompleteIndex(string indexFile)
@@ -444,7 +474,7 @@ public sealed partial class LogWriter : ILogWriter
         if (!segmentFile.Exists || segmentFile.Length != 0) return false;
         using (var stream = new FileStream(indexFile, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
         {
-            if (!LogIndexFileHeader.IsTruncated(stream)) return false;
+            if (!LogIndexFileHeader.IsDamaged(stream)) return false;
         }
         OptLog.WARNING()?.Build($"Deleting log index file '{indexFile}': the creation of its segment was interrupted.");
         File.Delete(indexFile);
@@ -468,10 +498,12 @@ public sealed partial class LogWriter : ILogWriter
         foreach (var file in files) TryDeleteFile(file.FullName);
     }
 
-    private void OpenActiveSegment()
+    private void OpenActiveSegment(LogIndexSchema storedSchema)
     {
         string lastIndexFile = FindLastIndexFile(out uint lastSequence);
         while (lastIndexFile != null && TryDeleteIncompleteIndex(lastIndexFile)) lastIndexFile = FindLastIndexFile(out lastSequence);
+        RepairIndexes(storedSchema);
+        lastIndexFile = FindLastIndexFile(out lastSequence);
         DeleteUnpublishedSegment(unchecked(lastSequence + 1));
 
         if (lastIndexFile == null)
@@ -496,9 +528,10 @@ public sealed partial class LogWriter : ILogWriter
             throw new InvalidDataException($"The last segment '{lastIndexFile}' is compressed; the writer's active segment must be uncompressed.");
         segmentStream = new FileStream(segmentFile, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read, StreamBufferSize);
         Recover();
-        RecoverZoneMap(lastIndexFile);
-        RestoreMonotonicValues();
         OpenHandleTable(lastIndexFile);
+        long unchangedEntries = RollForward();
+        RecoverZoneMap(lastIndexFile, unchangedEntries);
+        RestoreMonotonicValues();
         RestoreActiveKeys(lastIndexFile);
 
         if (!LogIndexSchemaCodec.AreEqual(activeHeader.Schema, schema) || activeHeader.SecureDelete != options.Maintenance.SecureDelete)
@@ -509,6 +542,10 @@ public sealed partial class LogWriter : ILogWriter
         }
     }
 
+    /// <summary>
+    /// Finds the last index record that points to a complete segment record and truncates the index behind it. The segment file is only
+    /// truncated by <see cref="RollForward"/>, because it may contain records whose index records are lost.
+    /// </summary>
     private void Recover()
     {
         var segmentSchema = activeHeader.Schema;
@@ -517,6 +554,7 @@ public sealed partial class LogWriter : ILogWriter
         long segmentLength = segmentStream.Length;
         long validSegmentLength = 0;
         var record = new byte[recordSize];
+        var previous = new byte[recordSize];
 
         while (count > 0)
         {
@@ -533,7 +571,13 @@ public sealed partial class LogWriter : ILogWriter
             }
             else
             {
-                long length = ReadRecordLength(segmentStream, segmentSchema.HeaderMode, position, segmentLength);
+                long length = ReadRecordLength(segmentStream, segmentSchema, position, segmentLength);
+                // A lost index record (zeros after a power loss) points to the first segment record.
+                if (length >= 0 && count > 1)
+                {
+                    ReadIndexRecord(indexStream, indexHeaderSize, recordSize, count - 2, previous);
+                    if (LogIndexRecordCodec.ReadPosition(segmentSchema, previous, 0) >= (ulong)position) length = -1;
+                }
                 if (length >= 0)
                 {
                     validSegmentLength = position + length;
@@ -546,29 +590,31 @@ public sealed partial class LogWriter : ILogWriter
         if (count > uint.MaxValue) throw new InvalidDataException("Index file contains too many entries.");
         long validIndexLength = indexHeaderSize + count * recordSize;
         if (indexStream.Length != validIndexLength) indexStream.SetLength(validIndexLength);
-        if (segmentLength != validSegmentLength) segmentStream.SetLength(validSegmentLength);
         entryCount = (uint)count;
         segmentEnd = validSegmentLength;
         indexEnd = validIndexLength;
-        segmentStream.Position = segmentEnd;
-
-        if (count > 0)
-        {
-            ReadIndexRecord(indexStream, indexHeaderSize, recordSize, count - 1, record);
-            var last = activeHeader.FromTimeOffset(LogIndexRecordCodec.ReadTimeOffset(record, 0));
-            if (last > lastTimestamp) lastTimestamp = last;
-        }
         indexStream.Position = indexEnd;
     }
 
-    private static long ReadRecordLength(Stream stream, LogHeaderMode mode, long position, long segmentLength)
+    private void RestoreLastTimestamp()
+    {
+        if (entryCount == 0) return;
+        var record = new byte[activeHeader.Schema.RecordSize];
+        ReadIndexRecord(indexStream, indexHeaderSize, record.Length, entryCount - 1, record);
+        indexStream.Position = indexEnd;
+        var last = activeHeader.FromTimeOffset(LogIndexRecordCodec.ReadTimeOffset(record, 0));
+        if (last > lastTimestamp) lastTimestamp = last;
+    }
+
+    /// <summary>Length of the segment record at <paramref name="position"/>, or -1 if there is no complete record.</summary>
+    private static long ReadRecordLength(Stream stream, LogIndexSchema schema, long position, long segmentLength)
     {
         if (position < 0 || position >= segmentLength) return -1;
         int prefixSize = (int)Math.Min(LogBinaryRecordFraming.MaxLengthPrefixSize, segmentLength - position);
         var header = new byte[prefixSize];
         stream.Position = position;
         if (!LogFileIO.TryReadExactly(stream, header, prefixSize)) return -1;
-        if (LogBinaryRecordFraming.TryGetRecordLength(mode, header, 0, prefixSize, out long length) != LogRecordReadStatus.Ok) return -1;
+        if (!LogBinaryRecordFraming.TryGetPlausibleLength(schema, LogBinaryRecordFraming.GetMinMetaSize(schema), header, 0, prefixSize, out long length, out _)) return -1;
         return position + length <= segmentLength ? length : -1;
     }
 
@@ -614,7 +660,7 @@ public sealed partial class LogWriter : ILogWriter
 
     private void RewriteHeader(DateTime baseTime)
     {
-        var header = new LogIndexFileHeader(schema, activeHeader.SegmentSequence, baseTime, activeHeader.SecureDelete, logId);
+        var header = new LogIndexFileHeader(activeHeader.Schema, activeHeader.SegmentSequence, baseTime, activeHeader.SecureDelete, logId);
         var headerBytes = header.ToBytes();
         if (headerBytes.Length != indexHeaderSize) throw new InvalidOperationException("Index header size changed unexpectedly.");
         indexStream.Position = 0;
