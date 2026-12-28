@@ -27,7 +27,7 @@ Embedded, file-based append-only log: segment files with framed records plus a f
 | [18-key-state.md](log-storage/18-key-state.md) | Sub-plan (done): key state – latest value per key at a time, per-segment key files, state file, retired table (replaces carry-forward copies) |
 | [19-recompaction.md](log-storage/19-recompaction.md) | Sub-plan (done): recompaction of compressed segments with entries deleted after compaction (`compaction.jnl`, `RecompactThreshold`) |
 | [20-segment-events.md](log-storage/20-segment-events.md) | Sub-plan (done): MessageFlow hook for maintenance results (`LogWriter.SegmentEvents`: compressed, recompacted, deleted, archived) |
-| [21-refactoring.md](log-storage/21-refactoring.md) | Sub-plan (open): simplify and optimize the existing code (review results and steps) |
+| [21-refactoring.md](log-storage/21-refactoring.md) | Sub-plan (stages A and B done): simplify and optimize the existing code (review results and steps) |
 | [FileFormats.md](../../FeatureLoom.Core/LogStorage/FileFormats.md) | Reference: byte-level specification of all files of a log folder (kept next to the code) |
 
 ## Steps and status
@@ -45,11 +45,14 @@ Status: ✅ done, 🟡 partly done, ⬜ open.
 8. 🟡 Tests: implemented parts covered (round trips, queries, multi-log merge, recovery, concurrency, read-ahead, segment list refresh, zone maps, monotonic fields, segment summaries, handle fields incl. lookup table overflow and repair, secure delete incl. journal replay, compression incl. maintenance and crash states, retention limits incl. open readers and leftover recovery, archiving incl. interrupted moves and re-attach, snapshots incl. concurrent appends). Randomized crash tests done (`LogCrashRecoveryTests`: 12 seeds × 120 random operations over all features; crash = folder copy while the writer is open, plus torn active tail, damaged / missing optional files and leftover temp files; all queries checked against a model). Found: an explicit rollover of an empty segment created an empty closed segment, so readers demanded a missing `types.map` (fixed: no-op). Not covered: crashes inside maintenance replaces beyond leftover temp files.
 9. 🟡 Benchmarks: append (`LogWriterAppendBenchmark`, `LogWriterCpuBenchmark`), query (`LogReaderQueryBenchmark`, `LogReaderCpuBenchmark`, `LogReaderZoneMapBenchmark`, `LogReaderSegmentSummaryBenchmark`, `LogHandleFieldBenchmark`), compressed segments (`LogReaderCompressionBenchmark`, results in [10-compression.md](log-storage/10-compression.md)) and compressed indexes (`LogReaderIndexCompressionBenchmark`, results in [17-index-compression.md](log-storage/17-index-compression.md)) done. Open: multi-log merge.
 10. ✅ Skill file [`.github/skills/log-storage.md`](../../.github/skills/log-storage.md) (structure, invariants, lock order, testing conventions).
-11. ⬜ Refactoring ([21-refactoring.md](log-storage/21-refactoring.md)): stage A done (shared schema instances, `AtomicFile`, `LogFileIO`), stage B (structure) open.
+11. ✅ Refactoring ([21-refactoring.md](log-storage/21-refactoring.md)): stage A (shared schema instances, `AtomicFile`, `LogFileIO`) and stage B (segment handle, key state files, maintenance steps, test base class) done; stage C (append path field access, test run time) is optional and only kept if measurements justify it.
 
 ## Next
-1. Refactoring stage B ([21-refactoring.md](log-storage/21-refactoring.md)) before extending the key state.
-2. Candidates: key state later stage (`MaxKeys`, initial values / aggregates in the retired table, append-only state updates; see [18-key-state.md](log-storage/18-key-state.md)).
+1. Bugs in the index header handling (older than the refactoring, both reproduced with a probe test):
+   - `CreateSegment` creates the `.idx` file empty and writes the header afterwards. After a crash in between, the log can't be opened anymore (`InvalidDataException`: header truncated); readers of other processes can hit the same exception in that window. Idea: publish the file with its complete header (temp file + move), and let recovery handle a last segment with an incomplete header.
+   - `RewriteHeader` changes the base time on the first append to an empty segment, but a reader that opened the segment before keeps the old one and returns wrong timestamps. Idea: don't cache the header of an empty segment.
+2. Optional: refactoring stage C ([21-refactoring.md](log-storage/21-refactoring.md)).
+3. Candidates: key state later stage (`MaxKeys`, initial values / aggregates in the retired table, append-only state updates; see [18-key-state.md](log-storage/18-key-state.md)).
 
 ## Non-goals / limitations
 - Single writer process per log (enforced by `writer.lock`; readers may run in other processes on the same machine); no replication, partitioning or HA.

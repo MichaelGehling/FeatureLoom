@@ -101,10 +101,7 @@ public sealed class LogIndexFileHeader
 
     /// <summary>Reads a header from the start of <paramref name="stream"/>.</summary>
     /// <exception cref="InvalidDataException">The header is truncated, corrupt or of an unsupported version.</exception>
-    public static LogIndexFileHeader Read(Stream stream) => Read(stream, null);
-
-    /// <summary>Like <see cref="Read(Stream)"/>, but takes the schema instance from <paramref name="schemas"/> (if not null).</summary>
-    internal static LogIndexFileHeader Read(Stream stream, LogSchemaCache schemas)
+    public static LogIndexFileHeader Read(Stream stream)
     {
         if (stream == null) throw new ArgumentNullException(nameof(stream));
         var prefix = new byte[10];
@@ -119,7 +116,7 @@ public sealed class LogIndexFileHeader
         Array.Copy(prefix, buffer, prefix.Length);
         int rest = buffer.Length - prefix.Length;
         if (LogFileIO.ReadAtMost(stream, buffer, prefix.Length, rest) != rest) throw new InvalidDataException("Index header is truncated.");
-        return Parse(buffer, schemas);
+        return Parse(buffer);
     }
 
     /// <summary>Parses a serialized header.</summary>

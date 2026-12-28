@@ -128,7 +128,12 @@ public partial class LogReaderTests
             var wait = reader.WaitForEntriesAsync(default, TimeSpan.FromSeconds(30));
             await Task.Delay(50);
             Assert.False(wait.IsCompleted);
-            foreach (var file in Directory.GetFiles(source)) File.Copy(file, Path.Combine(directory, Path.GetFileName(file)));
+            // The index file makes the segment visible, so it comes last and complete: readers reject a partial header.
+            string indexFile = IndexFile(source, 1);
+            foreach (var file in Directory.GetFiles(source).Where(f => f != indexFile)) File.Copy(file, Path.Combine(directory, Path.GetFileName(file)));
+            string target = Path.Combine(directory, Path.GetFileName(indexFile));
+            File.Copy(indexFile, target + ".tmp");
+            File.Move(target + ".tmp", target);
             Assert.True(await CompletesWithin(wait, TimeSpan.FromSeconds(10)));
         }
         finally

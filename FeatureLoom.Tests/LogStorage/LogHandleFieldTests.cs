@@ -10,7 +10,7 @@ using Xunit;
 
 namespace FeatureLoom.Tests.LogStorage;
 
-public class LogHandleFieldTests : IDisposable
+public class LogHandleFieldTests : LogStorageTestBase
 {
     public class Msg
     {
@@ -19,13 +19,7 @@ public class LogHandleFieldTests : IDisposable
     }
 
     private const int PathField = 1;
-    private readonly string directory = Path.Combine(Path.GetTempPath(), "FeatureLoomLogHandleFieldTests", Guid.NewGuid().ToString("N"));
     private string TableFile => Path.Combine(directory, LogHandleTableFile.FileName);
-
-    public void Dispose()
-    {
-        if (Directory.Exists(directory)) Directory.Delete(directory, true);
-    }
 
     private static LogIndexSchema CreateSchema(int pathSize = 2, LogHeaderMode headerMode = LogHeaderMode.Full, LogFieldKind pathKind = LogFieldKind.Handle) => new LogIndexSchema(
         fields: new[] { new LogFieldDefinition("id", LogFieldKind.Raw, 4), new LogFieldDefinition("path", pathKind, pathSize) },

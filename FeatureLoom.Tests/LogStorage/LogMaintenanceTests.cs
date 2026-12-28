@@ -10,7 +10,7 @@ using Xunit;
 
 namespace FeatureLoom.Tests.LogStorage;
 
-public class LogMaintenanceTests : IDisposable
+public class LogMaintenanceTests : LogStorageTestBase
 {
     public class Secret
     {
@@ -18,14 +18,8 @@ public class LogMaintenanceTests : IDisposable
         public string Text { get; set; }
     }
 
-    private readonly string directory = Path.Combine(Path.GetTempPath(), "FeatureLoomLogMaintenanceTests", Guid.NewGuid().ToString("N"));
     // Small blocks: segments span several blocks, so rewrites copy unaffected blocks.
     private const int BlockSize = 64;
-
-    public void Dispose()
-    {
-        if (Directory.Exists(directory)) Directory.Delete(directory, true);
-    }
 
     private static readonly LogIndexSchema Schema = new LogIndexSchema(
         fields: new[] { new LogFieldDefinition("level", LogFieldKind.Raw, 1) },
@@ -59,23 +53,11 @@ public class LogMaintenanceTests : IDisposable
 
     private LogReader CreateReader() => new LogReader(directory, CreateRegistry());
 
-    private string IndexFile(uint sequence) => Assert.Single(Directory.GetFiles(directory, LogSegmentFiles.GetIndexSearchPattern(sequence)));
-
-    private string SegmentFile(uint sequence) => Path.ChangeExtension(IndexFile(sequence), LogSegmentFiles.SegmentExtension);
-
     private string CompressedFile(uint sequence) => SegmentFile(sequence) + LogSegmentCompressions.Default.FileExtension;
 
     private string JournalFile => Path.Combine(directory, LogWriter.ZeroingJournalFileName);
 
     private string CompactionJournal => Path.Combine(directory, LogWriter.CompactionJournalFileName);
-
-    private static byte[] ReadShared(string file)
-    {
-        using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-        using var copy = new MemoryStream();
-        stream.CopyTo(copy);
-        return copy.ToArray();
-    }
 
     // Via LogCompressedSegmentReader: GZipStream of .NET Framework stops after the first gzip member.
     private static byte[] Decompress(string compressedFile)
@@ -98,18 +80,6 @@ public class LogMaintenanceTests : IDisposable
         return positions;
     }
 
-    private static bool Contains(byte[] data, string text)
-    {
-        var pattern = Encoding.UTF8.GetBytes(text);
-        for (int i = 0; i + pattern.Length <= data.Length; i++)
-        {
-            int j = 0;
-            while (j < pattern.Length && data[i + j] == pattern[j]) j++;
-            if (j == pattern.Length) return true;
-        }
-        return false;
-    }
-
     // Full header: payload length (0-3) and the one-byte meta length behind the CRC are kept.
     private static void AssertZeroed(byte[] before, byte[] after, long start, long end)
     {
@@ -121,13 +91,6 @@ public class LogMaintenanceTests : IDisposable
             if (kept) Assert.True(before[i] == after[i], $"Byte {i} changed.");
             else Assert.True(after[i] == 0, $"Byte {i} (record offset {offset}) is not zeroed.");
         }
-    }
-
-    private static async Task WaitUntil(Func<bool> condition)
-    {
-        var timeout = DateTime.UtcNow.AddSeconds(20);
-        while (!condition() && DateTime.UtcNow < timeout) await Task.Delay(10);
-        Assert.True(condition(), "Condition not reached in time.");
     }
 
     // Segments 1..segmentCount-1 are closed, the last one is active; entry texts are "s{segment}-{index}" padded to span several blocks.

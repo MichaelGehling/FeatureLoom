@@ -74,7 +74,7 @@ public sealed partial class LogWriter
         double threshold = options.Maintenance.RecompactThreshold.Value;
         using (maintenanceLock.Lock())
         {
-            if (disposed) throw new OperationCanceledException("The log writer was disposed.");
+            ThrowIfDisposedDuringMaintenance();
             string path = CompactionJournalPath;
             if (!File.Exists(path)) return;
             byte[] data = File.ReadAllBytes(path);

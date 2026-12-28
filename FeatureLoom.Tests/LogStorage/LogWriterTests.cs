@@ -7,7 +7,7 @@ using Xunit;
 
 namespace FeatureLoom.Tests.LogStorage;
 
-public class LogWriterTests : IDisposable
+public class LogWriterTests : LogStorageTestBase
 {
     public class Msg
     {
@@ -15,12 +15,6 @@ public class LogWriterTests : IDisposable
         public string User { get; set; }
     }
 
-    private readonly string directory = Path.Combine(Path.GetTempPath(), "FeatureLoomLogWriterTests", Guid.NewGuid().ToString("N"));
-
-    public void Dispose()
-    {
-        if (Directory.Exists(directory)) Directory.Delete(directory, true);
-    }
 
     private static LogIndexSchema CreateSchema(LogHeaderMode headerMode = LogHeaderMode.Full) => new LogIndexSchema(
         flagNames: new[] { "error" },

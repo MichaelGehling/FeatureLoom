@@ -9,7 +9,7 @@ using Xunit;
 
 namespace FeatureLoom.Tests.LogStorage;
 
-public class LogArchivingTests : IDisposable
+public class LogArchivingTests : LogStorageTestBase
 {
     public class Item
     {
@@ -18,22 +18,14 @@ public class LogArchivingTests : IDisposable
     }
 
     private const int UserField = 0;
-    private readonly string root = Path.Combine(Path.GetTempPath(), "FeatureLoomLogArchivingTests", Guid.NewGuid().ToString("N"));
-    private readonly string directory;
     private readonly string archive;
     private readonly string snapshot;
     private static readonly LogIndexSchema Schema = new LogIndexSchema(fields: new[] { new LogFieldDefinition("user", LogFieldKind.Handle, 2) }, typeIdSize: 1);
 
     public LogArchivingTests()
     {
-        directory = Path.Combine(root, "log");
         archive = Path.Combine(root, "archive");
         snapshot = Path.Combine(root, "snapshot");
-    }
-
-    public void Dispose()
-    {
-        if (Directory.Exists(root)) Directory.Delete(root, true);
     }
 
     private static LogPayloadTypeRegistry CreateRegistry(string folder)
@@ -91,13 +83,6 @@ public class LogArchivingTests : IDisposable
 
     private static Task<List<string>> QueryUser(string folder, string user) =>
         QueryTexts(folder, new LogQuery { FieldFilters = new[] { LogFieldFilter.SourceEquals(UserField, user) } });
-
-    private static uint[] FileSequences(string folder) => Directory.GetFiles(folder, LogSegmentFiles.Prefix + ".*")
-        .Select(f => uint.Parse(Path.GetFileName(f).Split('.')[1])).Distinct().OrderBy(s => s).ToArray();
-
-    private static string[] SegmentFilesOf(string folder, uint sequence) => Directory.GetFiles(folder, LogSegmentFiles.Prefix + "." + sequence.ToString("D10") + ".*");
-
-    private static string IndexFileOf(string folder, uint sequence) => Assert.Single(SegmentFilesOf(folder, sequence), f => f.EndsWith(LogSegmentFiles.IndexExtension));
 
     private static string[] ClosedFileNames(string folder, uint active) => Enumerable.Range(1, (int)active - 1)
         .SelectMany(s => SegmentFilesOf(folder, (uint)s)).Select(Path.GetFileName).OrderBy(f => f, StringComparer.Ordinal).ToArray();
@@ -192,7 +177,7 @@ public class LogArchivingTests : IDisposable
             Assert.Equal(1, (await writer.RunMaintenanceAsync()).RemovedSegments);
         }
         // A crash after moving the index file of segment 2 leaves its other files in the log folder.
-        string index = IndexFileOf(directory, 2);
+        string index = IndexFile(directory, 2);
         File.Move(index, Path.Combine(archive, Path.GetFileName(index)));
         Assert.NotEmpty(SegmentFilesOf(directory, 2));
 
@@ -207,7 +192,7 @@ public class LogArchivingTests : IDisposable
     public async Task Leftovers_AreKeptWhileTheArchiveIsMissing()
     {
         using (var writer = CreateWriter()) Fill(writer, 3);
-        File.Delete(IndexFileOf(directory, 1));
+        File.Delete(IndexFile(directory, 1));
 
         // The archive folder may be unavailable (e.g. an unmounted volume) and hold the index file.
         using (var writer = CreateWriter(r => r.ArchiveDirectory = archive)) { }

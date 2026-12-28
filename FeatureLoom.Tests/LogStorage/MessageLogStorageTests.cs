@@ -11,7 +11,7 @@ using Xunit;
 namespace FeatureLoom.Tests.LogStorage;
 
 // MessageLog / MessageLogReader backed by a LogStorage log.
-public class MessageLogStorageTests : IDisposable
+public class MessageLogStorageTests : LogStorageTestBase
 {
     public class Event
     {
@@ -23,13 +23,7 @@ public class MessageLogStorageTests : IDisposable
         public string Text { get; set; }
     }
 
-    private readonly string directory = Path.Combine(Path.GetTempPath(), "FeatureLoomMessageLogStorageTests", Guid.NewGuid().ToString("N"));
     private readonly LogIndexSchema schema = new LogIndexSchema(typeIdSize: 1);
-
-    public void Dispose()
-    {
-        if (Directory.Exists(directory)) Directory.Delete(directory, true);
-    }
 
     private LogPayloadTypeRegistry CreateRegistry(bool allowImplicitTypes = true)
     {
@@ -43,16 +37,6 @@ public class MessageLogStorageTests : IDisposable
     private LogWriter CreateWriter() => new LogWriter(new LogStorageOptions { Directory = directory, Schema = schema }, CreateRegistry());
 
     private LogReader CreateReader() => new LogReader(directory, CreateRegistry());
-
-    private static async Task WaitUntil(Func<bool> condition, int timeoutMs = 10000)
-    {
-        var start = DateTime.UtcNow;
-        while (!condition())
-        {
-            if ((DateTime.UtcNow - start).TotalMilliseconds > timeoutMs) throw new TimeoutException("Condition not reached.");
-            await Task.Delay(5);
-        }
-    }
 
     private static int[] Numbers(CollectingSink<Event> sink) => sink.Snapshot().Select(e => e.Number).ToArray();
 

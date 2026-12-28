@@ -15,9 +15,9 @@ applyTo: "**/LogStorage/**"
   - `.Retention.cs` / `.Archive.cs`: retention, archive moves, leftover recovery
   - `.Snapshot.cs`: `CreateSnapshotAsync`
   - `.SecureDelete.cs`, `.ZoneMap.cs`, `.SegmentSummary.cs`, `.HandleFields.cs`, `.Monotonic.cs`
-  - `.KeyState.cs`: key state (per-append key tracking, `.key` file at rollover, merge into `keys.state`, retired values); formats in `LogKeyState.cs`
-- `LogReader` (`.cs`, `.Handles.cs` segment handle cache, `.HandleFields.cs`, `.KeyState.cs` latest-value/series queries) never writes; it also reads archives and snapshots. `MultiLogReader` merges logs by timestamp.
-- Shared helpers: `AtomicFile` (FeatureLoom.Helpers) for every whole-file write or replacement, `LogFileIO` for exact/partial stream reads and shared file reads, `LogSegmentFiles.FindIndexFile` for a segment's index file. Don't write these out again.
+  - `.KeyState.cs`: key state (per-append key tracking, `.key` file at rollover, merge into `keys.state`, retired values); key types in `LogKeyState.cs`, files in `LogKeyStateFiles.cs`, encoding in `LogKeyCodec.cs`
+- `LogReader` (`.cs`, `.Handles.cs` segment handle cache, `.SegmentHandle*.cs` open/reads/searches/zone maps of one segment, `.HandleFields.cs`, `.KeyState.cs` latest-value/series queries) never writes; it also reads archives and snapshots. `MultiLogReader` merges logs by timestamp.
+- Shared helpers: `AtomicFile` (FeatureLoom.Helpers) for every whole-file write or replacement, `LogFileIO` for exact/partial stream reads and shared file reads, `LogReadFile` for thread-safe positioned reads (the only place with per-target read code), `LogSegmentFiles.FindIndexFile` for a segment's index file. Don't write these out again.
 
 ## Invariants
 - **Single writer per log folder**, enforced by `writer.lock` (`FileShare.None`). Readers may run in other processes on the same machine.
@@ -29,7 +29,7 @@ applyTo: "**/LogStorage/**"
 - Closed segments are immutable except delete flags/zeroing and whole-file replacement (compression) via temp file + atomic replace. Temp files end in `.tmp` (`LogCompressedSegment.TempExtension`) and are cleaned up on open.
 - Compaction never changes positions or ids: deleted records are zeroed (secure-delete layout) while compressing, and the footer flag `Compacted` makes readers skip deleted records. Any reader path that decodes records must honor `SegmentHandle.DeletedRecordsZeroed` (secure delete or compacted).
 - Recompaction (`RecompactThreshold`) zeroes records of entries deleted after compaction, driven by the hint journal `compaction.jnl` (guarded by `maintenanceLock`). Hint files must stay harmless when lost or damaged: verify each id against the index (deleted flag) and the footer (`Compacted`) before zeroing.
-- A closed `.idx` may be compressed (header setting `CompressedRecords`, FileFormats.md §7.3; deletes set bitmap bits). Writer code reads/modifies closed indexes only via `LogIndexFile` (handles both layouts); reader code only via `SegmentHandle.ReadIndexAt` / `ReadCompressedRecordPair`. Never compute record counts from the file length of a closed index. Same-process readers retire handles whose index file length changed (`IsReplacedIndex`).
+- A closed `.idx` may be compressed (header setting `CompressedRecords`, FileFormats.md §7.3; deletes set bitmap bits). Writer code reads/modifies closed indexes only via `LogIndexFile` (handles both layouts); reader code only via `SegmentHandle.ReadIndex` / `ReadCompressedRecordPair`. Never compute record counts from the file length of a closed index. Same-process readers retire handles whose index file length changed (`IsReplacedIndex`).
 - A reader has one `LogIndexSchema` instance per distinct schema (`LogSchemaCache`, under `handleLock`), so data derived from a schema (filters, layouts, key mappings) can be cached by reference. New code that opens index headers in the reader must pass the cache.
 - `AtomicFile.Write` creates a missing target. Where a target deleted meanwhile must not come back (rewriting a compressed segment or index), use `File.Replace` directly.
 - The writer tracks `segmentEnd`, `indexEnd`, `zoneMapEnd`, `handleTableEnd` itself; querying `FileStream.Length`/`Position` flushes the write buffer and is avoided on the hot path.
@@ -40,7 +40,7 @@ applyTo: "**/LogStorage/**"
 ## Locks
 - Lock order: `maintenanceLock` (FeatureLock) → `deleteLock` (FeatureLock) → `writeLock` (MicroLock). Never take them in another order.
 - `writeLock` guards the append path; keep work under it minimal (no file copies, no compression). Long work on closed segments holds `maintenanceLock` only, so appends continue.
-- `Dispose` takes all three locks and sets `disposed`; background work checks `disposed` after acquiring `maintenanceLock` (throw `OperationCanceledException`), API entry points call `CheckNotDisposed()` under `writeLock` (`ObjectDisposedException`).
+- `Dispose` takes all three locks and sets `disposed`; background work calls `ThrowIfDisposedDuringMaintenance()` after acquiring `maintenanceLock` (`OperationCanceledException`), API entry points call `CheckNotDisposed()` under `writeLock` (`ObjectDisposedException`).
 - After changing the segment set, call `segmentListChanges.NotifyChanged()` (and `LogSegmentListChanges.Get(otherFolder)` for archives), so same-process readers refresh without polling.
 - `SegmentEvents` are sent via `SendSegmentEvent` only outside all writer locks (handlers may call the writer); it swallows and logs handler exceptions. Check `HasSegmentEventSinks` before collecting extra data for an event.
 
@@ -52,7 +52,7 @@ applyTo: "**/LogStorage/**"
 - Keep docs in sync: `FileFormats.md`, `LogWriter` class remarks, the sub-plan's step status and Findings, `log-storage.md` steps and Next.
 
 ## Testing
-- Tests use a unique temp folder per test class instance (`Path.GetTempPath()` + Guid) and delete it in `Dispose`.
+- Tests that need files derive from `LogStorageTestBase`: `directory` (log folder) and `root` (parent, for archives etc.) are unique per test and deleted afterwards. It also has `WaitUntil`, `ReadShared`, `IndexFile` / `SegmentFile` / `SegmentFilesOf` and `FileSequences`.
 - Disable automatic maintenance (`Maintenance = { AutoRun = false }`) unless the test is about it; it defaults to on and races with assertions.
 - `QueryStreamAsync` is unavailable on the netstandard2.0 build used by the net8.0/net48 test targets: guard such tests with `#if !CORE_NETSTANDARD2_0`.
 - Simulate crashes by manipulating files between writer instances (delete/move an `.idx`, truncate a tail, append torn bytes), then reopen and assert recovery. `LogCrashRecoveryTests` fuzzes this against a model of the entries (seeded, reproducible); extend its operations and `Verify` when adding features.

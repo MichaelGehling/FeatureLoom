@@ -178,7 +178,7 @@ public sealed partial class LogWriter
     {
         using (maintenanceLock.Lock())
         {
-            if (disposed) throw new OperationCanceledException("The log writer was disposed.");
+            ThrowIfDisposedDuringMaintenance();
             var segments = ListSegments();
             uint covered = keyStateCovered;
             if (!segments.Exists(s => s.Sequence > covered && s.Sequence < active)) return 0;
@@ -245,7 +245,7 @@ public sealed partial class LogWriter
         {
             // Retention keeps unmerged segments meanwhile (see RetireKeyValues).
             OptLog.ERROR()?.Build($"Merging the key state of the log in '{directory}' failed; retrying in {MaintenanceRetryWait}.", e);
-            if (nextDue == null || MaintenanceRetryWait < nextDue.Value) nextDue = MaintenanceRetryWait;
+            SetIfEarlier(ref nextDue, MaintenanceRetryWait);
         }
     }
 

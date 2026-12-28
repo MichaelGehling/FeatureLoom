@@ -7,7 +7,7 @@ using Xunit;
 
 namespace FeatureLoom.Tests.LogStorage;
 
-public partial class LogReaderTests : IDisposable
+public partial class LogReaderTests : LogStorageTestBase
 {
     public class Msg
     {
@@ -21,13 +21,7 @@ public partial class LogReaderTests : IDisposable
         public string Text { get; set; }
     }
 
-    private readonly string directory = Path.Combine(Path.GetTempPath(), "FeatureLoomLogReaderTests", Guid.NewGuid().ToString("N"));
     private static readonly DateTime T0 = new DateTime(2024, 1, 1, 0, 0, 0, DateTimeKind.Utc);
-
-    public void Dispose()
-    {
-        if (Directory.Exists(directory)) Directory.Delete(directory, true);
-    }
 
     // Hash fields require the full header; other modes are tested without the "user" field.
     private static LogIndexSchema CreateSchema(LogHeaderMode headerMode = LogHeaderMode.Full, bool withAudit = false) => new LogIndexSchema(

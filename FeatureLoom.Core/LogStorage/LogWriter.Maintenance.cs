@@ -174,30 +174,23 @@ public sealed partial class LogWriter
             uint sequence = segments[i].Sequence;
             string indexFile = segments[i].IndexFile;
             string segmentFile = Path.ChangeExtension(indexFile, LogSegmentFiles.SegmentExtension);
-            if (!File.Exists(segmentFile))
+            if (File.Exists(segmentFile))
             {
-                // Already compressed (e.g. before CompressIndex was enabled): only the index may be left.
-                if (compressIndex && TryCompressClosedIndex(sequence, indexFile, token, automatic))
+                // A segment is closed when its successor is created; the successor's start time is in its file name.
+                DateTime closed = i + 1 < segments.Count && segments[i + 1].HasStartTime ? segments[i + 1].StartTime : File.GetLastWriteTimeUtc(segmentFile);
+                TimeSpan age = DateTime.UtcNow - closed;
+                if (age < compressAfter)
                 {
-                    compressedIndexes++;
-                    SendSegmentEvent(LogSegmentEventKind.IndexCompressed, sequence, directory);
+                    SetIfEarlier(ref nextDue, compressAfter - age);
+                    continue;
                 }
-                continue;
+                if (TryCompressClosedSegment(sequence, indexFile, segmentFile, token, automatic))
+                {
+                    compressed++;
+                    SendSegmentEvent(LogSegmentEventKind.Compressed, sequence, directory);
+                }
             }
-            // A segment is closed when its successor is created; the successor's start time is in its file name.
-            DateTime closed = i + 1 < segments.Count && segments[i + 1].HasStartTime ? segments[i + 1].StartTime : File.GetLastWriteTimeUtc(segmentFile);
-            TimeSpan age = DateTime.UtcNow - closed;
-            if (age < compressAfter)
-            {
-                TimeSpan remaining = compressAfter - age;
-                if (nextDue == null || remaining < nextDue.Value) nextDue = remaining;
-                continue;
-            }
-            if (TryCompressClosedSegment(sequence, indexFile, segmentFile, token, automatic))
-            {
-                compressed++;
-                SendSegmentEvent(LogSegmentEventKind.Compressed, sequence, directory);
-            }
+            // Also if the segment was compressed earlier (e.g. before CompressIndex was enabled).
             if (compressIndex && TryCompressClosedIndex(sequence, indexFile, token, automatic))
             {
                 compressedIndexes++;
@@ -207,12 +200,20 @@ public sealed partial class LogWriter
         return compressed;
     }
 
-    private bool TryCompressClosedIndex(uint sequence, string indexFile, CancellationToken token, bool automatic)
+    private static void SetIfEarlier(ref TimeSpan? nextDue, TimeSpan due)
     {
-        using (maintenanceLock.Lock())
+        if (nextDue == null || due < nextDue.Value) nextDue = due;
+    }
+
+    // To be called while holding maintenanceLock: Dispose sets the flag while holding it, so the writer isn't disposed until the lock is released.
+    private void ThrowIfDisposedDuringMaintenance()
+    {
+        if (disposed) throw new OperationCanceledException("The log writer was disposed.");
+    }
+
+    private bool TryCompressClosedIndex(uint sequence, string indexFile, CancellationToken token, bool automatic) =>
+        TryCompressFile(sequence, indexFile, checkedIndexes, token, automatic, () =>
         {
-            if (disposed) throw new OperationCanceledException("The log writer was disposed.");
-            token.ThrowIfCancellationRequested();
             if (checkedIndexes.Contains(sequence)) return false;
             try
             {
@@ -230,35 +231,37 @@ public sealed partial class LogWriter
                 // Removed meanwhile (e.g. by retention).
                 return false;
             }
-            catch (Exception e) when (automatic && !(e is OperationCanceledException))
-            {
-                checkedIndexes.Add(sequence);
-                OptLog.ERROR()?.Build($"Compressing log index '{indexFile}' failed; it stays uncompressed until the log is reopened.", e);
-                return false;
-            }
-        }
-    }
+        });
 
-    private bool TryCompressClosedSegment(uint sequence, string indexFile, string segmentFile, CancellationToken token, bool automatic)
+    private bool TryCompressClosedSegment(uint sequence, string indexFile, string segmentFile, CancellationToken token, bool automatic) =>
+        TryCompressFile(sequence, segmentFile, failedCompressions, token, automatic, () =>
+        {
+            if (automatic && failedCompressions.Contains(sequence)) return false;
+            RecoverCompressedSegment(segmentFile);
+            if (!File.Exists(segmentFile)) return false;
+            LogCompressedSegment.CompressSegment(indexFile, options.Maintenance.Compression, options.Maintenance.CompressionBlockSize, token, options.Maintenance.CompactClosedSegments);
+            failedCompressions.Remove(sequence);
+            return true;
+        });
+
+    /// <summary>
+    /// Runs a compression step while holding maintenanceLock. Failures in automatic passes are logged and remembered in
+    /// <paramref name="skipped"/>, in explicit passes they are thrown.
+    /// </summary>
+    private bool TryCompressFile(uint sequence, string file, HashSet<uint> skipped, CancellationToken token, bool automatic, Func<bool> compress)
     {
         using (maintenanceLock.Lock())
         {
-            // Dispose sets the flag while holding maintenanceLock.
-            if (disposed) throw new OperationCanceledException("The log writer was disposed.");
+            ThrowIfDisposedDuringMaintenance();
             token.ThrowIfCancellationRequested();
-            if (automatic && failedCompressions.Contains(sequence)) return false;
             try
             {
-                RecoverCompressedSegment(segmentFile);
-                if (!File.Exists(segmentFile)) return false;
-                LogCompressedSegment.CompressSegment(indexFile, options.Maintenance.Compression, options.Maintenance.CompressionBlockSize, token, options.Maintenance.CompactClosedSegments);
-                failedCompressions.Remove(sequence);
-                return true;
+                return compress();
             }
             catch (Exception e) when (automatic && !(e is OperationCanceledException))
             {
-                failedCompressions.Add(sequence);
-                OptLog.ERROR()?.Build($"Compressing log segment '{segmentFile}' failed; it stays uncompressed until the log is reopened.", e);
+                skipped.Add(sequence);
+                OptLog.ERROR()?.Build($"Compressing log file '{file}' failed; it stays uncompressed until the log is reopened.", e);
                 return false;
             }
         }

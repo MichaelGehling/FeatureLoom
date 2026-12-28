@@ -4,14 +4,14 @@ Parent: [log-storage.md](../log-storage.md) (step 11)
 
 Goal: less duplication and easier navigation, plus efficiency where the code shows a real cost. No behavior or file format changes, except where noted. Hot paths must not get slower.
 
-Status: stage A done, stage B next. "Checked" = confirmed in the code; "reported" = found in the review, to be confirmed before starting.
+Status: stages A and B done, stage C optional. "Checked" = confirmed in the code; "reported" = found in the review, to be confirmed before starting.
 
 ## Stage A: done
 1. ✅ **Shared schema instances in the reader**. The caches in `LogReader.KeyState.cs` `LatestRun` are keyed by schema *reference*, but every segment handle parsed its own instance, so they never hit across segments.
    - Done: `LogSchemaCache`, one per reader, shared by the segment handles and the summary cache. `LogReader.Scan` reuses the `SegmentFilter` while the schema stays the same, also for the summary check.
    - Measured (net11, new `LogReaderLatestBenchmark`, one key per segment): `GetLatestInfo` over 1,000 segments allocates 821 instead of 1,244 KB; `CountBatch` 760 B instead of 28.6 KB (without summaries) / 1.3 KB (with).
    - No speedup proven: differences between interleaved runs were within the noise. The expected quadratic lookup cost does not matter at up to 1,000 segments; the gain is allocations only.
-2. ✅ **One helper for atomic file replacement**: `AtomicFile` in `FeatureLoom.Helpers` (byte array and stream callback variant, optional flush to disk), used for all whole-file writes of the log storage.
+2. ✅ **One helper for atomic file replacement**: `AtomicFile` in `FeatureLoom.Helpers` (byte array and stream callback variant, optional flush to disk), used for the whole-file writes of the log storage except those below and the hint journal `compaction.jnl`, which may be torn.
    - `CompressIndex` and `RewriteRecords` keep their own temp file handling (early returns, source closed before the replacement) and use `File.Replace` directly, so a target deleted meanwhile does not come back.
    - Fixed: `schema.def` and a new `types.map` were not flushed to disk, so a power loss could leave them damaged. `types.map` also counted as saved after a failed first write, so later entries could have used type ids missing in the file.
    - Stays separate: the `keys.retired` replacement that zeroes the old file first (secure delete).
@@ -20,11 +20,15 @@ Status: stage A done, stage B next. "Checked" = confirmed in the code; "reported
 
 Also fixed: `AutoRun_CompressesClosedSegmentsAfterRollover_NeverTheActiveOne` was flaky, because it did not wait until the original file was deleted.
 
-## Stage B: structure
-5. ⬜ **`SegmentHandle`** (checked): `TryOpen` and `TryRead` exist twice (`#if NET` / legacy) with the same validation, bounds and decode logic. Move `SegmentHandle` out of `LogReader.Handles.cs` (1,090 lines) into its own files and share everything except the positioned reads. The modern path keeps its lock-free reads and thread-local buffers.
-6. ⬜ **Key state files**: split `LogKeyState.cs` (768 lines, over a dozen types) into key types, files and codec (checked). Share header / count / CRC handling of `.key`, `keys.state` and `keys.retired` (reported). Best done before the later key state stage.
-7. ⬜ **Maintenance steps** (checked): `TryCompressClosedSegment` and `TryCompressClosedIndex` repeat lock, disposed / cancellation check and the automatic-vs-explicit error policy → one wrapper. Check whether retention and recompaction fit it too.
-8. ⬜ **Test helpers** (checked): temp folder, `CreateRegistry`, `CreateWriter` are repeated in over 10 test classes, `Fill` in 5, `WaitUntil` in 4 → shared base class / helper. Tests keep their own schemas and options.
+## Stage B: done
+5. ✅ **`SegmentHandle`**: `TryOpen` and `TryRead` existed twice (`#if NET` / legacy). Now one implementation in `LogReader.SegmentHandle.cs` (open, reads), `.Search.cs` (binary searches) and `.ZoneMap.cs`; `LogReader.Handles.cs` keeps the handle cache only (1,070 → 303 lines). The only per-target code is `LogReadFile` (positioned reads: lock-free `RandomAccess` on .NET, locked `FileStream` elsewhere).
+   - Measured (net11, `LogReaderQueryBenchmark` `TryRead` / `Latest1` / `Latest100`, one run each): same times within the noise (about 6.0 / 10.1 / 39 µs) and identical allocations.
+   - Changed on netstandard only: `TryRead` locks per file read instead of during the whole read and decode, so codecs may be called concurrently there too, as on .NET.
+6. ✅ **Key state files**: `LogKeyState.cs` split into key types (`LogKeyState.cs`), files (`LogKeyStateFiles.cs`) and encoding (`LogKeyCodec.cs`). The common start, key count and handling of invalid data of the three files exist once (`LogKeyCodec.BeginFile` / `TryParseFile`); the formats are unchanged.
+7. ✅ **Maintenance steps**: `TryCompressFile` holds lock, disposed / cancellation check and the automatic-vs-explicit error policy for segment and index compression. `CompressDueSegments` has one index compression block instead of two.
+   - Retention, recompaction and the key state merge don't fit the wrapper: their failure policies differ (retry later, stop at the first failure, pending outcomes). They only share `ThrowIfDisposedDuringMaintenance` and `SetIfEarlier`.
+8. ✅ **Test helpers**: `LogStorageTestBase` (temp folder, segment file lookup, shared reads, `WaitUntil`) replaces the copies in 15 test classes.
+   - `CreateRegistry`, `CreateWriter` and `Fill` stay in the classes: they differ in schema, payload and options, so a shared version would need more parameters than it saves lines.
 
 ## Stage C: only if measured
 9. ⬜ **Append path**: `LogIndexSchema.Fields` is an `IReadOnlyList` over an array, so each field access in `AppendLocked` and the framing is an interface call. Try an internal array access; keep it only if `LogWriterCpuBenchmark` shows a gain.

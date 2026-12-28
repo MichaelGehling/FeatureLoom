@@ -10,7 +10,7 @@ using Xunit;
 
 namespace FeatureLoom.Tests.LogStorage;
 
-public class LogReaderCompressionTests : IDisposable
+public class LogReaderCompressionTests : LogStorageTestBase
 {
     public class Msg
     {
@@ -20,15 +20,9 @@ public class LogReaderCompressionTests : IDisposable
         public string Text { get; set; }
     }
 
-    private readonly string directory = Path.Combine(Path.GetTempPath(), "FeatureLoomLogReaderCompressionTests", Guid.NewGuid().ToString("N"));
     private static readonly DateTime T0 = new DateTime(2024, 1, 1, 0, 0, 0, DateTimeKind.Utc);
     private const int SegmentCount = 4;
     private const int EntriesPerSegment = 300;
-
-    public void Dispose()
-    {
-        if (Directory.Exists(directory)) Directory.Delete(directory, true);
-    }
 
     private static LogIndexSchema CreateSchema(LogHeaderMode headerMode) => new LogIndexSchema(
         flagNames: new[] { "error" },

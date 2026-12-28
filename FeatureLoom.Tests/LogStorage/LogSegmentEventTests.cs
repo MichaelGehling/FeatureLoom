@@ -9,22 +9,15 @@ using Xunit;
 
 namespace FeatureLoom.Tests.LogStorage;
 
-public class LogSegmentEventTests : IDisposable
+public class LogSegmentEventTests : LogStorageTestBase
 {
     public class Item
     {
         public string Text { get; set; }
     }
 
-    private readonly string root = Path.Combine(Path.GetTempPath(), "FeatureLoomLogSegmentEventTests", Guid.NewGuid().ToString("N"));
-    private string LogFolder => Path.Combine(root, "log");
     private string ArchiveFolder => Path.Combine(root, "archive");
     private static readonly LogIndexSchema Schema = new LogIndexSchema(typeIdSize: 1);
-
-    public void Dispose()
-    {
-        if (Directory.Exists(root)) Directory.Delete(root, true);
-    }
 
     private static LogPayloadTypeRegistry CreateRegistry(string folder)
     {
@@ -37,13 +30,13 @@ public class LogSegmentEventTests : IDisposable
     {
         var options = new LogStorageOptions
         {
-            Directory = LogFolder,
+            Directory = directory,
             Schema = Schema,
             Maintenance = { CompressAfter = TimeSpan.Zero, AutoRun = false },
             Flush = new LogFlushPolicy { FlushToDisk = false },
         };
         configure?.Invoke(options);
-        return new LogWriter(options, CreateRegistry(LogFolder));
+        return new LogWriter(options, CreateRegistry(directory));
     }
 
     private static List<LogSegmentEvent> Collect(LogWriter writer)
@@ -81,8 +74,8 @@ public class LogSegmentEventTests : IDisposable
         foreach (var e in events)
         {
             Assert.Equal(1u, e.SegmentSequence);
-            Assert.Equal(LogFolder, e.Directory);
-            Assert.Equal(LogFolder, e.LogDirectory);
+            Assert.Equal(directory, e.Directory);
+            Assert.Equal(directory, e.LogDirectory);
             Assert.All(e.Files, f => Assert.True(File.Exists(f), f));
             Assert.Contains(e.Files, f => Name(f).EndsWith(LogSegmentFiles.IndexExtension));
             Assert.Contains(e.Files, f => Name(f).EndsWith(LogSegmentFiles.SegmentExtension + LogSegmentCompressions.Default.FileExtension));
@@ -110,7 +103,7 @@ public class LogSegmentEventTests : IDisposable
         var archived = Assert.Single(events, e => e.Kind == LogSegmentEventKind.Archived);
         Assert.Equal(1u, archived.SegmentSequence);
         Assert.Equal(ArchiveFolder, archived.Directory);
-        Assert.Equal(LogFolder, archived.LogDirectory);
+        Assert.Equal(directory, archived.LogDirectory);
         var expected = Directory.GetFiles(ArchiveFolder, LogSegmentFiles.Prefix + ".*").OrderBy(f => f, StringComparer.Ordinal);
         Assert.Equal(expected, archived.Files);
         Assert.Contains(archived.Files, f => Name(f).EndsWith(LogSegmentFiles.IndexExtension));
@@ -158,14 +151,14 @@ public class LogSegmentEventTests : IDisposable
         using var writer = CreateWriter(o => { o.Maintenance.CompressAfter = null; o.Retention.MaxSegmentCount = 0; });
         var events = Collect(writer);
         Fill(writer, 2);
-        var segmentFiles = Directory.GetFiles(LogFolder, LogSegmentFiles.Prefix + ".0000000001.*").OrderBy(f => f, StringComparer.Ordinal).ToList();
+        var segmentFiles = Directory.GetFiles(directory, LogSegmentFiles.Prefix + ".0000000001.*").OrderBy(f => f, StringComparer.Ordinal).ToList();
 
         Assert.Equal(1, (await writer.RunMaintenanceAsync()).RemovedSegments);
 
         var deleted = Assert.Single(events);
         Assert.Equal(LogSegmentEventKind.Deleted, deleted.Kind);
         Assert.Equal(1u, deleted.SegmentSequence);
-        Assert.Equal(LogFolder, deleted.Directory);
+        Assert.Equal(directory, deleted.Directory);
         Assert.Equal(segmentFiles, deleted.Files.OrderBy(f => f, StringComparer.Ordinal));
         Assert.All(deleted.Files, f => Assert.False(File.Exists(f), f));
     }

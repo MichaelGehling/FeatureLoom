@@ -13,7 +13,7 @@ namespace FeatureLoom.Tests.LogStorage;
 /// operations), then damaged the way a crash or a lost optional file can (torn tail of the active segment, missing / truncated / corrupt
 /// accelerator files, leftover temp files). After reopening, all queries must match a model of the written entries.
 /// </summary>
-public class LogCrashRecoveryTests : IDisposable
+public class LogCrashRecoveryTests : LogStorageTestBase
 {
     public class Reading
     {
@@ -36,12 +36,6 @@ public class LogCrashRecoveryTests : IDisposable
     private const int SensorField = 0;
     private const string KeyStateFileName = "keys.state";
     private static readonly DateTime T0 = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
-    private readonly string root = Path.Combine(Path.GetTempPath(), "FeatureLoomLogCrashRecoveryTests", Guid.NewGuid().ToString("N"));
-
-    public void Dispose()
-    {
-        if (Directory.Exists(root)) Directory.Delete(root, true);
-    }
 
     public static IEnumerable<object[]> Seeds => Enumerable.Range(0, 12).Select(i => new object[] { i });
 

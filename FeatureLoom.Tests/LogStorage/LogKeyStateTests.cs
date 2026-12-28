@@ -8,7 +8,7 @@ using Xunit;
 
 namespace FeatureLoom.Tests.LogStorage;
 
-public class LogKeyStateTests : IDisposable
+public class LogKeyStateTests : LogStorageTestBase
 {
     public class Reading
     {
@@ -27,16 +27,6 @@ public class LogKeyStateTests : IDisposable
     private const int SensorField = 0;
     private const int ValueField = 1;
     private static readonly DateTime T0 = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
-    private readonly string directory = Path.Combine(Path.GetTempPath(), "FeatureLoomLogKeyStateTests", Guid.NewGuid().ToString("N"));
-    private readonly List<string> extraDirectories = new List<string>();
-
-    public void Dispose()
-    {
-        foreach (var dir in extraDirectories.Append(directory))
-        {
-            if (Directory.Exists(dir)) Directory.Delete(dir, true);
-        }
-    }
 
     private static LogIndexSchema CreateSchema(int sensorSize = 4) => new LogIndexSchema(
         fields: new[] { new LogFieldDefinition("sensor", LogFieldKind.Handle, sensorSize), new LogFieldDefinition("value", LogFieldKind.Raw, 4) },
@@ -404,8 +394,7 @@ public class LogKeyStateTests : IDisposable
     [Fact]
     public async Task Snapshot_ContainsKeyState()
     {
-        string snapshot = Path.Combine(Path.GetTempPath(), "FeatureLoomLogKeyStateTests", Guid.NewGuid().ToString("N"));
-        extraDirectories.Add(snapshot);
+        string snapshot = Path.Combine(root, "snapshot");
         using (var writer = CreateWriter(configure: o => o.Retention.MaxSegmentCount = 1))
         {
             Write(writer, "static", 1, 0);

@@ -9,7 +9,7 @@ using Xunit;
 
 namespace FeatureLoom.Tests.LogStorage;
 
-public class LogRetentionTests : IDisposable
+public class LogRetentionTests : LogStorageTestBase
 {
     public class Item
     {
@@ -17,13 +17,7 @@ public class LogRetentionTests : IDisposable
         public string Text { get; set; }
     }
 
-    private readonly string directory = Path.Combine(Path.GetTempPath(), "FeatureLoomLogRetentionTests", Guid.NewGuid().ToString("N"));
     private static readonly LogIndexSchema Schema = new LogIndexSchema(typeIdSize: 1);
-
-    public void Dispose()
-    {
-        if (Directory.Exists(directory)) Directory.Delete(directory, true);
-    }
 
     private LogPayloadTypeRegistry CreateRegistry()
     {
@@ -65,12 +59,6 @@ public class LogRetentionTests : IDisposable
         return (await reader.QueryAsync<Item>(new LogQuery())).Select(e => e.Payload.Text).ToList();
     }
 
-    // Sequences of all segment files in the folder (any extension).
-    private uint[] FileSequences() => Directory.GetFiles(directory, LogSegmentFiles.Prefix + ".*")
-        .Select(f => uint.Parse(Path.GetFileName(f).Split('.')[1])).Distinct().OrderBy(s => s).ToArray();
-
-    private string[] SegmentFilesOf(uint sequence) => Directory.GetFiles(directory, LogSegmentFiles.Prefix + "." + sequence.ToString("D10") + ".*");
-
     private long SegmentSize(uint sequence) => SegmentFilesOf(sequence).Sum(f => new FileInfo(f).Length);
 
     private string SummaryFile => Path.Combine(directory, LogSegmentSummaryFile.FileName);
@@ -87,13 +75,6 @@ public class LogRetentionTests : IDisposable
             pos += length;
         }
         return sequences;
-    }
-
-    private static async Task WaitUntil(Func<bool> condition)
-    {
-        var timeout = DateTime.UtcNow.AddSeconds(20);
-        while (!condition() && DateTime.UtcNow < timeout) await Task.Delay(10);
-        Assert.True(condition(), "Condition not reached in time.");
     }
 
     [Fact]

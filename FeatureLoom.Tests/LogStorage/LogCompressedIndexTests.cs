@@ -9,7 +9,7 @@ using Xunit;
 
 namespace FeatureLoom.Tests.LogStorage;
 
-public class LogCompressedIndexTests : IDisposable
+public class LogCompressedIndexTests : LogStorageTestBase
 {
     public sealed class Tiny
     {
@@ -20,12 +20,6 @@ public class LogCompressedIndexTests : IDisposable
     private const int LevelField = 1;
     private const int SrcField = 2;
 
-    private readonly string directory = Path.Combine(Path.GetTempPath(), "FeatureLoomLogCompressedIndexTests", Guid.NewGuid().ToString("N"));
-
-    public void Dispose()
-    {
-        if (Directory.Exists(directory)) Directory.Delete(directory, true);
-    }
 
     private static LogIndexSchema CreateSchema(LogPositionSize positionSize) => new LogIndexSchema(
         flagNames: new[] { "odd" },
@@ -67,8 +61,6 @@ public class LogCompressedIndexTests : IDisposable
         }, CreateRegistry());
 
     private LogReader CreateReader() => new LogReader(directory, CreateRegistry());
-
-    private string IndexFile(uint sequence) => Assert.Single(Directory.GetFiles(directory, LogSegmentFiles.GetIndexSearchPattern(sequence)));
 
     private static LogIndexFileHeader ReadHeader(string indexFile, out long headerSize)
     {

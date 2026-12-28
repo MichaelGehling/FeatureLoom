@@ -14,14 +14,8 @@ namespace FeatureLoom.Tests.LogStorage;
 
 // Single writer process, reader in another process (this one): the reader must see every entry exactly once,
 // never a torn one, and resolve payload types the writer registers after the reader was created.
-public class LogStorageMultiProcessTests : IDisposable
+public class LogStorageMultiProcessTests : LogStorageTestBase
 {
-    private readonly string directory = Path.Combine(Path.GetTempPath(), "FeatureLoomLogMultiProcessTests", Guid.NewGuid().ToString("N"));
-
-    public void Dispose()
-    {
-        if (Directory.Exists(directory)) Directory.Delete(directory, true);
-    }
 
     [Fact]
     public async Task ReaderProcess_FollowsWriterProcess()

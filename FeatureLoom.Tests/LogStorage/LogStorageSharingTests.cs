@@ -10,7 +10,7 @@ namespace FeatureLoom.Tests.LogStorage;
 
 // One writer, any number of readers (also in other processes): writer lock, type ids resolved from the persisted map,
 // and detection of segments created by other processes.
-public class LogStorageSharingTests : IDisposable
+public class LogStorageSharingTests : LogStorageTestBase
 {
     public class A
     {
@@ -23,12 +23,6 @@ public class LogStorageSharingTests : IDisposable
     }
 
     private static readonly LogIndexSchema Schema = new LogIndexSchema(typeIdSize: 1);
-    private readonly string root = Path.Combine(Path.GetTempPath(), "FeatureLoomLogSharingTests", Guid.NewGuid().ToString("N"));
-
-    public void Dispose()
-    {
-        if (Directory.Exists(root)) Directory.Delete(root, true);
-    }
 
     private string Dir(string name = "log") => Path.Combine(root, name);
 

@@ -63,15 +63,14 @@ public sealed partial class LogWriter
                     continue;
                 }
                 // Entries with future timestamps expire no earlier than MaxAge from now.
-                TimeSpan remaining = age < TimeSpan.Zero ? maxAge : maxAge - age;
-                if (nextDue == null || remaining < nextDue.Value) nextDue = remaining;
+                SetIfEarlier(ref nextDue, age < TimeSpan.Zero ? maxAge : maxAge - age);
                 break;
             }
         }
         if (policy.MinFreeDiskSpace.HasValue)
         {
             remove = AddRemovalsForFreeSpace(policy, closed, remove);
-            if (nextDue == null || policy.FreeDiskSpaceCheckInterval < nextDue.Value) nextDue = policy.FreeDiskSpaceCheckInterval;
+            SetIfEarlier(ref nextDue, policy.FreeDiskSpaceCheckInterval);
         }
 
         string archive = policy.ArchiveDirectory;
@@ -88,7 +87,7 @@ public sealed partial class LogWriter
             {
                 // Newer segments are kept as well, so the log stays contiguous.
                 OptLog.ERROR()?.Build($"{(archive != null ? "Archiving" : "Removing")} log segment '{closed[i].IndexFile}' by retention failed; retrying in {MaintenanceRetryWait}.", e);
-                if (nextDue == null || MaintenanceRetryWait < nextDue.Value) nextDue = MaintenanceRetryWait;
+                SetIfEarlier(ref nextDue, MaintenanceRetryWait);
                 break;
             }
         }
@@ -203,8 +202,7 @@ public sealed partial class LogWriter
         using (maintenanceLock.Lock())
         using (deleteLock.Lock())
         {
-            // Dispose sets the flag while holding maintenanceLock.
-            if (disposed) throw new OperationCanceledException("The log writer was disposed.");
+            ThrowIfDisposedDuringMaintenance();
             if (!File.Exists(segment.IndexFile)) return false;
             if (keyConfig != null) RetireKeyValues(segment);
             if (archive != null) MoveToArchive(segment.IndexFile, archive);

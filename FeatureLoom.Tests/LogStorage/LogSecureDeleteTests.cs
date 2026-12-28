@@ -8,7 +8,7 @@ using Xunit;
 
 namespace FeatureLoom.Tests.LogStorage;
 
-public class LogSecureDeleteTests : IDisposable
+public class LogSecureDeleteTests : LogStorageTestBase
 {
     public class Secret
     {
@@ -17,12 +17,6 @@ public class LogSecureDeleteTests : IDisposable
         public string Text { get; set; }
     }
 
-    private readonly string directory = Path.Combine(Path.GetTempPath(), "FeatureLoomLogSecureDeleteTests", Guid.NewGuid().ToString("N"));
-
-    public void Dispose()
-    {
-        if (Directory.Exists(directory)) Directory.Delete(directory, true);
-    }
 
     // Hash fields require a full header; their sources are stored in the record header and must be zeroed as well.
     private static LogIndexSchema CreateSchema(LogHeaderMode headerMode) => new LogIndexSchema(
@@ -54,20 +48,7 @@ public class LogSecureDeleteTests : IDisposable
 
     private LogReader CreateReader(LogIndexSchema schema) => new LogReader(directory, CreateRegistry(schema));
 
-    private string IndexFile(uint sequence) => Assert.Single(Directory.GetFiles(directory, LogSegmentFiles.GetIndexSearchPattern(sequence)));
-
-    private string SegmentFile(uint sequence) => Path.ChangeExtension(IndexFile(sequence), LogSegmentFiles.SegmentExtension);
-
     private string JournalFile => Path.Combine(directory, LogWriter.ZeroingJournalFileName);
-
-    // The writer keeps its files open for writing, so reads must share write access.
-    private static byte[] ReadShared(string file)
-    {
-        using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-        using var copy = new MemoryStream();
-        stream.CopyTo(copy);
-        return copy.ToArray();
-    }
 
     private (LogIndexFileHeader header, long[] positions) ReadIndex(uint sequence)
     {
@@ -101,18 +82,6 @@ public class LogSecureDeleteTests : IDisposable
         foreach (var id in ids) stream.Write(BitConverter.GetBytes(id.Value), 0, 8);
         // Torn tail of a further id.
         stream.Write(new byte[] { 1, 2, 3 }, 0, 3);
-    }
-
-    private static bool Contains(byte[] data, string text)
-    {
-        var pattern = Encoding.UTF8.GetBytes(text);
-        for (int i = 0; i + pattern.Length <= data.Length; i++)
-        {
-            int j = 0;
-            while (j < pattern.Length && data[i + j] == pattern[j]) j++;
-            if (j == pattern.Length) return true;
-        }
-        return false;
     }
 
     // Bytes of the record that keep the length information: payload length (0-3) and, in Full modes, the meta length behind the CRC.
