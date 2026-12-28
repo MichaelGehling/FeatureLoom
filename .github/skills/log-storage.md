@@ -6,6 +6,7 @@ applyTo: "**/LogStorage/**"
 ## Where things are
 - Code: `FeatureLoom.Core/LogStorage/`, namespace `FeatureLoom.LogStorage`. Tests: `FeatureLoom.Tests/LogStorage/`. Benchmarks: `FeatureLoom.PerformanceTests/LogStorage/`.
 - **Byte-level spec: `FeatureLoom.Core/LogStorage/FileFormats.md`.** Read the relevant section before touching any file format, write order or recovery; update it with every format or ordering change.
+- User guide: `FeatureLoom.Core/LogStorage/README.md`. Its examples are mirrored in `LogStorageGuideTests`: change both together.
 - Plans and decisions: `plans/storage-revamp/log-storage.md` (status, next steps) and its sub-plans in `plans/storage-revamp/log-storage/`.
 - MessageFlow integration: `LogWriterSink`, `MessageFlow/Endpoints/MessageLog.cs` / `MessageLogReader.cs`, `LogPositionStore`.
 - `LogWriter` is a `sealed partial` class split by concern; find the right partial first:
@@ -27,6 +28,7 @@ applyTo: "**/LogStorage/**"
 - **Single writer per log folder**, enforced by `writer.lock` (`FileShare.None`). Readers may run in other processes on the same machine.
 - **Readers open every file with `FileShare.ReadWrite | FileShare.Delete`**; the writer opens active files with `FileShare.Read`. Any new reader-side open must use the shared mode, or it fails while the writer is active.
 - **Write order is the crash-safety contract** (FileFormats.md §12): e.g. new segment `.log` → `.zmp` → `.idx`; handle table entry before the index record; removal/archiving `.idx` first. Readers list segments by `.idx`, so the index file makes a segment visible or invisible.
+- **An index record must never reach the file before its segment data**: readers skip entries they can't read and continue behind them, so a following reader loses the entry for good. Flush the segment stream before anything that writes out the index buffer: explicit flush, full buffer (`FlushFullIndexBuffer`), seek, `Length` / `Position`, dispose. Pinned by `LogWriteOrderTests`.
 - **Entry ids** `(segment sequence, index in .idx)` are stable: never renumber, never reuse sequences (also after retention removed segments).
 - Closed segments have entries: `RolloverAsync` on an empty active segment is a no-op (readers accept a missing `types.map` only for a log without closed segments). The only exception, a schema change on open, creates `types.map` first.
 - Platform independent: Core must run on every OS .NET supports. OS-specific native calls are allowed only behind a runtime OS check with a portable fallback (e.g. `DiskSpace`).
@@ -59,7 +61,7 @@ applyTo: "**/LogStorage/**"
 - Multi-target: Core builds netstandard2.0/2.1, net8.0, net11.0. Overwriting `File.Move` and similar need `#if NET`. Zstd compression exists only on net11 (default there; GZip elsewhere).
 - Automatic maintenance never throws: expected IO failures are logged (`OptLog`) and retried (`MaintenanceRetryWait`); explicit `RunMaintenanceAsync` throws them. `ObjectDisposedException` derives from `InvalidOperationException`; exclude it when filtering.
 - Append-path allocations matter: check `LogWriterAppendBenchmark` / `LogWriterCpuBenchmark` for changes there (see the optimization instructions).
-- Keep docs in sync: `FileFormats.md`, `LogWriter` class remarks, the sub-plan's step status and Findings, `log-storage.md` steps and Next.
+- Keep docs in sync: `FileFormats.md`, the user guide `README.md`, `LogWriter` class remarks, the sub-plan's step status and Findings, `log-storage.md` steps and Next.
 
 ## Testing
 - Tests that need files derive from `LogStorageTestBase`: `directory` (log folder) and `root` (parent, for archives etc.) are unique per test and deleted afterwards. It also has `WaitUntil`, `ReadShared`, `IndexFile` / `SegmentFile` / `SegmentFilesOf` and `FileSequences`.
@@ -68,6 +70,6 @@ applyTo: "**/LogStorage/**"
 - `QueryStreamAsync` is unavailable on the netstandard2.0 build used by the net8.0/net48 test targets: guard such tests with `#if !CORE_NETSTANDARD2_0`.
 - Changes that depend on the record layout: test both framings (theory parameter `framing` in the secure delete and index rebuild tests; `LogTextFramingTests` for the text layout, pinned by `Format_IsStable`).
 - Simulate crashes by manipulating files between writer instances (delete/move an `.idx`, truncate a tail, append torn bytes), then reopen and assert recovery. `LogCrashRecoveryTests` fuzzes this against a model of the entries (seeded, reproducible); extend its operations and `Verify` when adding features. After changes to recovery, run it once with several hundred seeds (about 1 s per seed): rare states were only found that way.
-- Crashes inside a maintenance pass: `LogCrashRecoveryTests.Maintenance.cs` captures the folder at the step boundaries (segment events, free disk space provider) and derives all states in between from the write order. A new or reordered file change in a pass must be added to `GetWriteOrder` there and to FileFormats.md §12; unknown changes fail the test.
+- Crashes inside a maintenance pass: `LogCrashRecoveryTests.Maintenance.cs` captures the folder at the step boundaries (segment events, free disk space provider) and derives all states in between from the write order. A new or reordered file change in a pass must be added to `GetWriteOrder` there and to FileFormats.md §12; unknown changes fail the test. `LogCrashRecoveryTests.DeleteAndArchive.cs` does the same for deletes in closed segments and checks the archive.
 - Free disk space: inject `LogRetentionPolicy.FreeDiskSpaceProvider` instead of depending on the real volume.
-- Run: `cd FeatureLoom.Tests; dotnet test -f net11.0 --filter "FullyQualifiedName~LogStorage|FullyQualifiedName~MessageLog"`; before completion all TFMs (net11.0, net10.0, net9.0, net8.0, net48). `LogStorageMultiProcessTests.ReaderProcess_FollowsWriterProcess` is known to be flaky on net48; rerun it alone before investigating.
+- Run: `cd FeatureLoom.Tests; dotnet test -f net11.0 --filter "FullyQualifiedName~LogStorage|FullyQualifiedName~MessageLog"`; before completion all TFMs (net11.0, net10.0, net9.0, net8.0, net48). `LogStorageMultiProcessTests.ReaderProcess_FollowsWriterProcess` isn't flaky: its rare failures on net48 were lost entries (index written before segment data, fixed). Investigate a failure instead of rerunning.

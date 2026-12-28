@@ -137,6 +137,8 @@ payload
 
 The record ends at the start position of the next index record, or at the end of the segment file for the last record. No corruption detection and no recovery of the segment from its own content.
 
+Limitation: segment data is written before its index records (§12), so a reader that reads the newest entry during an append may take following data as part of its payload. Use another header mode for logs that are read while they are written.
+
 ### 6.2 `Minimal`
 
 ```
@@ -598,8 +600,8 @@ Ordering guarantees the writer relies on:
 | New segment | `.log` created → `.zmp` header written and flushed → `.idx` created with header and fsynced |
 | New payload type | `types.map` created or the new entries appended before the first record with the new id |
 | Schema change | `schema.def` replaced when the writer is constructed, before segments are opened; a schema differing from the active segment's starts a new segment (if the active segment is empty, `types.map` is created first) |
-| Append | segment record and index record are written (after a new `handles.tbl` entry, if any); zone map entry when a block completes |
-| Rollover | `handles.tbl` fsync → final partial zone map entry → `segments.sum` entry → next segment: empty `.log` → `.zmp` with its header → `.idx.tmp` with the complete header, flushed to disk → renamed to `.idx`, which makes the segment visible. An explicit rollover of an empty active segment does nothing, so closed segments always have entries (except after a schema change, see above). |
+| Append | segment record is written before its index record (after a new `handles.tbl` entry, if any), also within large batches: the segment data is flushed to the file before a full index buffer is. Otherwise readers see an entry whose record is missing, skip it as unreadable and never return to it. Zone map entry when a block completes |
+| Rollover | `handles.tbl` fsync → buffered segment data, then buffered index records written to their files (both fsynced with `FlushToDisk`) → final partial zone map entry → `segments.sum` entry → next segment: empty `.log` → `.zmp` with its header → `.idx.tmp` with the complete header, flushed to disk → renamed to `.idx`, which makes the segment visible. An explicit rollover of an empty active segment does nothing, so closed segments always have entries (except after a schema change, see above). |
 | Delete | `Deleted` flag set in the index (bitmap bit in a compressed index); with secure delete: `zeroing.jnl` entry → flag → zeroed record → journal deleted ([§6.6](#66-zeroed-records-secure-delete)); without, in a compressed closed segment: flag → `compaction.jnl` entry |
 | Recompaction | Under the maintenance lock: per segment reaching the threshold, compressed file rewritten (temp flushed to disk + replace) → `compaction.jnl` rewritten without the processed ids (not atomic; a torn journal only loses hints) |
 | Index compression | Under the maintenance lock (closed-segment deletes take it too): `.idx.tmp` written, flushed to disk and verified → atomic replace of the `.idx` → `segments.sum` entry with the new index length ([§7.3](#73-compressed-index-closed-segments)) |
@@ -647,8 +649,6 @@ Apart from step 6, index rebuilds and retention leftovers, closed segments are n
 - Rebuilt index replacing an open index: same-process readers reopen the segment. Readers in other processes notice it by a changed file length, otherwise only when they reopen the segment.
 - Compressed index replacing an open index: same-process readers reopen the segment at once (notified by the writer). Readers in other processes keep reading the replaced (unlinked) file until their next segment-list refresh; deletes made in the meantime are not visible to them.
 
-## 13. Planned changes
+## 13. Changes
 
-- **Block-wise segment compression**: container format, reader integration and writer maintenance (incl. secure delete and handle-field repair on compressed segments) done ([§6.7](#67-loggz--compressed-segment-file)); Zstandard codec built in for .NET 11+ ([§6.8](#68-logzst--zstandard-compressed-segment-file-net-11)). See `plans/storage-revamp/log-storage/10-compression.md`.
-
-Any format change must bump the version of the affected file and keep readers compatible with older versions (see `plans/storage-revamp/overview.md`).
+No format changes are planned. Any format change must bump the version of the affected file and keep readers compatible with older versions (see `plans/storage-revamp/overview.md`).

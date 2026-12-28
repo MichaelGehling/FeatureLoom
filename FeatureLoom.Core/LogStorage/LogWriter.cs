@@ -53,7 +53,6 @@ namespace FeatureLoom.LogStorage;
 /// file per closed segment at rollover; the maintenance merges them into <c>keys.state</c>, and retention keeps the latest value of each key
 /// of removed segments in <c>keys.retired</c>. Readers query the latest value per key with <see cref="LogReader.QueryLatestAsync{T}"/>.
 /// Keys are dropped with <see cref="DropKey{T}(T)"/> or expire (<see cref="LogKeyStatePolicy.MaxAge"/>).</item>
-/// <item>Not yet supported: schema growth.</item>
 /// </list>
 /// Thread-safe; operations are serialized.
 /// </remarks>
@@ -81,6 +80,8 @@ public sealed partial class LogWriter : ILogWriter
     // so both streams are kept positioned at their end and these fields are authoritative.
     private long segmentEnd;
     private long indexEnd;
+    // Index records before this offset are written to the file for sure (a lower bound), see FlushFullIndexBuffer.
+    private long indexFlushedEnd;
     private uint entryCount;
     private DateTime lastTimestamp;
     // Wall-clock creation time of the active segment, used for age-based rollover (BaseTime may be historic).
@@ -95,7 +96,6 @@ public sealed partial class LogWriter : ILogWriter
     /// </param>
     /// <exception cref="ArgumentException">Options and payload types don't match or the type map is inconsistent with the log folder.</exception>
     /// <exception cref="InvalidOperationException">Another writer (of this or another process) has the log open; see <see cref="WriterLockFileName"/>.</exception>
-    /// <exception cref="NotSupportedException">The schema uses features that are not implemented yet.</exception>
     public LogWriter(LogStorageOptions options, LogPayloadTypeRegistry payloadTypes)
     {
         this.options = options ?? throw new ArgumentNullException(nameof(options));
@@ -301,6 +301,7 @@ public sealed partial class LogWriter : ILogWriter
         try
         {
             segmentStream.Write(recordBuffer, 0, written);
+            if (indexEnd + indexBuffer.Length - indexFlushedEnd > StreamBufferSize) FlushFullIndexBuffer();
             indexStream.Write(indexBuffer, 0, indexBuffer.Length);
             if (flush) FlushStreams();
         }
@@ -649,6 +650,10 @@ public sealed partial class LogWriter : ILogWriter
         if (sequence == 0) throw new InvalidOperationException("Segment sequence numbers are exhausted.");
         // Only the active segment is checked for lost table entries on open, so closed segments must be covered by the durable table.
         SyncHandleTable();
+        // A rollover within a batch: creating the summary reads from the index stream, which writes its buffered records. Their segment data
+        // must be in the file before, and the batch's final flush only reaches the new segment.
+        segmentStream.Flush(options.Flush.FlushToDisk);
+        indexStream.Flush(options.Flush.FlushToDisk);
         WriteFinalZoneMapEntry();
         // Before the next segment is created: readers that see the new segment also see the summary of this one.
         AppendSegmentSummary();
@@ -679,6 +684,7 @@ public sealed partial class LogWriter : ILogWriter
         entryCount = 0;
         segmentEnd = 0;
         indexEnd = headerBytes.Length;
+        indexFlushedEnd = indexEnd;
         // Lets readers of this process refresh their segment list without polling the file system.
         segmentListChanges.NotifyChanged();
     }
@@ -708,9 +714,21 @@ public sealed partial class LogWriter : ILogWriter
         if (toDisk) SyncHandleTable();
         segmentStream.Flush(toDisk);
         indexStream.Flush(toDisk);
+        indexFlushedEnd = indexEnd;
         FlushZoneMap(toDisk);
         // Wakes readers of this process waiting for new entries.
         segmentListChanges.NotifyWritten();
+    }
+
+    /// <summary>
+    /// Called within large batches before the index stream would write its full buffer on its own: readers must never see an index record
+    /// whose segment data is still buffered, because they skip entries they can't read.
+    /// </summary>
+    private void FlushFullIndexBuffer()
+    {
+        segmentStream.Flush();
+        indexStream.Flush();
+        indexFlushedEnd = indexEnd;
     }
 
     private static void TryTruncate(FileStream stream, long length)

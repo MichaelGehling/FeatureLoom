@@ -13,7 +13,10 @@ public enum LogHeaderMode : byte
     Full = 0,
     /// <summary>Length and checksum only. Corruption detection and tail recovery, no index rebuild.</summary>
     Minimal = 1,
-    /// <summary>Payload only. The index is the only source of metadata.</summary>
+    /// <summary>
+    /// Payload only. The index is the only source of metadata; no corruption detection. Not suited for logs that are read while they are
+    /// written: the length of the newest record isn't known, so a reader may read following data as part of it.
+    /// </summary>
     None = 2,
     /// <summary>
     /// Same content as <see cref="Full"/> in a fixed-width layout (u64 flags and field values, u16 type id and lengths),

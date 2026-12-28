@@ -25,6 +25,7 @@ FeatureLoom comprises the following functional facets:
 
 * *Data:*  
   * **Storage**: A generic storage service interface that allows reading and writing objects (identified by URIs) and even allows for change subscriptions with URI filters. Also includes some concrete implementations (TextFileStorage, MemoryStorage, CertificateStorageReader) *[FeatureLoom.Core]*  
+  * **LogStorage**: An embedded, file-based append-only log for objects of any type with fast queries by time, flags and custom fields, compression, retention and crash recovery ([guide](FeatureLoom.Core/LogStorage/README.md)) *[FeatureLoom.Core]*
   * **MetaData**: A service interface that allows attaching any kind of meta data to any existing object without changing it. An object handle allows to identify registered objects from outside (e.g. for logging context) *[FeatureLoom.Core]*
   * **Logging**: A Logging service interface that can be extended via MessageFlow. Includes different loggers (FileLogger, ConsoleLogger, InMemoryLogger) *[FeatureLoom.Core]*
   * **Collections**: A few additional collections (CountingRingBuffer, InMemoryCache, PriorityQueue) *[FeatureLoom.Core]*

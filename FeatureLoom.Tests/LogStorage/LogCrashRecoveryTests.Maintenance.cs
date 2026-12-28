@@ -20,20 +20,27 @@ public partial class LogCrashRecoveryTests
         public string Name;
         public Dictionary<string, byte[]> Files;
         public uint RetiredSegment;
+        // Entries whose deletion the state contains, although the model of the source run doesn't have it yet.
+        public IReadOnlyList<LogEntryId> Deleted = Array.Empty<LogEntryId>();
     }
+
+    private const string ArchiveFolderName = "archive";
+    private const string HandleTableFileName = "handles.tbl";
 
     public static IEnumerable<object[]> MaintenanceCrashConfigurations()
     {
         // Secure delete and the framing alternate to limit the run time; the fuzz test covers the other combinations.
-        yield return new object[] { true, false, null, LogRecordFraming.Text };
-        yield return new object[] { false, false, 3, LogRecordFraming.Binary };
-        yield return new object[] { false, true, null, LogRecordFraming.Binary };
-        yield return new object[] { true, true, 3, LogRecordFraming.Text };
+        yield return new object[] { true, false, null, LogRecordFraming.Text, false };
+        yield return new object[] { false, false, 3, LogRecordFraming.Binary, false };
+        yield return new object[] { false, true, null, LogRecordFraming.Binary, false };
+        yield return new object[] { true, true, 3, LogRecordFraming.Text, false };
+        yield return new object[] { false, true, 3, LogRecordFraming.Binary, true };
+        yield return new object[] { true, false, 3, LogRecordFraming.Text, true };
     }
 
     [Theory]
     [MemberData(nameof(MaintenanceCrashConfigurations))]
-    public async Task CrashAtEveryMaintenanceStep_RecoversConsistently(bool secureDelete, bool compress, int? maxSegmentCount, LogRecordFraming framing)
+    public async Task CrashAtEveryMaintenanceStep_RecoversConsistently(bool secureDelete, bool compress, int? maxSegmentCount, LogRecordFraming framing, bool archive)
     {
         var random = new Random(1);
         var run = new Run
@@ -48,6 +55,7 @@ public partial class LogCrashRecoveryTests
             Configure = o =>
             {
                 o.Retention.MaxSegmentCount = maxSegmentCount;
+                if (archive) o.Retention.ArchiveDirectory = Path.Combine(o.Directory, ArchiveFolderName);
                 o.Maintenance.SecureDelete = secureDelete;
                 o.Maintenance.CompressAfter = compress ? TimeSpan.Zero : (TimeSpan?)null;
                 o.Maintenance.CompressIndex = compress;
@@ -96,7 +104,13 @@ public partial class LogCrashRecoveryTests
 
         var states = new List<CrashState> { new CrashState { Name = "before the pass", Files = captures[0] } };
         for (int i = 1; i < captures.Count; i++) AddStatesBetween(run.Random, captures[i - 1], captures[i], $"step {i}", states);
+        await RecoverStates(run, states, maxStates, context);
+        return states.Count;
+    }
 
+    /// <summary>Checks up to <paramref name="maxStates"/> randomly chosen states and continues on the last one of them. The writer must be closed.</summary>
+    private async Task RecoverStates(Run run, List<CrashState> states, int maxStates, string context)
+    {
         var chosen = maxStates >= states.Count ? states : states.OrderBy(_ => run.Random.Next()).Take(maxStates).ToList();
         // In parallel: every state has its own folder and random numbers.
         var recoveries = chosen.Select((state, i) => (State: state, Seed: run.Random.Next(), IsLast: i == chosen.Count - 1)).ToList();
@@ -113,7 +127,6 @@ public partial class LogCrashRecoveryTests
         last.MaintenanceStep = () => run.MaintenanceStep?.Invoke();
         run.Entries.Clear();
         run.Entries.AddRange(last.Entries);
-        return states.Count;
     }
 
     private async Task<Run> RecoverFrom(Run source, CrashState state, int seed, string context)
@@ -130,8 +143,14 @@ public partial class LogCrashRecoveryTests
             NextSecond = source.NextSecond
         };
         run.Entries.AddRange(source.Entries.Select(e => new Entry { Id = e.Id, Sensor = e.Sensor, Value = e.Value, Second = e.Second, Deleted = e.Deleted, Drop = e.Drop, Removed = e.Removed }));
+        foreach (var entry in run.Entries.Where(e => state.Deleted.Contains(e.Id))) entry.Deleted = true;
         Directory.CreateDirectory(run.Directory);
-        foreach (var file in state.Files) File.WriteAllBytes(Path.Combine(run.Directory, file.Key), file.Value);
+        foreach (var file in state.Files)
+        {
+            string path = Path.Combine(run.Directory, file.Key);
+            Directory.CreateDirectory(Path.GetDirectoryName(path));
+            File.WriteAllBytes(path, file.Value);
+        }
         MarkRemoved(run);
 
         // Readers of other processes see the same states while the pass is running.
@@ -146,11 +165,13 @@ public partial class LogCrashRecoveryTests
                 Assert.False(files.Any(file => file.StartsWith(segment + ".")), $"{context}: redundant data file {segment}");
             }
             await Verify(run, context + ", recovered");
+            if (run.SecureDelete) AssertDeletedContentIsGone(run, state.Deleted, context);
             // The interrupted work is done by the next pass.
             await run.Writer.RunMaintenanceAsync();
             MarkRemoved(run);
             run.RetiredSegment = 0;
             await Verify(run, context + ", next pass");
+            await VerifyArchive(run, context + ", next pass");
             return run;
         }
         catch
@@ -168,12 +189,19 @@ public partial class LogCrashRecoveryTests
             string name = Path.GetFileName(file);
             if (name != LogWriter.WriterLockFileName) files.Add(name, ReadShared(file));
         }
+        string archive = Path.Combine(dir, ArchiveFolderName);
+        if (Directory.Exists(archive))
+        {
+            foreach (var file in Directory.GetFiles(archive)) files.Add(Path.Combine(ArchiveFolderName, Path.GetFileName(file)), ReadShared(file));
+        }
         return files;
     }
 
     private static void AddStatesBetween(Random random, Dictionary<string, byte[]> before, Dictionary<string, byte[]> after, string context, List<CrashState> states)
     {
         var changed = before.Keys.Union(after.Keys)
+            // Archived segment files are handled together with the file they were moved from.
+            .Where(name => !name.StartsWith(Path.Combine(ArchiveFolderName, LogSegmentFiles.Prefix + ".")))
             .Where(name => !before.TryGetValue(name, out var old) || !after.TryGetValue(name, out var current) || !old.AsSpan().SequenceEqual(current))
             .ToList();
         bool indexCompressed = changed.Any(name => name.EndsWith(LogSegmentFiles.IndexExtension) && after.ContainsKey(name));
@@ -192,8 +220,15 @@ public partial class LogCrashRecoveryTests
                 states.Add(new CrashState { Name = $"{context}: {name} {description}", Files = current, RetiredSegment = retiredSegment });
             }
 
+            string archived = Path.Combine(ArchiveFolderName, name);
             if (!after.TryGetValue(name, out var content))
             {
+                if (after.TryGetValue(archived, out content) && !before.ContainsKey(archived))
+                {
+                    // Within a volume a move is atomic, across volumes the file is copied and then deleted.
+                    Add("copied partially", files => files[archived] = content.Take(random.Next(content.Length)).ToArray());
+                    Add("copied", files => files[archived] = content);
+                }
                 Add("deleted", files => files.Remove(name));
                 continue;
             }
@@ -225,25 +260,29 @@ public partial class LogCrashRecoveryTests
     {
         bool deleted = !after.ContainsKey(name);
         // Without index compression, a changed summary file was compacted after a retention.
-        if (name == LogSegmentSummaryFile.FileName) return indexCompressed ? 9 : 1;
+        if (name == LogSegmentSummaryFile.FileName) return indexCompressed ? 13 : 1;
         if (name == KeyStateFileName) return 2;
-        if (name == RetiredValuesFileName) return 3;
-        if (name == LogWriter.CompactionJournalFileName) return 11;
+        // Metadata of the archive, before its first segment.
+        if (name == Path.Combine(ArchiveFolderName, LogSchemaFile.FileName)) return 3;
+        if (name == Path.Combine(ArchiveFolderName, LogPayloadTypeMap.FileName)) return 4;
+        if (name == Path.Combine(ArchiveFolderName, HandleTableFileName)) return 5;
+        if (name == RetiredValuesFileName) return 6;
+        if (name == LogWriter.CompactionJournalFileName) return 15;
         if (!name.StartsWith(LogSegmentFiles.Prefix + ".")) throw new InvalidDataException($"Unexpected change of {name}.");
         if (deleted)
         {
-            if (name.EndsWith(LogSegmentFiles.IndexExtension)) return 4;
+            if (name.EndsWith(LogSegmentFiles.IndexExtension)) return 7;
             // segment.<seq>.<start>.idx
             string indexFile = string.Join(".", name.Split('.').Take(3)) + LogSegmentFiles.IndexExtension;
-            if (!after.ContainsKey(indexFile)) return 5;
+            if (!after.ContainsKey(indexFile)) return 8;
             // Replaced by the compressed file.
-            if (name.EndsWith(LogSegmentFiles.SegmentExtension)) return 7;
+            if (name.EndsWith(LogSegmentFiles.SegmentExtension)) return 11;
         }
         else
         {
             if (name.EndsWith(LogSegmentFiles.KeyFileExtension)) return 0;
-            if (name.EndsWith(LogSegmentFiles.IndexExtension) && before.ContainsKey(name)) return 8;
-            if (name.Contains(LogSegmentFiles.SegmentExtension + ".")) return before.ContainsKey(name) ? 10 : 6;
+            if (name.EndsWith(LogSegmentFiles.IndexExtension) && before.ContainsKey(name)) return 12;
+            if (name.Contains(LogSegmentFiles.SegmentExtension + ".")) return before.ContainsKey(name) ? 14 : 10;
         }
         throw new InvalidDataException($"Unexpected change of {name}.");
     }

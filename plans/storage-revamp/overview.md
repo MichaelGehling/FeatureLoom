@@ -21,7 +21,7 @@ An embedded, zero-install log store for applications where a server-based soluti
 |---|---|---|
 | D1 | Order: Log Storage first, then Object Storage | Purely additive and low risk; nothing existing has to migrate yet. |
 | D2 | Object Storage does not depend on Log Storage | Keeps the two designs separate and simpler. |
-| D3 | Both live in FeatureLoom.Core, in new namespaces (`FeatureLoom.Storage.Log`, `FeatureLoom.Storage.Objects`) | No external dependencies needed. Package policy: Core (planned rename to `FeatureLoom`) stays dependency-free and hosts everything that needs none; optional `FeatureLoom.XXX` packages exist mainly for parts with additional dependencies. |
+| D3 | Both live in FeatureLoom.Core, in new namespaces (`FeatureLoom.LogStorage`; name for the object storage open) | No external dependencies needed. Package policy: Core (planned rename to `FeatureLoom`) stays dependency-free and hosts everything that needs none; optional `FeatureLoom.XXX` packages exist mainly for parts with additional dependencies. |
 | D4 | Shared low-level primitives go in `FeatureLoom.Storage.Primitives` (file segment IO, atomic write, flush policy, serializer adapter) | Avoids designing these twice; both storages use them. |
 | D5 | Log entry encoding uses a replaceable codec (`ILogEntryCodec<T>`): object (JsonSerializer), text, raw bytes | The user wants to log objects, text or bytes through a swappable writer/reader. |
 | D6 | First-version index keys: write timestamp, flag bits, custom fields (`Raw`, `Hash`, `Handle`, `Ascending`/`Descending`) defined per log schema | Replaces dynamic tags and user keys; see [log-storage.md](log-storage.md). |
@@ -32,10 +32,10 @@ An embedded, zero-install log store for applications where a server-based soluti
 | D11 | Performance and allocations are primary design goals: zero-allocation steady-state hot paths, pooled buffers, batched IO, benchmarks with `MemoryDiagnoser` as acceptance criterion | Storage is infrastructure on hot paths; waste multiplies. |
 
 ## Phases
-1. [Log Storage](log-storage.md)
+1. [Log Storage](log-storage.md) (done; user guide: [README.md](../../FeatureLoom.Core/LogStorage/README.md))
 2. Object Storage (sub-plan to be written after Phase 1 is stable)
 3. Migrate users (`Session`, `Identity`, `IdentityGroup`, `Configuration`, `StorageWebAccess`, `CertificateStorageReader`, `EnvironmentVariableStorage`)
 4. Move the old `Storages` code to `FeatureLoom.Deprecated`
 
 ## Open questions
-- Should an index survive a crash, or be rebuilt from segments on startup? (Proposal: rebuild if missing or corrupt.)
+- None currently. (Index after a crash: kept and repaired, rebuilt from the segments if missing or damaged, see [22-index-rebuild.md](log-storage/22-index-rebuild.md).)
