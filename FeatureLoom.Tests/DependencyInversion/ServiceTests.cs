@@ -314,4 +314,118 @@ public class ServiceDisposalTests
 
         Assert.False(TestHelper.HasAnyLogError());
     }
+
+    private class DeleteEmptyNameService { }
+
+    [Fact]
+    public void Delete_WithEmptyName_DeletesUnnamedInstance()
+    {
+        using var testContext = TestHelper.PrepareTestContext();
+
+        var original = new DeleteEmptyNameService();
+        Service<DeleteEmptyNameService>.Instance = original;
+        Service<DeleteEmptyNameService>.Delete("");
+
+        Assert.NotSame(original, Service<DeleteEmptyNameService>.Instance);
+    }
+
+    private class LocalNullNameService { }
+
+    [Fact]
+    public void CreateLocalServiceInstance_WithNullName_UsesUnnamedInstance()
+    {
+        using var testContext = TestHelper.PrepareTestContext();
+
+        _ = Service<LocalNullNameService>.Instance;
+        var local = new LocalNullNameService();
+        Service<LocalNullNameService>.CreateLocalServiceInstance(null, local);
+        try
+        {
+            Assert.Same(local, Service<LocalNullNameService>.Instance);
+        }
+        finally
+        {
+            Service<LocalNullNameService>.ClearAllLocalServiceInstances(false);
+        }
+    }
+
+    private class ConcurrentNamedLocalService { }
+
+    [Fact]
+    public void CreateLocalServiceInstance_ConcurrentFirstCallsForSameName_DoNotThrow()
+    {
+        using var testContext = TestHelper.PrepareTestContext();
+
+        for (int round = 0; round < 100; round++)
+        {
+            string name = "concurrent" + round;
+            var errors = new Exception[4];
+            var threads = new Thread[errors.Length];
+            using var barrier = new Barrier(threads.Length);
+            for (int i = 0; i < threads.Length; i++)
+            {
+                int index = i;
+                threads[i] = new Thread(() =>
+                {
+                    barrier.SignalAndWait();
+                    try { Service<ConcurrentNamedLocalService>.CreateLocalServiceInstance(name); }
+                    catch (Exception e) { errors[index] = e; }
+                });
+                threads[i].Start();
+            }
+            foreach (var thread in threads) thread.Join();
+
+            Assert.All(errors, Assert.Null);
+        }
+        Service<ConcurrentNamedLocalService>.ClearAllLocalServiceInstances(false, true);
+    }
+
+    private class ConcurrentNamedGetDeleteService { }
+
+    [Fact]
+    public void NamedGetAndDelete_Concurrently_DoNotCorruptNameCache()
+    {
+        using var testContext = TestHelper.PrepareTestContext();
+
+        Exception error = null;
+        using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
+        var threads = new Thread[4];
+        for (int i = 0; i < threads.Length; i++)
+        {
+            int offset = i * 10;
+            threads[i] = new Thread(() =>
+            {
+                try
+                {
+                    int n = 0;
+                    while (!cts.IsCancellationRequested)
+                    {
+                        string name = "n" + (offset + n++ % 10);
+                        Assert.NotNull(Service<ConcurrentNamedGetDeleteService>.Get(name));
+                        Service<ConcurrentNamedGetDeleteService>.Delete(name);
+                    }
+                }
+                catch (Exception e) { Interlocked.CompareExchange(ref error, e, null); }
+            });
+            threads[i].Start();
+        }
+        foreach (var thread in threads) thread.Join();
+
+        Assert.Null(error);
+    }
+
+    public abstract class AbstractServiceWithPublicCtor
+    {
+        public AbstractServiceWithPublicCtor() { }
+    }
+
+    public class ConcreteServiceFromAbstract : AbstractServiceWithPublicCtor { }
+
+    [Fact]
+    public void AbstractServiceType_WithPublicConstructor_ResolvesConcreteImplementation()
+    {
+        using var testContext = TestHelper.PrepareTestContext();
+
+        Assert.IsType<ConcreteServiceFromAbstract>(Service<AbstractServiceWithPublicCtor>.Instance);
+    }
 }

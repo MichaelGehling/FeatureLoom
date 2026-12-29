@@ -19,6 +19,32 @@ namespace FeatureLoom.Synchronization
     /// and SemaphoreSlim for asynchronous contexts). Though reentrant locking in synchronous contexts using FeatureLock
     /// is slower than with Monitor/ReaderWriterLock, it also allows reentrancy for asynchronous contexts and even mixed contexts.
     /// </summary>
+    /// <remarks>
+    /// <para>
+    /// <b>Lock kinds:</b> <c>Lock*</c> methods wait until the lock is acquired, <c>TryLock*</c> methods without timeout never wait
+    /// and <c>TryLock*</c> methods with timeout wait at most the given time (a timeout of zero or less does not wait).
+    /// <c>*ReadOnly*</c> methods acquire a shared read lock that can be held by multiple candidates in parallel, the others acquire an exclusive write lock.
+    /// <c>*Async</c> methods return a task and do not block the thread while waiting; if the lock can be acquired immediately, they complete synchronously
+    /// without allocation. The synchronous methods block the thread and should not be used while holding a <see cref="SynchronizationContext"/> that the
+    /// lock holder needs to proceed.
+    /// </para>
+    /// <para>
+    /// <b>Reentrancy:</b> Only the <c>*Reentrant*</c> methods may re-acquire a lock that is already held in the same "logical thread"
+    /// (the execution context, which flows into awaited async calls and started tasks). Any other method deadlocks (or fails for the try variants)
+    /// when called while the same context already holds the lock. A reentrant write lock attempt within a reentrant read lock upgrades the read lock
+    /// (waiting until other readers left); if two contexts try such an upgrade at the same time, an <see cref="InvalidOperationException"/> is thrown.
+    /// Tasks started (and not awaited) within a reentrant lock inherit the reentrancy context; use <see cref="RunDeferredAsync(Func{Task})"/>,
+    /// <see cref="RunDeferredTask(Action)"/> or <see cref="RemoveReentrancyContext"/> for them.
+    /// </para>
+    /// <para>
+    /// <b>Priority:</b> A prioritized candidate is preferred over non-prioritized waiting candidates and may acquire a free lock even if others are waiting.
+    /// Waiting order among candidates is approximately kept (see <see cref="FeatureLockSettings"/>), but is not strictly FIFO with the default settings.
+    /// </para>
+    /// <para>
+    /// <b>Handles:</b> Every acquired lock returns a <see cref="LockHandle"/> that must be disposed exactly once to release the lock. Handles are structs:
+    /// do not copy and dispose them multiple times. A handle of a reentrant lock must be disposed in the same context that acquired it.
+    /// </para>
+    /// </remarks>
     public sealed class FeatureLock : ISchedule
     {
         #region ConstructorAndSettings
@@ -29,6 +55,11 @@ namespace FeatureLoom.Synchronization
         /// When the lock is acquired it returns a handle that can be used within a using statement for simple and clean usage.
         /// Example: using(myLock.Lock()) { ... }        
         /// </summary>
+        /// <param name="settings">
+        /// Settings for this instance. The object is referenced, not copied, so later changes take effect (except <see cref="FeatureLockSettings.restrictQueueJumping"/>).
+        /// If <see langword="null"/>, the current <see cref="DefaultSettings"/> are used, also referenced live, except <see cref="FeatureLockSettings.restrictQueueJumping"/>,
+        /// which is copied from the settings in use at construction time, because it is read on the fast path.
+        /// </param>
         public FeatureLock(FeatureLockSettings settings = null)
         {
             if (settings != null)
@@ -36,37 +67,72 @@ namespace FeatureLoom.Synchronization
                 lazy.Obj.settings.Obj = settings;
                 restrictQueueJumping = settings.restrictQueueJumping;
             }
-            
+            // Copied, because it is read on the fast path where the lazy settings chain would be too expensive.
+            else restrictQueueJumping = DefaultSettings.restrictQueueJumping;
         }
 
-        // Several configuration settings for the FeatureLock
+        /// <summary>
+        /// Tuning parameters for the waiting strategy of a <see cref="FeatureLock"/>.
+        /// </summary>
+        /// <remarks>
+        /// Waiting candidates get a rank based on their ticket (0 = longest waiting). The thresholds below are compared against
+        /// <c>rank * averageWaitCount</c>, where the average wait count measures how long the lock is typically held.
+        /// Settings objects are referenced by the locks using them, so changes take effect immediately, except for <see cref="restrictQueueJumping"/>.
+        /// Use <see cref="Clone"/> to derive modified settings from predefined ones without affecting other locks.
+        /// </remarks>
         public class FeatureLockSettings
         {
-            // The lower this value, the more candidates will wait, but not try to take the lock, in favour of the longer waiting candidates
-            // 0 means that the wait order will be exactly respected (in nearly all cases), but it comes with a quite noticeable performance cost, especially for high frequency locking.
+            /// <summary>
+            /// Synchronous waiting: the lower this value, the more candidates wait passively (without trying to take the lock) in favour of the longer waiting candidates.
+            /// 0 means that the wait order is exactly respected (in nearly all cases), but it comes with a quite noticeable performance cost, especially for high frequency locking.
+            /// </summary>
             public ushort passiveWaitThreshold = 35;
+            /// <summary>Like <see cref="passiveWaitThreshold"/>, but for asynchronous waiting.</summary>
             public ushort passiveWaitThresholdAsync = 35;
-            // The lower this value, the more candidates will go to sleep (must not be smaller than PassiveWaitThreshold)
+            /// <summary>
+            /// Synchronous waiting: the lower this value, the more passively waiting candidates go to sleep until woken up (must not be smaller than <see cref="passiveWaitThreshold"/>).
+            /// </summary>
             public ushort sleepWaitThreshold = 200;
+            /// <summary>Like <see cref="sleepWaitThreshold"/>, but for asynchronous waiting (must not be smaller than <see cref="passiveWaitThresholdAsync"/>).</summary>
             public ushort sleepWaitThresholdAsync = 60;
-            // The lower this value, the later a sleeping candidate is waked up
+            /// <summary>The lower this value, the later a sleeping candidate is woken up.</summary>
             public ushort awakeThreshold = 40;
-            // The lower this value, the earlier the waiter must leave the synchronous path and the more often the waiter must make an async yield
+            /// <summary>The lower this value, the earlier an async waiter leaves the synchronous path and the more often it yields its thread.</summary>
             public ushort asyncYieldBaseFrequency = 120;
-            // The weight of the former averageWaitCount vs. the current waitCount (e.g. 3 means 3:1)
+            /// <summary>
+            /// Asynchronous waiting: the maximum number of wait cycles an async lock attempt spends synchronously in the calling thread.
+            /// Afterwards the attempt returns its incomplete task to the caller and continues waiting asynchronously, even if the thread pool is not saturated.
+            /// Lower values free the caller earlier, higher values avoid the cost of an asynchronous continuation for short waits.
+            /// </summary>
+            public ushort syncWaitThresholdAsync = 200;
+            /// <summary>The weight of the former average wait count vs. the current wait count (e.g. 3 means 3:1).</summary>
             public ushort averageWeighting = 3;
-            // How often the scheduler at least checks to wake up sleeping candidates (1 is 0.01ms, so 100 means 1.0ms). Whenever the lock is released the scheduler is triggered, anyway.
+            /// <summary>
+            /// Maximum interval in which the internal scheduler checks to wake up sleeping candidates, in units of 0.01 ms (100 means 1.0 ms).
+            /// The scheduler checks after 1 ms at the earliest, unless this value is below 100, then that is the earliest check and 1 ms the latest.
+            /// Whenever the lock is released, the scheduler is triggered anyway.
+            /// </summary>
             public ushort schedulerDelayFactor = 1500;
-            // If true, avoids (in nearly all cases) that a new candidate may acquire a recently released lock before one of the waiting candidates gets it.
-            // Comes with a quite noticeable performance cost, especially for high frequency locking.
+            /// <summary>
+            /// If true, avoids (in nearly all cases) that a new non-prioritized candidate acquires a recently released lock before one of the waiting candidates gets it.
+            /// Comes with a quite noticeable performance cost, especially for high frequency locking.
+            /// Read only when a <see cref="FeatureLock"/> is constructed; later changes do not affect existing locks.
+            /// </summary>
             public bool restrictQueueJumping = false;
-            // If true and and waiting async and it is time for async yield and SynchronizationContext is set, it will not just be a Task.Yield(), but a Task.Delay(1);
+            /// <summary>
+            /// If true, an async waiter that has to yield while a <see cref="SynchronizationContext"/> is set uses <c>Task.Delay(1)</c> instead of <c>Task.Yield()</c>,
+            /// so it does not keep the (possibly single-threaded) context busy.
+            /// </summary>
             public bool sleepForAsyncYieldInSyncContext = true;
-            // Milliseconds the lock may stay free while the first rank candidate does not proceed, before the scheduler wakes up sleeping candidates anyway.
-            // Protects against stalls, e.g. when the first rank candidate is an async waiter whose continuation cannot run, because
-            // all ThreadPool threads are blocked by synchronously sleeping candidates of the same lock.
+            /// <summary>
+            /// Milliseconds the lock may stay free while the first rank candidate does not proceed, before the scheduler wakes up sleeping candidates anyway.
+            /// Protects against stalls, e.g. when the first rank candidate is an async waiter whose continuation cannot run, because
+            /// all ThreadPool threads are blocked by synchronously sleeping candidates of the same lock.
+            /// </summary>
             public ushort firstRankStallTimeout = 50;
 
+            /// <summary>Creates a shallow copy of these settings.</summary>
+            /// <returns>A new settings object with the same values.</returns>
             public FeatureLockSettings Clone() => (FeatureLockSettings)this.MemberwiseClone();            
         }
 
@@ -82,10 +148,16 @@ namespace FeatureLoom.Synchronization
         /// The settings that are used by all FeatureLock instances where settings were not explicitly set in the constructor.
         /// The DefaultSettings are the same as the prepared PerformanceSettings, but they can be changed, to affect all FeatureLock instances.
         /// </summary>
+        /// <remarks>
+        /// Locks without own settings read the current <see cref="DefaultSettings"/> live, except <see cref="FeatureLockSettings.restrictQueueJumping"/>,
+        /// which is copied when a lock is constructed. The initial default object has the same values as <see cref="PerformanceSettings"/>,
+        /// but is a separate instance, so modifying it does not modify <see cref="PerformanceSettings"/>.
+        /// </remarks>
+        /// <exception cref="ArgumentNullException">The assigned value is <see langword="null"/>.</exception>
         public static FeatureLockSettings DefaultSettings
         {
             get => defaultSettings;
-            set => defaultSettings = value;
+            set => defaultSettings = value ?? throw new ArgumentNullException(nameof(value));
         }
         /// <summary>
         /// Predefined settings optimized for performance. depending on the application and system, performance can still be improved by further tweaking.
@@ -110,17 +182,13 @@ namespace FeatureLoom.Synchronization
         /// But using GetLockFor requires some extra CPU time, so in performance critical sections, better store the
         /// lock as a member variable and use this one in the using statement.
         /// </summary>
-        /// <param name="obj"></param>
-        /// <returns></returns>
+        /// <param name="obj">The object the lock is associated with. The association lives as long as the object.</param>
+        /// <returns>The <see cref="FeatureLock"/> associated with <paramref name="obj"/>.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="obj"/> is <see langword="null"/>.</exception>
         public static FeatureLock GetLockFor(object obj)
         {
-            if (!lockObjects.Obj.TryGetValue(obj, out FeatureLock featureLock))
-            {
-                featureLock = new FeatureLock();
-                lockObjects.Obj.Add(obj, featureLock);
-            }
-
-            return featureLock;
+            // GetValue is atomic: concurrent first calls get the same lock instead of failing on a duplicate Add.
+            return lockObjects.Obj.GetValue(obj, _ => new FeatureLock());
         }
         #endregion ObjectLock
 
@@ -213,6 +281,16 @@ namespace FeatureLoom.Synchronization
 
         #endregion Variables
 
+        // Reentrancy marker for reentrant acquisitions that continue asynchronously.
+        // An AsyncLocal value set inside the async continuation would not flow back to the awaiting caller, so the caller would
+        // not be able to reenter the lock it holds. Therefore the caller's context gets this mutable marker before the call returns
+        // and the continuation stores the valid reentrancyId in it after acquiring the lock.
+        // A new marker is created for every such acquisition, because child contexts forked while the lock is held share the reference.
+        internal sealed class ReentrancyMarker
+        {
+            internal ushort id;
+        }
+
         #region LazyVariables
         internal class LazyVariables
         {
@@ -235,6 +313,9 @@ namespace FeatureLoom.Synchronization
             // A value that differs from the currently valid reentrancyId implies that the lock was not acquired before in this "logical thread",
             // so it must be acquired and cannot simply be reentered.
             internal LazyValue<AsyncLocal<ushort>> reentrancyIndicator;
+
+            // Marker of the "logical thread" for reentrant acquisitions that completed asynchronously (see ReentrancyMarker).
+            internal LazyValue<AsyncLocal<ReentrancyMarker>> asyncReentrancyMarker;
 
             // If true, indicates that a reentrant write lock tries to upgrade an existing reentrant read lock,
             // but more than one reader is active, the upgrade must wait until only one reader is left
@@ -392,7 +473,28 @@ namespace FeatureLoom.Synchronization
         public bool IsWriteLockWaitingForUpgrade => WaitingForUpgrade == TRUE;
 
         /// <summary>Lock was already taken reentrantly in the same context</summary>
-        public bool HasValidReentrancyContext => ReentrancyIndicatorExists && ReentrancyId == ReentrancyIndicator;
+        public bool HasValidReentrancyContext => (ReentrancyIndicatorExists && ReentrancyId == ReentrancyIndicator) || HasValidAsyncReentrancyMarker;
+
+        // True if the current context holds a marker of a reentrant acquisition that completed asynchronously and is still valid.
+        private bool HasValidAsyncReentrancyMarker
+        {
+            get
+            {
+                var obj = lazy.ObjIfExists;
+                var marker = obj?.asyncReentrancyMarker.ObjIfExists?.Value;
+                return marker != null && marker.id == obj.reentrancyId;
+            }
+        }
+
+        // Must be called in the caller's synchronous part before a reentrant acquisition continues asynchronously,
+        // so that the marker is placed in the caller's context. Returns null for non-reentrant modes.
+        private ReentrancyMarker PrepareAsyncReentrancyMarker(LockMode mode)
+        {
+            if (mode != LockMode.ReadLockReenterable && mode != LockMode.WriteLockReenterable) return null;
+            var marker = new ReentrancyMarker();
+            lazy.Obj.asyncReentrancyMarker.Obj.Value = marker;
+            return marker;
+        }
 
         /// <summary>True if anyone is waiting to acquire the already acquired lock (Is not guaranteed to be accurate in every case)</summary>
         public bool IsAnyWaiting => firstRankTicket != 0 || IsScheduleActive;
@@ -411,7 +513,7 @@ namespace FeatureLoom.Synchronization
         /// otherwise it will lead to a deadlock if the called method tries to acquire the already acquired lock!
         /// </summary>
         /// <param name="asyncCall">An async method that is not awaited while the lock is acquired</param>
-        /// <returns></returns>
+        /// <returns>The task of <paramref name="asyncCall"/>.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public async Task RunDeferredAsync(Func<Task> asyncCall)
         {
@@ -428,8 +530,9 @@ namespace FeatureLoom.Synchronization
         /// IMPORTANT: If the async call is awaited before the acquired lock is exited, DO NOT use this method,
         /// otherwise it will lead to a deadlock if the called method tries to acquire the already acquired lock!
         /// </summary>
+        /// <typeparam name="T">The result type of <paramref name="asyncCall"/>.</typeparam>
         /// <param name="asyncCall">An async method that is not awaited while the lock is acquired</param>
-        /// <returns></returns>
+        /// <returns>The task of <paramref name="asyncCall"/>, providing its result.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public async Task<T> RunDeferredAsync<T>(Func<Task<T>> asyncCall)
         {
@@ -447,7 +550,7 @@ namespace FeatureLoom.Synchronization
         /// otherwise it will lead to a deadlock if the called method tries to acquire the already acquired lock!
         /// </summary>
         /// <param name="syncCall">An synchronous method that should run in a parallel task which is not awaited while the lock is acquired</param>
-        /// <returns></returns>
+        /// <returns>A task that completes when <paramref name="syncCall"/> has run on the ThreadPool.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public async Task RunDeferredTask(Action syncCall)
         {
@@ -470,6 +573,9 @@ namespace FeatureLoom.Synchronization
         {
             // Invalidate reentrancy indicator
             if (ReentrancyIndicatorExists) ReentrancyIndicator = 0;
+            // Only remove the marker from the current context; it must not be mutated, as the parent context may still hold the lock.
+            var markerLocal = lazy.ObjIfExists?.asyncReentrancyMarker.ObjIfExists;
+            if (markerLocal != null && markerLocal.Value != null) markerLocal.Value = null;
         }
 
         #endregion ReentrancyContext
@@ -533,6 +639,14 @@ namespace FeatureLoom.Synchronization
 
             // If it is time to yield, we might still be able to skip yielding if the thread pool is barely used.
             return IsThreadPoolSaturated();
+        }
+
+        // Async waiters first wait synchronously in the calling thread, because continuing asynchronously is expensive.
+        // To not block the caller for long, the synchronous part is left after syncWaitThresholdAsync wait cycles.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private bool MustLeaveSyncWaiting(int rank, bool prioritized, int counter)
+        {
+            return counter > Settings.syncWaitThresholdAsync || MustYieldAsyncThread(rank, prioritized, counter);
         }
 
 
@@ -730,7 +844,8 @@ namespace FeatureLoom.Synchronization
         /// using(myLock.Lock()) {...}
         /// </summary>
         /// <param name="prioritized">When true the caller will be preferred if multiple candidates wait for the lock</param>
-        /// <returns></returns>
+        /// <returns>The handle that must be disposed to release the lock.</returns>
+        /// <remarks>Not reentrant: calling it while the same context already holds the lock deadlocks. Use <see cref="LockReentrant(bool)"/> for reentrancy.</remarks>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public LockHandle Lock(bool prioritized = false)
         {
@@ -780,6 +895,12 @@ namespace FeatureLoom.Synchronization
 
         #region LockAsync
 
+        /// <summary>
+        /// Asynchronously waits until the lock is acquired exclusively for writing.
+        /// </summary>
+        /// <remarks>Not reentrant: calling it while the same context already holds the lock deadlocks.</remarks>
+        /// <param name="prioritized">When true, the caller is preferred over non-prioritized waiting candidates and may acquire a free lock even if others wait.</param>
+        /// <returns>A task providing the handle that must be disposed to release the lock. Completes synchronously if the lock was immediately acquired.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public Task<LockHandle> LockAsync(bool prioritized = false)
         {
@@ -800,8 +921,8 @@ namespace FeatureLoom.Synchronization
                 if (MustWaitAsyncPassive(prioritized, rank, readOnly))
                 {
                     skip = true;
-                    if (MustWaitAsyncSleeping(rank, readOnly)) return LockAsync_Wait_ContinueWithAwaiting(mode, ticket, prioritized, readOnly, counter, false);
-                    else if (MustYieldAsyncThread(rank, prioritized, ++counter)) return LockAsync_Wait_ContinueWithAwaiting(mode, ticket, prioritized, readOnly, counter, true);
+                    if (MustWaitAsyncSleeping(rank, readOnly)) return LockAsync_Wait_ContinueWithAwaiting(mode, ticket, prioritized, readOnly, counter, false, PrepareAsyncReentrancyMarker(mode));
+                    else if (MustLeaveSyncWaiting(rank, prioritized, ++counter)) return LockAsync_Wait_ContinueWithAwaiting(mode, ticket, prioritized, readOnly, counter, true, PrepareAsyncReentrancyMarker(mode));
                     else YieldCpuTime(true);
                 }
                 else
@@ -811,7 +932,7 @@ namespace FeatureLoom.Synchronization
                     if (MustStillWait(prioritized, readOnly))
                     {
                         if (rank == 0) IncWaitCounter();
-                        if (MustYieldAsyncThread(rank, prioritized, ++counter)) return LockAsync_Wait_ContinueWithAwaiting(mode, ticket, prioritized, readOnly, counter, true);
+                        if (MustLeaveSyncWaiting(rank, prioritized, ++counter)) return LockAsync_Wait_ContinueWithAwaiting(mode, ticket, prioritized, readOnly, counter, true, PrepareAsyncReentrancyMarker(mode));
                         YieldCpuTime(false);
                         skip = MustStillWait(prioritized, readOnly);
                     }
@@ -843,7 +964,7 @@ namespace FeatureLoom.Synchronization
             }
         }
 
-        private async Task<LockHandle> LockAsync_Wait_ContinueWithAwaiting(LockMode mode, ushort ticket, bool prioritized, bool readOnly, int counter, bool yieldNow)
+        private async Task<LockHandle> LockAsync_Wait_ContinueWithAwaiting(LockMode mode, ushort ticket, bool prioritized, bool readOnly, int counter, bool yieldNow, ReentrancyMarker marker)
         {
             if (yieldNow) await YieldThreadAsync().ConfiguredAwait();
             int rank;
@@ -879,7 +1000,7 @@ namespace FeatureLoom.Synchronization
             {
                 if (mode == LockMode.ReadLockReenterable)
                 {
-                    ReentrancyIndicator = ReentrancyId;
+                    marker.id = ReentrancyId;
                     reentrancyActive = true;
                 }
                 return new LockHandle(this, mode);
@@ -888,7 +1009,7 @@ namespace FeatureLoom.Synchronization
             {
                 if (mode == LockMode.WriteLockReenterable)
                 {
-                    ReentrancyIndicator = ReentrancyId;
+                    marker.id = ReentrancyId;
                     reentrancyActive = true;
                 }
                 return new LockHandle(this, mode);
@@ -899,6 +1020,12 @@ namespace FeatureLoom.Synchronization
 
         #region LockReadOnly
 
+        /// <summary>
+        /// Waits until the lock is acquired for shared reading. Multiple readers may hold the lock in parallel, but no writer.
+        /// </summary>
+        /// <remarks>Not reentrant: calling it while the same context holds a write lock deadlocks. Upgrade via <see cref="LockHandle.UpgradeToWriteMode"/>.</remarks>
+        /// <param name="prioritized">When true, the caller is preferred over non-prioritized waiting candidates and may acquire a free lock even if others wait.</param>
+        /// <returns>The handle that must be disposed to release the lock.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public LockHandle LockReadOnly(bool prioritized = false)
         {
@@ -910,6 +1037,12 @@ namespace FeatureLoom.Synchronization
 
         #region LockReadOnlyAsync
 
+        /// <summary>
+        /// Asynchronously waits until the lock is acquired for shared reading. Multiple readers may hold the lock in parallel, but no writer.
+        /// </summary>
+        /// <remarks>Not reentrant: calling it while the same context holds a write lock deadlocks.</remarks>
+        /// <param name="prioritized">When true, the caller is preferred over non-prioritized waiting candidates and may acquire a free lock even if others wait.</param>
+        /// <returns>A task providing the handle that must be disposed to release the lock. Completes synchronously if the lock was immediately acquired.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public Task<LockHandle> LockReadOnlyAsync(bool prioritized = false)
         {
@@ -921,6 +1054,14 @@ namespace FeatureLoom.Synchronization
 
         #region LockReentrant
 
+        /// <summary>
+        /// Waits until the lock is acquired exclusively for writing. If the same context already holds the lock, it is reentered without waiting;
+        /// if the context holds a reentrant read lock, it is upgraded to a write lock as soon as all other readers left (the read lock is kept while waiting).
+        /// </summary>
+        /// <remarks>Reentrancy is bound to the execution context (also across await). The handle must be disposed in the same context.</remarks>
+        /// <param name="prioritized">When true, the caller is preferred over non-prioritized waiting candidates and may acquire a free lock even if others wait.</param>
+        /// <returns>The handle that must be disposed to release the lock.</returns>
+        /// <exception cref="InvalidOperationException">The context holds a reentrant read lock that must be upgraded, but another context is already upgrading the same lock.</exception>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public LockHandle LockReentrant(bool prioritized = false)
         {
@@ -981,6 +1122,14 @@ namespace FeatureLoom.Synchronization
 
         #region LockReentrantAsync
 
+        /// <summary>
+        /// Asynchronously waits until the lock is acquired exclusively for writing. If the same context already holds the lock, it is reentered without waiting;
+        /// if the context holds a reentrant read lock, it is upgraded to a write lock as soon as all other readers left (the read lock is kept while waiting).
+        /// </summary>
+        /// <remarks>Reentrancy is bound to the execution context (also across await). Call and await it directly in the flow that uses the lock: if it is called inside a nested async method that returns the handle, the reentrancy context does not reach the caller. The handle must be disposed in the same context.</remarks>
+        /// <param name="prioritized">When true, the caller is preferred over non-prioritized waiting candidates and may acquire a free lock even if others wait.</param>
+        /// <returns>A task providing the handle that must be disposed to release the lock. Completes synchronously if the lock was immediately acquired.</returns>
+        /// <exception cref="InvalidOperationException">The context holds a reentrant read lock that must be upgraded, but another context is already upgrading the same lock.</exception>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public Task<LockHandle> LockReentrantAsync(bool prioritized = false)
         {
@@ -1004,13 +1153,14 @@ namespace FeatureLoom.Synchronization
         {
             var lazyObj = lazy.Obj;
             int counter = 0;
+            bool yielded = false;
             // set flag that we are trying to upgrade... if anybody else already had set it: DEADLOCK, buhuuu!
             if (TRUE == Interlocked.CompareExchange(ref lazyObj.waitingForUpgrade, TRUE, FALSE)) throw new InvalidOperationException("Deadlock: two threads concurrently upgrading a shared read lock on the same FeatureLock.");
             // Waiting for upgrade to writeLock
             while (FIRST_READ_LOCK != Interlocked.CompareExchange(ref lockIndicator, WRITE_LOCK, FIRST_READ_LOCK))
             {
                 prioritizedWaiting = true;
-                if (MustYieldAsyncThread_ForReentranceUpgrade(++counter)) await YieldThreadAsync().ConfiguredAwait();
+                if (MustYieldAsyncThread_ForReentranceUpgrade(++counter, ref yielded)) await YieldThreadAsync().ConfiguredAwait();
                 else YieldCpuTime(false);
             }
             lazyObj.waitingForUpgrade = FALSE;
@@ -1019,16 +1169,27 @@ namespace FeatureLoom.Synchronization
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private bool MustYieldAsyncThread_ForReentranceUpgrade(int counter)
+        private bool MustYieldAsyncThread_ForReentranceUpgrade(int counter, ref bool yielded)
         {
-            if (SynchronizationContext.Current != null) return true;
-            return IsThreadPoolSaturated() && (counter % 100) == 0;
+            // Like the other async waiters, the synchronous part in the calling thread is bounded by syncWaitThresholdAsync.
+            if (SynchronizationContext.Current != null || (!yielded && counter > Settings.syncWaitThresholdAsync) || (IsThreadPoolSaturated() && (counter % 100) == 0))
+            {
+                yielded = true;
+                return true;
+            }
+            return false;
         }
 
         #endregion LockReentrantAsync
 
         #region LockReentrantReadOnly
 
+        /// <summary>
+        /// Waits until the lock is acquired for shared reading. If the same context already holds the lock (read or write), it is reentered without waiting.
+        /// </summary>
+        /// <remarks>Reentrancy is bound to the execution context (also across await). The handle must be disposed in the same context.</remarks>
+        /// <param name="prioritized">When true, the caller is preferred over non-prioritized waiting candidates and may acquire a free lock even if others wait.</param>
+        /// <returns>The handle that must be disposed to release the lock.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public LockHandle LockReentrantReadOnly(bool prioritized = false)
         {
@@ -1041,6 +1202,11 @@ namespace FeatureLoom.Synchronization
             return new LockHandle(this, LockMode.ReadLockReenterable);
         }
 
+        /// <summary>
+        /// Checks whether the current context already holds the lock reentrantly (read or write), so a reentrant read lock would be reentered without waiting.
+        /// Does not acquire anything.
+        /// </summary>
+        /// <returns>True if the current context holds a reentrant lock of this instance.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public bool TryReenterReadOnly()
         {
@@ -1051,6 +1217,12 @@ namespace FeatureLoom.Synchronization
 
         #region LockReentrantReadOnlyAsync
 
+        /// <summary>
+        /// Asynchronously waits until the lock is acquired for shared reading. If the same context already holds the lock (read or write), it is reentered without waiting.
+        /// </summary>
+        /// <remarks>Reentrancy is bound to the execution context (also across await). Call and await it directly in the flow that uses the lock: if it is called inside a nested async method that returns the handle, the reentrancy context does not reach the caller. The handle must be disposed in the same context.</remarks>
+        /// <param name="prioritized">When true, the caller is preferred over non-prioritized waiting candidates and may acquire a free lock even if others wait.</param>
+        /// <returns>A task providing the handle that must be disposed to release the lock. Completes synchronously if the lock was immediately acquired.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public Task<LockHandle> LockReentrantReadOnlyAsync(bool prioritized = false)
         {
@@ -1069,6 +1241,13 @@ namespace FeatureLoom.Synchronization
 
         #region TryLock
 
+        /// <summary>
+        /// Tries to acquire the lock exclusively for writing without waiting.
+        /// </summary>
+        /// <remarks>Not reentrant: if the same context already holds the lock, the attempt fails.</remarks>
+        /// <param name="acquiredLock">The handle of the acquired lock, or an inactive handle if the lock was not acquired.</param>
+        /// <param name="prioritized">When true, the caller is preferred over non-prioritized waiting candidates and may acquire a free lock even if others wait.</param>
+        /// <returns>True if the lock was acquired, otherwise false.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public bool TryLock(out LockHandle acquiredLock, bool prioritized = false)
         {
@@ -1088,6 +1267,12 @@ namespace FeatureLoom.Synchronization
 
         #region TryLockReadOnly
 
+        /// <summary>
+        /// Tries to acquire the lock for shared reading without waiting.
+        /// </summary>
+        /// <param name="acquiredLock">The handle of the acquired lock, or an inactive handle if the lock was not acquired.</param>
+        /// <param name="prioritized">When true, the caller is preferred over non-prioritized waiting candidates and may acquire a free lock even if others wait.</param>
+        /// <returns>True if the lock was acquired, otherwise false.</returns>
         public bool TryLockReadOnly(out LockHandle acquiredLock, bool prioritized = false)
         {
             if (!MustGoToWaiting(prioritized) && TryAcquireForReading())
@@ -1106,6 +1291,14 @@ namespace FeatureLoom.Synchronization
 
         #region TryLockReentrant
 
+        /// <summary>
+        /// Tries to acquire the lock exclusively for writing without waiting. If the same context already holds the lock, it is reentered;
+        /// a reentrant read lock is upgraded only if no other reader holds the lock.
+        /// </summary>
+        /// <param name="acquiredLock">The handle of the acquired lock, or an inactive handle if the lock was not acquired.</param>
+        /// <param name="prioritized">When true, the caller is preferred over non-prioritized waiting candidates and may acquire a free lock even if others wait.</param>
+        /// <returns>True if the lock was acquired, otherwise false.</returns>
+        /// <exception cref="InvalidOperationException">The context holds a reentrant read lock that must be upgraded, but another context is already upgrading the same lock.</exception>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public bool TryLockReentrant(out LockHandle acquiredLock, bool prioritized = false)
         {
@@ -1129,6 +1322,12 @@ namespace FeatureLoom.Synchronization
 
         #region TryLockReentrantReadOnly
 
+        /// <summary>
+        /// Tries to acquire the lock for shared reading without waiting. If the same context already holds the lock (read or write), it is reentered.
+        /// </summary>
+        /// <param name="acquiredLock">The handle of the acquired lock, or an inactive handle if the lock was not acquired.</param>
+        /// <param name="prioritized">When true, the caller is preferred over non-prioritized waiting candidates and may acquire a free lock even if others wait.</param>
+        /// <returns>True if the lock was acquired, otherwise false.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public bool TryLockReentrantReadOnly(out LockHandle acquiredLock, bool prioritized = false)
         {
@@ -1153,6 +1352,14 @@ namespace FeatureLoom.Synchronization
 
         #region TryLock_Timeout
 
+        /// <summary>
+        /// Tries to acquire the lock exclusively for writing, waiting at most <paramref name="timeout"/>.
+        /// </summary>
+        /// <remarks>Not reentrant: if the same context already holds the lock, the attempt fails.</remarks>
+        /// <param name="timeout">The maximum time to wait. With <see cref="TimeSpan.Zero"/> or a negative value, the method does not wait.</param>
+        /// <param name="acquiredLock">The handle of the acquired lock, or an inactive handle if the lock was not acquired.</param>
+        /// <param name="prioritized">When true, the caller is preferred over non-prioritized waiting candidates and may acquire a free lock even if others wait.</param>
+        /// <returns>True if the lock was acquired, otherwise false.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public bool TryLock(TimeSpan timeout, out LockHandle acquiredLock, bool prioritized = false)
         {
@@ -1217,6 +1424,13 @@ namespace FeatureLoom.Synchronization
 
         #region TryLockAsync_Timeout
 
+        /// <summary>
+        /// Asynchronously tries to acquire the lock exclusively for writing, waiting at most <paramref name="timeout"/>.
+        /// </summary>
+        /// <remarks>Not reentrant: if the same context already holds the lock, the attempt fails.</remarks>
+        /// <param name="timeout">The maximum time to wait. With <see cref="TimeSpan.Zero"/> or a negative value, the method does not wait.</param>
+        /// <param name="prioritized">When true, the caller is preferred over non-prioritized waiting candidates and may acquire a free lock even if others wait.</param>
+        /// <returns>A task providing a <see cref="LockAttempt"/>; use <see cref="LockAttempt.Succeeded(out LockHandle)"/> to check for success and get the handle.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public Task<LockAttempt> TryLockAsync(TimeSpan timeout, bool prioritized = false)
         {
@@ -1246,8 +1460,8 @@ namespace FeatureLoom.Synchronization
                 if (MustWaitAsyncPassive(prioritized, rank, readOnly))
                 {
                     skip = true;
-                    if (MustWaitAsyncSleeping(rank, readOnly)) return TryLockAsync_Wait_ContinueWithAwaiting(mode, timer, ticket, prioritized, readOnly, counter, false);
-                    if (MustYieldAsyncThread(rank, prioritized, counter++)) return TryLockAsync_Wait_ContinueWithAwaiting(mode, timer, ticket, prioritized, readOnly, counter, true);
+                    if (MustWaitAsyncSleeping(rank, readOnly)) return TryLockAsync_Wait_ContinueWithAwaiting(mode, timer, ticket, prioritized, readOnly, counter, false, PrepareAsyncReentrancyMarker(mode));
+                    if (MustLeaveSyncWaiting(rank, prioritized, counter++)) return TryLockAsync_Wait_ContinueWithAwaiting(mode, timer, ticket, prioritized, readOnly, counter, true, PrepareAsyncReentrancyMarker(mode));
                     else YieldCpuTime(true);
                 }
                 else
@@ -1257,7 +1471,7 @@ namespace FeatureLoom.Synchronization
                     if (MustStillWait(prioritized, readOnly))
                     {
                         if (rank == 0) IncWaitCounter();
-                        if (MustYieldAsyncThread(rank, prioritized, counter++)) return TryLockAsync_Wait_ContinueWithAwaiting(mode, timer, ticket, prioritized, readOnly, counter, true);
+                        if (MustLeaveSyncWaiting(rank, prioritized, counter++)) return TryLockAsync_Wait_ContinueWithAwaiting(mode, timer, ticket, prioritized, readOnly, counter, true, PrepareAsyncReentrancyMarker(mode));
                         YieldCpuTime(false);
                         skip = MustStillWait(prioritized, readOnly);
                     }
@@ -1289,7 +1503,7 @@ namespace FeatureLoom.Synchronization
             }
         }
 
-        private async Task<LockAttempt> TryLockAsync_Wait_ContinueWithAwaiting(LockMode mode, TimeFrame timer, ushort ticket, bool prioritized, bool readOnly, int counter, bool yieldNow)
+        private async Task<LockAttempt> TryLockAsync_Wait_ContinueWithAwaiting(LockMode mode, TimeFrame timer, ushort ticket, bool prioritized, bool readOnly, int counter, bool yieldNow, ReentrancyMarker marker)
         {
             if (yieldNow) await YieldThreadAsync().ConfiguredAwait();
             int rank;
@@ -1331,7 +1545,7 @@ namespace FeatureLoom.Synchronization
             {
                 if (mode == LockMode.ReadLockReenterable)
                 {
-                    ReentrancyIndicator = ReentrancyId;
+                    marker.id = ReentrancyId;
                     reentrancyActive = true;
                 }
                 return new LockAttempt(new LockHandle(this, mode));
@@ -1340,7 +1554,7 @@ namespace FeatureLoom.Synchronization
             {
                 if (mode == LockMode.WriteLockReenterable)
                 {
-                    ReentrancyIndicator = ReentrancyId;
+                    marker.id = ReentrancyId;
                     reentrancyActive = true;
                 }
                 return new LockAttempt(new LockHandle(this, mode));
@@ -1351,6 +1565,13 @@ namespace FeatureLoom.Synchronization
 
         #region TryLockReadOnly_Timeout
 
+        /// <summary>
+        /// Tries to acquire the lock for shared reading, waiting at most <paramref name="timeout"/>.
+        /// </summary>
+        /// <param name="timeout">The maximum time to wait. With <see cref="TimeSpan.Zero"/> or a negative value, the method does not wait.</param>
+        /// <param name="acquiredLock">The handle of the acquired lock, or an inactive handle if the lock was not acquired.</param>
+        /// <param name="prioritized">When true, the caller is preferred over non-prioritized waiting candidates and may acquire a free lock even if others wait.</param>
+        /// <returns>True if the lock was acquired, otherwise false.</returns>
         public bool TryLockReadOnly(TimeSpan timeout, out LockHandle acquiredLock, bool prioritized = false)
         {
             if (!MustGoToWaiting(prioritized) && TryAcquireForReading())
@@ -1374,6 +1595,12 @@ namespace FeatureLoom.Synchronization
 
         #region TryLockReadOnlyAsync_Timeout
 
+        /// <summary>
+        /// Asynchronously tries to acquire the lock for shared reading, waiting at most <paramref name="timeout"/>.
+        /// </summary>
+        /// <param name="timeout">The maximum time to wait. With <see cref="TimeSpan.Zero"/> or a negative value, the method does not wait.</param>
+        /// <param name="prioritized">When true, the caller is preferred over non-prioritized waiting candidates and may acquire a free lock even if others wait.</param>
+        /// <returns>A task providing a <see cref="LockAttempt"/>; use <see cref="LockAttempt.Succeeded(out LockHandle)"/> to check for success and get the handle.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public Task<LockAttempt> TryLockReadOnlyAsync(TimeSpan timeout, bool prioritized = false)
         {
@@ -1386,6 +1613,15 @@ namespace FeatureLoom.Synchronization
 
         #region TryLockReentrant_Timeout
 
+        /// <summary>
+        /// Tries to acquire the lock exclusively for writing, waiting at most <paramref name="timeout"/>. If the same context already holds the lock, it is reentered;
+        /// a reentrant read lock is upgraded when all other readers left within the timeout (the read lock is kept in any case).
+        /// </summary>
+        /// <param name="timeout">The maximum time to wait. With <see cref="TimeSpan.Zero"/> or a negative value, the method does not wait.</param>
+        /// <param name="acquiredLock">The handle of the acquired lock, or an inactive handle if the lock was not acquired.</param>
+        /// <param name="prioritized">When true, the caller is preferred over non-prioritized waiting candidates and may acquire a free lock even if others wait.</param>
+        /// <returns>True if the lock was acquired, otherwise false.</returns>
+        /// <exception cref="InvalidOperationException">The context holds a reentrant read lock that must be upgraded, but another context is already upgrading the same lock.</exception>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public bool TryLockReentrant(TimeSpan timeout, out LockHandle acquiredLock, bool prioritized = false)
         {
@@ -1450,6 +1686,15 @@ namespace FeatureLoom.Synchronization
 
         #region TryLockReentrantAsync_Timeout
 
+        /// <summary>
+        /// Asynchronously tries to acquire the lock exclusively for writing, waiting at most <paramref name="timeout"/>. If the same context already holds the lock, it is reentered;
+        /// a reentrant read lock is upgraded when all other readers left within the timeout (the read lock is kept in any case).
+        /// </summary>
+        /// <param name="timeout">The maximum time to wait. With <see cref="TimeSpan.Zero"/> or a negative value, the method does not wait.</param>
+        /// <param name="prioritized">When true, the caller is preferred over non-prioritized waiting candidates and may acquire a free lock even if others wait.</param>
+        /// <returns>A task providing a <see cref="LockAttempt"/>; use <see cref="LockAttempt.Succeeded(out LockHandle)"/> to check for success and get the handle.</returns>
+        /// <exception cref="InvalidOperationException">The context holds a reentrant read lock that must be upgraded, but another context is already upgrading the same lock.</exception>
+        /// <remarks>Reentrancy is bound to the execution context (also across await). Call and await it directly in the flow that uses the lock: if it is called inside a nested async method that returns the handle, the reentrancy context does not reach the caller. The handle must be disposed in the same context.</remarks>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public Task<LockAttempt> TryLockReentrantAsync(TimeSpan timeout, bool prioritized = false)
         {
@@ -1482,6 +1727,7 @@ namespace FeatureLoom.Synchronization
             if (TRUE == Interlocked.CompareExchange(ref lazyObj.waitingForUpgrade, TRUE, FALSE)) throw new InvalidOperationException("Deadlock: two threads concurrently upgrading a shared read lock on the same FeatureLock.");
 
             int counter = 0;
+            bool yielded = false;
             // Waiting for upgrade to writeLock
             while (FIRST_READ_LOCK != Interlocked.CompareExchange(ref lockIndicator, WRITE_LOCK, FIRST_READ_LOCK))
             {
@@ -1491,7 +1737,7 @@ namespace FeatureLoom.Synchronization
                     return new LockAttempt(new LockHandle());
                 }
 
-                if (MustYieldAsyncThread_ForReentranceUpgrade(++counter)) await YieldThreadAsync().ConfiguredAwait();
+                if (MustYieldAsyncThread_ForReentranceUpgrade(++counter, ref yielded)) await YieldThreadAsync().ConfiguredAwait();
                 else YieldCpuTime(false);
             }
             lazyObj.waitingForUpgrade = FALSE;
@@ -1502,6 +1748,13 @@ namespace FeatureLoom.Synchronization
 
         #region TryLockReentrantReadOnly_Timeout
 
+        /// <summary>
+        /// Tries to acquire the lock for shared reading, waiting at most <paramref name="timeout"/>. If the same context already holds the lock (read or write), it is reentered.
+        /// </summary>
+        /// <param name="timeout">The maximum time to wait. With <see cref="TimeSpan.Zero"/> or a negative value, the method does not wait.</param>
+        /// <param name="acquiredLock">The handle of the acquired lock, or an inactive handle if the lock was not acquired.</param>
+        /// <param name="prioritized">When true, the caller is preferred over non-prioritized waiting candidates and may acquire a free lock even if others wait.</param>
+        /// <returns>True if the lock was acquired, otherwise false.</returns>
         public bool TryLockReentrantReadOnly(TimeSpan timeout, out LockHandle acquiredLock, bool prioritized = false)
         {
             if (TryReenterReadOnly())
@@ -1512,7 +1765,7 @@ namespace FeatureLoom.Synchronization
 
             var currentLockIndicator = lockIndicator;
             var newLockIndicator = currentLockIndicator + 1;
-            if (!MustGoToWaiting(false) && newLockIndicator >= FIRST_READ_LOCK && currentLockIndicator == Interlocked.CompareExchange(ref lockIndicator, newLockIndicator, currentLockIndicator))
+            if (!MustGoToWaiting(prioritized) && newLockIndicator >= FIRST_READ_LOCK && currentLockIndicator == Interlocked.CompareExchange(ref lockIndicator, newLockIndicator, currentLockIndicator))
             {
                 ReentrancyIndicator = ReentrancyId;
                 reentrancyActive = true;
@@ -1537,6 +1790,13 @@ namespace FeatureLoom.Synchronization
 
         #region TryLockReentrantReadOnlyAsync_Timeout
 
+        /// <summary>
+        /// Asynchronously tries to acquire the lock for shared reading, waiting at most <paramref name="timeout"/>. If the same context already holds the lock (read or write), it is reentered.
+        /// </summary>
+        /// <param name="timeout">The maximum time to wait. With <see cref="TimeSpan.Zero"/> or a negative value, the method does not wait.</param>
+        /// <param name="prioritized">When true, the caller is preferred over non-prioritized waiting candidates and may acquire a free lock even if others wait.</param>
+        /// <returns>A task providing a <see cref="LockAttempt"/>; use <see cref="LockAttempt.Succeeded(out LockHandle)"/> to check for success and get the handle.</returns>
+        /// <remarks>Reentrancy is bound to the execution context (also across await). Call and await it directly in the flow that uses the lock: if it is called inside a nested async method that returns the handle, the reentrancy context does not reach the caller. The handle must be disposed in the same context.</remarks>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public Task<LockAttempt> TryLockReentrantReadOnlyAsync(TimeSpan timeout, bool prioritized = false)
         {
@@ -1544,7 +1804,7 @@ namespace FeatureLoom.Synchronization
 
             var currentLockIndicator = lockIndicator;
             var newLockIndicator = currentLockIndicator + 1;
-            if (!MustGoToWaiting(false) && newLockIndicator >= FIRST_READ_LOCK && currentLockIndicator == Interlocked.CompareExchange(ref lockIndicator, newLockIndicator, currentLockIndicator))
+            if (!MustGoToWaiting(prioritized) && newLockIndicator >= FIRST_READ_LOCK && currentLockIndicator == Interlocked.CompareExchange(ref lockIndicator, newLockIndicator, currentLockIndicator))
             {
                 ReentrancyIndicator = ReentrancyId;
                 reentrancyActive = true;
@@ -1587,7 +1847,11 @@ namespace FeatureLoom.Synchronization
         private void ExitReentrantReadLock()
         {
             // We must clear the ReentrancyContext, because the lock might be used by multiple reader, so we can't change the current reentrancyId, though it would be cheaper.
-            RemoveReentrancyContext();            
+            if (ReentrancyIndicatorExists) ReentrancyIndicator = 0;
+            // A marker of this context belongs to this (released) acquisition or is already invalid, so it can be invalidated in place,
+            // which avoids an AsyncLocal write and also invalidates it for child contexts that inherited it.
+            var marker = lazy.ObjIfExists?.asyncReentrancyMarker.ObjIfExists?.Value;
+            if (marker != null) marker.id = 0;
             reentrancyActive = Interlocked.Decrement(ref lockIndicator) > 0;
             if (IsScheduleActive) privateScheduler.Obj.InterruptWaiting();
         }
@@ -1728,6 +1992,14 @@ namespace FeatureLoom.Synchronization
             Upgraded
         }
 
+        /// <summary>
+        /// Handle of an acquired lock. Disposing it (or calling <see cref="Exit"/>) releases the lock.
+        /// </summary>
+        /// <remarks>
+        /// A mutable struct: release it exactly once via the variable that received it (e.g. in a using statement).
+        /// Releasing the same handle again is a no-op, but a copy of an active handle would release the lock a second time.
+        /// The default value is an inactive handle that releases nothing.
+        /// </remarks>
         public struct LockHandle : IDisposable
         {
             private FeatureLock parentLock;
@@ -1740,12 +2012,16 @@ namespace FeatureLoom.Synchronization
                 this.mode = mode;
             }
 
+            /// <summary>Releases the lock. Same as <see cref="Exit"/>.</summary>
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             public void Dispose()
             {
                 Exit();
             }
 
+            /// <summary>
+            /// Releases the lock (or leaves the reentered/upgraded level) and deactivates the handle. Does nothing if the handle is inactive.
+            /// </summary>
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             public void Exit()
             {
@@ -1790,16 +2066,27 @@ namespace FeatureLoom.Synchronization
                 return parentLock?.Upgrade(ref mode) ?? false;
             }
 
+            /// <summary>
+            /// Downgrades a write lock to a read lock without releasing it, so other readers may enter afterwards.
+            /// </summary>
+            /// <returns>
+            /// True if the lock was downgraded or already is in read mode; false if the handle is inactive or
+            /// the handle cannot downgrade (e.g. a reentered handle within an outer write lock).
+            /// </returns>
             public bool TryDowngradeToReadOnlyMode()
             {
                 return parentLock?.TryDowngrade(ref mode) ?? false;
             }
 
+            /// <summary>True if the handle holds a lock that was not released yet.</summary>
             public bool IsActive => parentLock != null;
 
             internal LockMode Mode => mode;
         }
 
+        /// <summary>
+        /// Result of an asynchronous lock attempt with timeout.
+        /// </summary>
         public struct LockAttempt
         {
             private LockHandle acquiredLock;
@@ -1809,6 +2096,10 @@ namespace FeatureLoom.Synchronization
                 this.acquiredLock = acquiredLock;
             }
 
+            /// <summary>Checks whether the lock was acquired and provides the handle.</summary>
+            /// <param name="acquiredLock">The handle that must be disposed to release the lock, or an inactive handle if the attempt failed.</param>
+            /// <returns>True if the lock was acquired, otherwise false.</returns>
+            /// <remarks>Each call returns a copy of the same handle, so dispose only one of them.</remarks>
             public bool Succeeded(out LockHandle acquiredLock)
             {
                 acquiredLock = this.acquiredLock;
@@ -1826,7 +2117,9 @@ namespace FeatureLoom.Synchronization
             if (!IsScheduleActive) return TimeFrame.Invalid;           
             var candidate = queueHead;
 
-            ScheduleStatus scheduleStatus = new ScheduleStatus(1.Milliseconds(), (0.01 * Settings.schedulerDelayFactor).Milliseconds());
+            // Check after 1 ms at the earliest and after schedulerDelayFactor * 0.01 ms at the latest; a factor below 100 makes that the earliest check.
+            TimeSpan schedulerDelay = (0.01 * Settings.schedulerDelayFactor).Milliseconds();
+            ScheduleStatus scheduleStatus = schedulerDelay >= 1.Milliseconds() ? new ScheduleStatus(1.Milliseconds(), schedulerDelay) : new ScheduleStatus(schedulerDelay, 1.Milliseconds());
 
             // A handle that is not sleeping anymore (timed out) must not be ranked, because its candidate may already be gone
             // and would then block the firstRankTicket. It is removed in the loop below.
@@ -2030,6 +2323,9 @@ namespace FeatureLoom.Synchronization
             }
         }
 
+        /// <summary>
+        /// Internal wait handle of a sleeping lock candidate. Only public for historical reasons; it has no public members and cannot be created outside the library.
+        /// </summary>
         public class SleepHandle
         {
             internal SleepHandle(ushort ticket, bool sleepsAsync, bool readOnly)

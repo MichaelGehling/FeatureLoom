@@ -11,6 +11,9 @@ namespace FeatureLoom.Extensions
     /// </summary>
     internal static class ReflectionOrderExtensions
     {
+        /// <summary>
+        /// Returns <see cref="Type.GetFields(BindingFlags)"/> ordered by declaration (derived type members before base type members).
+        /// </summary>
         public static FieldInfo[] GetFieldsInDeclarationOrder(this Type type, BindingFlags flags)
         {
 #if NETSTANDARD2_0
@@ -20,6 +23,9 @@ namespace FeatureLoom.Extensions
 #endif
         }
 
+        /// <summary>
+        /// Returns <see cref="Type.GetProperties(BindingFlags)"/> ordered by declaration (derived type members before base type members).
+        /// </summary>
         public static PropertyInfo[] GetPropertiesInDeclarationOrder(this Type type, BindingFlags flags)
         {
 #if NETSTANDARD2_0

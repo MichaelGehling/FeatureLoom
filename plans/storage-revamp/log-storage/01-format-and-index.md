@@ -2,7 +2,7 @@
 
 Parent: [log-storage.md](../log-storage.md)
 
-Implemented byte-level formats: [FileFormats.md](../../../FeatureLoom.Core/LogStorage/FileFormats.md). This file holds the design concept.
+Implemented byte-level formats: [FileFormats.md](../../../FeatureLoom.Core/LogStorage/docs/FileFormats.md). This file holds the design concept.
 
 ## Concept
 - **Segments**: append-only files (`<name>.<seq>.<yyyyMMddHHmmss>.log`, see Archiving) with framed records: header (timestamp, flags, custom field source values, payload length, checksum) + payload.

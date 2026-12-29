@@ -6,10 +6,24 @@ using System.Text;
 
 namespace FeatureLoom.Extensions
 {
+    /// <summary>
+    /// Extension methods for <see cref="StringBuilder"/>: span access and allocation-free interpolated string building.
+    /// </summary>
     public static class StringBuilderExtensions
     {
 
 #if NET5_0_OR_GREATER
+        /// <summary>
+        /// Tries to get the content of the <see cref="StringBuilder"/> as a single contiguous span without copying.
+        /// This is only possible if the content is stored in at most one non-empty internal chunk.
+        /// </summary>
+        /// <param name="sb">The builder to read.</param>
+        /// <param name="span">
+        /// The content if the method returns true (empty for an empty builder); otherwise default.
+        /// The span is only valid until the builder is modified.
+        /// </param>
+        /// <returns>True if the content is contiguous; false if it is spread over multiple chunks (use <see cref="StringBuilder.ToString()"/> or <see cref="StringBuilder.GetChunks"/> then).</returns>
+        /// <remarks>Only available on .NET 5 and later.</remarks>
         public static bool TryAsSpan(this StringBuilder sb, out ReadOnlySpan<char> span)
         {
             span = new ReadOnlySpan<char>();
@@ -40,13 +54,25 @@ namespace FeatureLoom.Extensions
         /// <example>
         /// <code>sb.Append($"Hello {name}, you have {count} messages");</code>
         /// </example>
+        /// <remarks>
+        /// On .NET 6 and later, <c>sb.Append($"...")</c> binds to the built-in instance method
+        /// <c>StringBuilder.Append(ref StringBuilder.AppendInterpolatedStringHandler)</c>, which behaves equivalently.
+        /// This extension is used on older frameworks or when called explicitly as
+        /// <c>StringBuilderExtensions.Append(sb, $"...")</c>.
+        /// </remarks>
+        /// <param name="sb">The target builder.</param>
+        /// <param name="handler">The handler that already appended all parts to <paramref name="sb"/>.</param>
+        /// <returns><paramref name="sb"/>, to allow chaining.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static StringBuilder Append(this StringBuilder sb, [InterpolatedStringHandlerArgument("sb")] ref StringBuilderInterpolationHandler handler)
         {
             return sb;
         }
 
-        
+        /// <summary>
+        /// Static extension members for <see cref="StringBuilder"/> that build strings from interpolated strings
+        /// using a thread-locally cached builder.
+        /// </summary>
         extension(StringBuilder)
         {
             /// <summary>
@@ -91,6 +117,7 @@ namespace FeatureLoom.Extensions
             /// <example>
             /// <code>string s = StringBuilder.BuildString($"Hello {name}, you have {count} messages");</code>
             /// </example>
+            /// <param name="handler">The <see cref="PooledStringBuilderInterpolationHandler"/> that received the interpolated parts.</param>
             /// <returns>The resulting string (always a freshly allocated instance).</returns>
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             public static string BuildString(ref PooledStringBuilderInterpolationHandler handler)
@@ -112,6 +139,10 @@ namespace FeatureLoom.Extensions
         [ThreadStatic]
         static StringBuilder threadStaticBuilder;
 
+        // Clear() keeps the capacity, so a builder that once built a huge string would otherwise stay
+        // allocated per thread for the thread's lifetime. Same limit as Microsoft.Extensions.ObjectPool uses.
+        const int MaxRetainedBuilderCapacity = 4 * 1024;
+
         /// <summary>
         /// Rents a <see cref="StringBuilder"/> from the thread-local slot, or creates a new one if the
         /// slot is empty (e.g. first use on this thread, or a reentrant nested call).
@@ -127,11 +158,13 @@ namespace FeatureLoom.Extensions
 
         /// <summary>
         /// Clears and returns a <see cref="StringBuilder"/> rented via <see cref="RentPooledBuilder"/> back
-        /// to the thread-local slot for reuse.
+        /// to the thread-local slot for reuse. Builders that grew beyond <see cref="MaxRetainedBuilderCapacity"/>
+        /// are dropped instead of being retained.
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         static void ReturnPooledBuilder(StringBuilder sb)
         {
+            if (sb.Capacity > MaxRetainedBuilderCapacity) return;
             sb.Clear();
             threadStaticBuilder = sb;
         }
@@ -141,11 +174,22 @@ namespace FeatureLoom.Extensions
     /// Interpolated string handler that appends the individual parts of an interpolated string
     /// straight into a target <see cref="StringBuilder"/>.
     /// </summary>
+    /// <remarks>
+    /// Values are formatted with the current culture (like <see cref="string.Format(string, object[])"/>).
+    /// <c>null</c> values append nothing. A positive alignment right-aligns (pads left), a negative one left-aligns
+    /// (pads right); values longer than the alignment are not truncated. Format strings are ignored for strings and
+    /// for values that do not implement <see cref="IFormattable"/>.
+    /// Instances are created by the compiler; they are not intended to be used directly.
+    /// </remarks>
     [InterpolatedStringHandler]
     public ref struct StringBuilderInterpolationHandler
     {
         private readonly StringBuilder sb;
 
+        /// <summary>Creates a handler that appends to <paramref name="sb"/>; called by the compiler.</summary>
+        /// <param name="literalLength">Total length of the literal parts, used to pre-size the builder.</param>
+        /// <param name="formattedCount">Number of interpolation holes (unused).</param>
+        /// <param name="sb">The target builder.</param>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public StringBuilderInterpolationHandler(int literalLength, int formattedCount, StringBuilder sb)
         {
@@ -153,37 +197,67 @@ namespace FeatureLoom.Extensions
             if (literalLength > 0) sb.EnsureCapacity(sb.Length + literalLength);
         }
 
+        /// <summary>Appends a literal part of the interpolated string.</summary>
+        /// <param name="value">The literal text.</param>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void AppendLiteral(string value) => sb.Append(value);
 
         // ----- generic value holes: {value}, {value:format}, {value,align}, {value,align:format} -----
 
+        /// <summary>Appends a value hole <c>{value}</c>. Common primitives are appended without boxing.</summary>
+        /// <typeparam name="T">The value type.</typeparam>
+        /// <param name="value">The value to append; <c>null</c> appends nothing.</param>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void AppendFormatted<T>(T value) => AppendValue(value, null);
 
+        /// <summary>Appends a value hole with a format string <c>{value:format}</c>.</summary>
+        /// <typeparam name="T">The value type.</typeparam>
+        /// <param name="value">The value to append; <c>null</c> appends nothing.</param>
+        /// <param name="format">The format string, applied if <typeparamref name="T"/> implements <see cref="IFormattable"/>.</param>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void AppendFormatted<T>(T value, string format) => AppendValue(value, format);
 
+        /// <summary>Appends a value hole with alignment <c>{value,alignment}</c>.</summary>
+        /// <typeparam name="T">The value type.</typeparam>
+        /// <param name="value">The value to append; <c>null</c> appends only padding.</param>
+        /// <param name="alignment">Minimum width; positive right-aligns, negative left-aligns.</param>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void AppendFormatted<T>(T value, int alignment) => AppendAligned(value, alignment, null);
 
+        /// <summary>Appends a value hole with alignment and format string <c>{value,alignment:format}</c>.</summary>
+        /// <typeparam name="T">The value type.</typeparam>
+        /// <param name="value">The value to append; <c>null</c> appends only padding.</param>
+        /// <param name="alignment">Minimum width; positive right-aligns, negative left-aligns.</param>
+        /// <param name="format">The format string, applied if <typeparamref name="T"/> implements <see cref="IFormattable"/>.</param>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void AppendFormatted<T>(T value, int alignment, string format) => AppendAligned(value, alignment, format);
 
         // ----- string holes (dedicated overloads avoid going through the generic path) -----
 
+        /// <summary>Appends a string hole <c>{value}</c>.</summary>
+        /// <param name="value">The string to append; <c>null</c> appends nothing.</param>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void AppendFormatted(string value) => sb.Append(value);
 
+        /// <summary>Appends a string hole with optional alignment <c>{value,alignment}</c>.</summary>
+        /// <param name="value">The string to append; <c>null</c> appends only padding.</param>
+        /// <param name="alignment">Minimum width; positive right-aligns, negative left-aligns.</param>
+        /// <param name="format">Ignored for strings.</param>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void AppendFormatted(string value, int alignment = 0, string format = null) => AppendAligned(value, alignment, null);
 
 #if NETSTANDARD2_1_OR_GREATER || NET
         // ----- ReadOnlySpan<char> holes: no allocation, appended directly (netstandard2.1+/net) -----
 
+        /// <summary>Appends a character span hole <c>{value}</c> without allocating.</summary>
+        /// <param name="value">The characters to append.</param>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void AppendFormatted(ReadOnlySpan<char> value) => sb.Append(value);
 
+        /// <summary>Appends a character span hole with optional alignment <c>{value,alignment}</c> without allocating.</summary>
+        /// <param name="value">The characters to append.</param>
+        /// <param name="alignment">Minimum width; positive right-aligns, negative left-aligns.</param>
+        /// <param name="format">Ignored for character spans.</param>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void AppendFormatted(ReadOnlySpan<char> value, int alignment = 0, string format = null)
         {
@@ -273,6 +347,8 @@ namespace FeatureLoom.Extensions
     /// appends the interpolated parts directly into it, avoiding an intermediate string. The rented builder is
     /// exposed through <see cref="Builder"/> so the calling method can build the final string and return the
     /// builder to the slot.
+    /// Formatting behaves like <see cref="StringBuilderInterpolationHandler"/>.
+    /// Instances are created by the compiler; they are not intended to be used directly.
     /// </summary>
     [InterpolatedStringHandler]
     public ref struct PooledStringBuilderInterpolationHandler
@@ -282,6 +358,9 @@ namespace FeatureLoom.Extensions
         /// <summary>The <see cref="StringBuilder"/> rented from the pool that receives the appended parts.</summary>
         public StringBuilder Builder { get; }
 
+        /// <summary>Rents a builder from the thread-static slot; called by the compiler.</summary>
+        /// <param name="literalLength">Total length of the literal parts, used to pre-size the builder.</param>
+        /// <param name="formattedCount">Number of interpolation holes (unused).</param>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public PooledStringBuilderInterpolationHandler(int literalLength, int formattedCount)
         {
@@ -289,31 +368,40 @@ namespace FeatureLoom.Extensions
             inner = new StringBuilderInterpolationHandler(literalLength, formattedCount, Builder);
         }
 
+        /// <inheritdoc cref="StringBuilderInterpolationHandler.AppendLiteral(string)"/>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void AppendLiteral(string value) => inner.AppendLiteral(value);
         
+        /// <inheritdoc cref="StringBuilderInterpolationHandler.AppendFormatted{T}(T)"/>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void AppendFormatted<T>(T value) => inner.AppendFormatted(value);
         
+        /// <inheritdoc cref="StringBuilderInterpolationHandler.AppendFormatted{T}(T, string)"/>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void AppendFormatted<T>(T value, string format) => inner.AppendFormatted(value, format);
         
+        /// <inheritdoc cref="StringBuilderInterpolationHandler.AppendFormatted{T}(T, int)"/>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void AppendFormatted<T>(T value, int alignment) => inner.AppendFormatted(value, alignment);
 
+        /// <inheritdoc cref="StringBuilderInterpolationHandler.AppendFormatted{T}(T, int, string)"/>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void AppendFormatted<T>(T value, int alignment, string format) => inner.AppendFormatted(value, alignment, format);
 
+        /// <inheritdoc cref="StringBuilderInterpolationHandler.AppendFormatted(string)"/>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void AppendFormatted(string value) => inner.AppendFormatted(value);
 
+        /// <inheritdoc cref="StringBuilderInterpolationHandler.AppendFormatted(string, int, string)"/>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void AppendFormatted(string value, int alignment = 0, string format = null) => inner.AppendFormatted(value, alignment, format);
 
 #if NETSTANDARD2_1_OR_GREATER || NET
+        /// <inheritdoc cref="StringBuilderInterpolationHandler.AppendFormatted(ReadOnlySpan{char})"/>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void AppendFormatted(ReadOnlySpan<char> value) => inner.AppendFormatted(value);
         
+        /// <inheritdoc cref="StringBuilderInterpolationHandler.AppendFormatted(ReadOnlySpan{char}, int, string)"/>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void AppendFormatted(ReadOnlySpan<char> value, int alignment = 0, string format = null) => inner.AppendFormatted(value, alignment, format);
 #endif

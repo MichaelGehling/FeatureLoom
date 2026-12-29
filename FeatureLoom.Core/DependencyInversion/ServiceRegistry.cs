@@ -293,7 +293,8 @@ namespace FeatureLoom.DependencyInversion
             }
 
             // Try to find a default constructor, or scan assemblies if allowed.
-            var constructor = type.GetConstructor(Type.EmptyTypes);
+            // Abstract types may have public constructors but can't be instantiated.
+            var constructor = type.IsAbstract ? null : type.GetConstructor(Type.EmptyTypes);
             if (constructor == null && AllowToSearchAssembly)
             {
                 // A failed scan is cached until a new (non-dynamic) assembly gets loaded, so repeated checks (e.g. IsInitialized in loops) stay cheap.
@@ -307,7 +308,7 @@ namespace FeatureLoom.DependencyInversion
                 // NOTE: May be non-deterministic if multiple implementations exist.
                 // Dynamic assemblies (e.g. XmlSerializer's Microsoft.GeneratedCode) are skipped, and types that fail to load are ignored.
                 var alternativeType = AppDomain.CurrentDomain.GetAssemblies().Where(a => !a.IsDynamic).SelectMany(GetLoadableTypes)
-                    .FirstOrDefault(p => type.IsAssignableFrom(p) && p.GetConstructor(Type.EmptyTypes) != null);
+                    .FirstOrDefault(p => !p.IsAbstract && !p.ContainsGenericParameters && type.IsAssignableFrom(p) && p.GetConstructor(Type.EmptyTypes) != null);
                 constructor = alternativeType?.GetConstructor(Type.EmptyTypes);
 
                 if (constructor == null) failedScans[type] = currentVersion;

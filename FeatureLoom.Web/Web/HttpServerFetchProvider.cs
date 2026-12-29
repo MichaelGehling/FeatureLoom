@@ -76,7 +76,7 @@ namespace FeatureLoom.Web
                 if (messages.Length > 0)
                 {
                     missed = firstProvided - requestedStart;
-                    next = lastProvided + 1;
+                    next = lastProvided; // lastProvided is exclusive (the next ID to request)
                 }
                 else
                 {

@@ -129,7 +129,7 @@ public sealed class MessageLog<T> : IMessageSink<T>, ILogBuffer<T>
     /// <param name="firstRequestedId">The first message identifier requested.</param>
     /// <param name="maxItems">The maximum number of items to return.</param>
     /// <param name="firstProvidedId">Outputs the first identifier actually provided.</param>
-    /// <param name="lastProvidedId">Outputs the last identifier actually provided.</param>
+    /// <param name="lastProvidedId">Outputs the exclusive end: the identifier following the last provided message, which is the identifier to request next.</param>
     /// <returns>An array of messages available.</returns>
     public T[] GetAllAvailable(long firstRequestedId, int maxItems, out long firstProvidedId, out long lastProvidedId) =>
         buffer.GetAllAvailable(firstRequestedId, maxItems, out firstProvidedId, out lastProvidedId);
@@ -139,7 +139,7 @@ public sealed class MessageLog<T> : IMessageSink<T>, ILogBuffer<T>
     /// </summary>
     /// <param name="firstRequestedId">The first message identifier requested.</param>
     /// <param name="firstProvidedId">Outputs the first identifier actually provided.</param>
-    /// <param name="lastProvidedId">Outputs the last identifier actually provided.</param>
+    /// <param name="lastProvidedId">Outputs the exclusive end: the identifier following the last provided message, which is the identifier to request next.</param>
     /// <returns>An array of messages available.</returns>
     public T[] GetAllAvailable(long firstRequestedId, out long firstProvidedId, out long lastProvidedId) =>
         buffer.GetAllAvailable(firstRequestedId, out firstProvidedId, out lastProvidedId);

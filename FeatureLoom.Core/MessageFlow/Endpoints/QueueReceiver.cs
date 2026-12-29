@@ -95,6 +95,7 @@ public sealed class QueueReceiver<T> : IReceiver<T>, IAlternativeMessageSource, 
         {
             bool done = false;
             bool dropOldest = false;
+            bool dropLatest = false;
             using (queueLock.Lock())
             {
                 if (!IsFull)
@@ -108,7 +109,8 @@ public sealed class QueueReceiver<T> : IReceiver<T>, IAlternativeMessageSource, 
                     writerWakeEvent.Reset();
                     if (dropLatestMessageOnFullQueue)
                     {
-                        alternativeSendingHelper.ObjIfExists?.Forward(in message);
+                        // Forwarded after releasing the lock, so the alternative sink can't deadlock by posting back.
+                        dropLatest = true;
                         done = true;
                     }
                     else
@@ -125,6 +127,11 @@ public sealed class QueueReceiver<T> : IReceiver<T>, IAlternativeMessageSource, 
             }
             if (done)
             {
+                if (dropLatest)
+                {
+                    alternativeSendingHelper.ObjIfExists?.Forward(in message);
+                    return;
+                }
                 readerWakeEvent.Set();
                 if (dropOldest && alternativeSendingHelper.Exists) alternativeSendingHelper.Obj.Forward(in typedMessage);
                 return;
@@ -164,8 +171,9 @@ public sealed class QueueReceiver<T> : IReceiver<T>, IAlternativeMessageSource, 
                     dropOldest = true;
                     typedMessage = queue.Dequeue();
                 }
+                // Must be inside the lock, otherwise a reader's Set between unlock and Reset is lost.
+                if (IsFull) writerWakeEvent.Reset();
             }
-            if (IsFull) writerWakeEvent.Reset();
             readerWakeEvent.Set();
             if (dropOldest && alternativeSendingHelper.Exists) alternativeSendingHelper.Obj.Forward(in typedMessage);
         }
@@ -183,6 +191,7 @@ public sealed class QueueReceiver<T> : IReceiver<T>, IAlternativeMessageSource, 
         {
             bool done = false;
             bool dropOldest = false;
+            bool dropLatest = false;
             using (queueLock.Lock())
             {
                 if (!IsFull)
@@ -196,7 +205,8 @@ public sealed class QueueReceiver<T> : IReceiver<T>, IAlternativeMessageSource, 
                     writerWakeEvent.Reset();
                     if (dropLatestMessageOnFullQueue)
                     {
-                        alternativeSendingHelper.ObjIfExists?.Forward(message);
+                        // Forwarded after releasing the lock, so the alternative sink can't deadlock by posting back.
+                        dropLatest = true;
                         done = true;
                     }
                     else
@@ -212,7 +222,12 @@ public sealed class QueueReceiver<T> : IReceiver<T>, IAlternativeMessageSource, 
                 }
             }
             if (done)
-            {                   
+            {
+                if (dropLatest)
+                {
+                    alternativeSendingHelper.ObjIfExists?.Forward(message);
+                    return;
+                }
                 readerWakeEvent.Set();
                 if (dropOldest && alternativeSendingHelper.Exists) alternativeSendingHelper.Obj.Forward(typedMessage);
                 return;
@@ -252,8 +267,9 @@ public sealed class QueueReceiver<T> : IReceiver<T>, IAlternativeMessageSource, 
                     dropOldest = true;
                     typedMessage = queue.Dequeue();
                 }
+                // Must be inside the lock, otherwise a reader's Set between unlock and Reset is lost.
+                if (IsFull) writerWakeEvent.Reset();
             }
-            if (IsFull) writerWakeEvent.Reset();
             readerWakeEvent.Set();
             if (dropOldest && alternativeSendingHelper.Exists) alternativeSendingHelper.Obj.Forward(typedMessage);
         }
@@ -272,6 +288,7 @@ public sealed class QueueReceiver<T> : IReceiver<T>, IAlternativeMessageSource, 
         {
             bool done = false;
             bool dropOldest = false;
+            bool dropLatest = false;
             using (queueLock.Lock())
             {
                 if (!IsFull)
@@ -285,7 +302,8 @@ public sealed class QueueReceiver<T> : IReceiver<T>, IAlternativeMessageSource, 
                     writerWakeEvent.Reset();
                     if (dropLatestMessageOnFullQueue)
                     {
-                        return alternativeSendingHelper.ObjIfExists?.ForwardAsync(message) ?? Task.CompletedTask;
+                        // Forwarded after releasing the lock, so the alternative sink can't deadlock by posting back.
+                        dropLatest = true;
                     }
                     else
                     {
@@ -299,6 +317,7 @@ public sealed class QueueReceiver<T> : IReceiver<T>, IAlternativeMessageSource, 
                     }
                 }
             }
+            if (dropLatest) return alternativeSendingHelper.ObjIfExists?.ForwardAsync(message) ?? Task.CompletedTask;
             if (done)
             {
                 readerWakeEvent.Set();
@@ -353,10 +372,11 @@ public sealed class QueueReceiver<T> : IReceiver<T>, IAlternativeMessageSource, 
                 dropOldest = true;
                 message = queue.Dequeue();
             }
+            // Must be inside the lock, otherwise a reader's Set between unlock and Reset is lost.
+            if (IsFull) writerWakeEvent.Reset();
         }
-        if (dropOldest && alternativeSendingHelper.Exists) await alternativeSendingHelper.Obj.ForwardAsync(message);
-        if (IsFull) writerWakeEvent.Reset();
         readerWakeEvent.Set();
+        if (dropOldest && alternativeSendingHelper.Exists) await alternativeSendingHelper.Obj.ForwardAsync(message);
         return;
     }
 

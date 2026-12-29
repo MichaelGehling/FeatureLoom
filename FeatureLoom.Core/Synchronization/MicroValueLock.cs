@@ -29,6 +29,23 @@ namespace FeatureLoom.Synchronization;
 /// Misuse guards (calling <see cref="Exit"/> without holding the write lock, etc.) are active only in
 /// DEBUG builds and compiled away in Release for maximum throughput.
 /// </para>
+/// <para>
+/// <b>Not reentrant:</b> The lock does not track its owner. A thread that already holds the write lock and calls
+/// <see cref="Enter(bool)"/> or <see cref="EnterReadOnly(bool)"/> again spins forever. A nested non-prioritized
+/// read lock can also deadlock, because a waiting writer blocks new readers (see <see cref="TryEnterReadOnly(bool)"/>)
+/// while it waits for the outer read lock to be released. Any thread may release the lock, so it must not be held
+/// across <c>await</c>, and the caller is responsible for releasing it exactly once (e.g. in a <c>finally</c> block).
+/// </para>
+/// <para>
+/// <b>Timeouts:</b> A zero or negative timeout, including <see cref="Timeout.InfiniteTimeSpan"/>, means a single
+/// attempt without waiting. Use <see cref="Enter(bool)"/> / <see cref="EnterReadOnly(bool)"/> to wait infinitely.
+/// </para>
+/// <para>
+/// <b>Priority:</b> Waiters that pass <c>prioritized = true</c> raise a shared flag that makes non-prioritized
+/// acquisition attempts (readers and writers) fail until a prioritized waiter acquired the lock or gave up.
+/// The flag is not counted, so with several concurrent prioritized waiters the priority is best effort.
+/// Independently, a writer that keeps waiting for readers blocks new non-prioritized readers to prevent writer starvation.
+/// </para>
 /// </remarks>
 public struct MicroValueLock
 {
@@ -65,8 +82,8 @@ public struct MicroValueLock
     /// Acquires the write lock, yielding the thread until it becomes available.
     /// </summary>
     /// <param name="prioritized">
-    /// When <c>true</c> the thread signals to readers that a writer is waiting, causing new
-    /// non-prioritized readers to back off and preventing writer starvation.
+    /// When <c>true</c>, the waiting thread raises the priority flag, so that non-prioritized readers and writers
+    /// back off until this thread acquired the lock.
     /// </param>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void Enter(bool prioritized = false)
@@ -79,7 +96,8 @@ public struct MicroValueLock
     /// Attempts to acquire the write lock, yielding the thread until the lock becomes available
     /// or the specified timeout elapses.
     /// </summary>
-    /// <param name="timeout">The maximum time to wait for the write lock.</param>
+    /// <param name="timeout">The maximum time to wait for the write lock. Zero or negative (including
+    /// <see cref="Timeout.InfiniteTimeSpan"/>) means a single attempt without waiting.</param>
     /// <param name="prioritized">See <see cref="Enter(bool)"/>.</param>
     /// <returns><c>true</c> if the write lock was acquired within the timeout; otherwise <c>false</c>.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -164,7 +182,8 @@ public struct MicroValueLock
     /// Attempts to acquire a read lock, yielding the thread until one becomes available or the
     /// specified timeout elapses.
     /// </summary>
-    /// <param name="timeout">The maximum time to wait for a read lock.</param>
+    /// <param name="timeout">The maximum time to wait for a read lock. Zero or negative (including
+    /// <see cref="Timeout.InfiniteTimeSpan"/>) means a single attempt without waiting.</param>
     /// <param name="prioritized">See <see cref="TryEnterReadOnly(bool)"/>.</param>
     /// <returns><c>true</c> if a read lock was acquired within the timeout; otherwise <c>false</c>.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -252,22 +271,32 @@ public struct MicroValueLock
         if (lockIndicator < FIRST_READ_LOCK)
         {
             if (lockIndicator == NO_LOCK) throw new MicroValueLockException("Exiting not acquired lock!");
-            else throw new MicroValueLockException("Trying to exit write lock state with ExitReadLock() instead of Exit()!");
+            else throw new MicroValueLockException("Trying to exit write lock state with ExitReadOnly() instead of Exit()!");
         }
 #endif
         Interlocked.Decrement(ref lockIndicator);
     }
 
+    /// <summary>
+    /// Thrown in DEBUG builds when a <see cref="MicroValueLock"/> is released incorrectly,
+    /// e.g. without being held or with the wrong exit method.
+    /// </summary>
     public class MicroValueLockException : Exception
     {
+        /// <summary>Creates the exception with the given message.</summary>
+        /// <param name="message">The error message.</param>
         public MicroValueLockException(string message) : base(message)
         {
         }
 
+        /// <summary>Creates the exception with a default message.</summary>
         public MicroValueLockException() : base()
         {
         }
 
+        /// <summary>Creates the exception with the given message and inner exception.</summary>
+        /// <param name="message">The error message.</param>
+        /// <param name="innerException">The exception that caused this exception.</param>
         public MicroValueLockException(string message, Exception innerException) : base(message, innerException)
         {
         }

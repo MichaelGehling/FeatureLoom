@@ -114,9 +114,10 @@ public class SingleThreadSynchronizationContextWatchdogTests
         }, null);
         Assert.True(configured.Wait(1.Seconds()));
 
-        context.Post(_ => Thread.Sleep(500), null);
+        // Stall until reported: a fixed short stall can end before the shared scheduler runs a check under load.
+        context.Post(_ => reported.Wait(5.Seconds()), null);
 
-        Assert.True(reported.Wait(2.Seconds()));
+        Assert.True(reported.Wait(5.Seconds()));
         Assert.Equal(0, Volatile.Read(ref oldReports));
         Assert.True(Volatile.Read(ref newReports) > 0);
     }

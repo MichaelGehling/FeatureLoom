@@ -11,7 +11,7 @@ namespace FeatureLoom.Serialization
         bool TryDeserialize<T>(byte[] data, out T obj);
         bool TryDeserialize<T>(string data, out T obj);
         Task<(bool, T)> TryDeserializeFromStreamAsync<T>(Stream stream, CancellationToken cancellationToken = default);
-#if NETSTANDARD2_1_OR_GREATER
+#if !NETSTANDARD2_0
         bool TryDeserialize<T>(ReadOnlySpan<char> data, out T obj);
         bool TryDeserialize<T>(ReadOnlySpan<byte> data, out T obj);        
 #endif

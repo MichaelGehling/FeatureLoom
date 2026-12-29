@@ -18,6 +18,11 @@ namespace FeatureLoom.Synchronization
     /// contexts. Holding the lock across an <c>await</c> is a deadlock risk and defeats the purpose
     /// of a micro-lock.
     /// </para>
+    /// <para>
+    /// <b>Not reentrant</b> and with the same timeout and priority semantics as <see cref="MicroValueLock"/>:
+    /// nested locking on the same thread can spin forever, and a zero or negative timeout
+    /// (including <see cref="System.Threading.Timeout.InfiniteTimeSpan"/>) means a single attempt without waiting.
+    /// </para>
     /// </remarks>
     public sealed class MicroLock
     {
@@ -34,8 +39,8 @@ namespace FeatureLoom.Synchronization
         /// and returns a <see cref="LockHandle"/> that releases the lock when disposed.
         /// </summary>
         /// <param name="prioritized">
-        /// When <c>true</c> the thread signals to readers that a writer is waiting, preventing
-        /// writer starvation. See <see cref="MicroValueLock.Enter(bool)"/>.
+        /// When <c>true</c>, non-prioritized readers and writers back off while this thread waits.
+        /// See <see cref="MicroValueLock.Enter(bool)"/>.
         /// </param>
         /// <returns>A <see cref="LockHandle"/> that must be disposed to release the write lock.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -74,7 +79,7 @@ namespace FeatureLoom.Synchronization
         /// or the specified timeout elapses.
         /// </summary>
         /// <param name="lockHandle">See <see cref="TryLock(out LockHandle, bool)"/>.</param>
-        /// <param name="timeout">The maximum time to wait for the write lock.</param>
+        /// <param name="timeout">The maximum time to wait for the write lock. See <see cref="MicroValueLock.TryEnter(TimeSpan, bool)"/>.</param>
         /// <param name="prioritized">See <see cref="Lock(bool)"/>.</param>
         /// <returns><c>true</c> if the write lock was acquired within the timeout; otherwise <c>false</c>.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -132,7 +137,7 @@ namespace FeatureLoom.Synchronization
         /// the specified timeout elapses.
         /// </summary>
         /// <param name="lockHandle">See <see cref="TryLock(out LockHandle, bool)"/>.</param>
-        /// <param name="timeout">The maximum time to wait for a read lock.</param>
+        /// <param name="timeout">The maximum time to wait for a read lock. See <see cref="MicroValueLock.TryEnterReadOnly(TimeSpan, bool)"/>.</param>
         /// <param name="prioritized">See <see cref="MicroValueLock.TryEnterReadOnly(bool)"/>.</param>
         /// <returns><c>true</c> if a read lock was acquired within the timeout; otherwise <c>false</c>.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -156,14 +161,16 @@ namespace FeatureLoom.Synchronization
         /// </summary>
         /// <remarks>
         /// <para>
-        /// Because this is a struct, copying a <see cref="LockHandle"/> produces two handles that
-        /// both reference the same underlying lock. Disposing either copy releases the lock; disposing
-        /// the second copy is a no-op. Avoid copying handles — use them directly in a <c>using</c>
-        /// statement or pass by <c>ref</c>.
+        /// Because this is a struct, copying a <see cref="LockHandle"/> produces two independent handles that
+        /// both reference the same acquired lock. Releasing one copy does not deactivate the other, so releasing
+        /// both releases the lock twice: in DEBUG builds this throws <see cref="MicroValueLock.MicroValueLockException"/>,
+        /// in Release builds it silently corrupts the lock state (e.g. releases a lock meanwhile acquired by another thread).
+        /// Do not copy handles: use them directly in a <c>using</c> statement or pass them by <c>ref</c>.
         /// </para>
         /// <para>
         /// <see cref="Exit"/> and <see cref="Dispose"/> are idempotent: calling either more than
         /// once on the same instance is safe and has no effect after the first call.
+        /// A default instance is inactive and its <see cref="Exit"/> does nothing.
         /// </para>
         /// </remarks>
         public struct LockHandle : IDisposable

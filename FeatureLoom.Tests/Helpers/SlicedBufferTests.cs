@@ -125,6 +125,43 @@ public class SlicedBufferTests
         return (int)field.GetValue(buffer);
     }
 
+    [Fact]
+    public void Constructor_ClampsInvalidArguments()
+    {
+        var buffer = new SlicedBuffer<byte>(-1, 0, 0, true, false);
+
+        var slice = buffer.GetSlice(8);
+
+        Assert.Equal(8, slice.Count);
+    }
+
+    [Fact]
+    public void ThreadSafeGetSlice_ConcurrentCallers_GetNonOverlappingSlices()
+    {
+        var buffer = new SlicedBuffer<int>(256, 1024, 4, false, true);
+        const int threads = 8;
+        const int slicesPerThread = 2000;
+        var slices = new System.Collections.Concurrent.ConcurrentBag<ArraySegment<int>>();
+
+        System.Threading.Tasks.Parallel.For(0, threads, t =>
+        {
+            for (int i = 0; i < slicesPerThread; i++)
+            {
+                var slice = buffer.GetSlice(1 + (i % 7));
+                for (int j = 0; j < slice.Count; j++) slice.Array[slice.Offset + j] = t * slicesPerThread + i;
+                slices.Add(slice);
+            }
+        });
+
+        // Each slice must still contain only its own marker, otherwise another slice overlapped it.
+        foreach (var slice in slices)
+        {
+            int marker = slice.Array[slice.Offset];
+            for (int j = 1; j < slice.Count; j++) Assert.Equal(marker, slice.Array[slice.Offset + j]);
+        }
+        Assert.Equal(threads * slicesPerThread, slices.Select(s => s.Array[s.Offset]).Distinct().Count());
+    }
+
     private static T[] GetBufferArray<T>(SlicedBuffer<T> buffer)
     {
         var field = typeof(SlicedBuffer<T>).GetField("buffer", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);

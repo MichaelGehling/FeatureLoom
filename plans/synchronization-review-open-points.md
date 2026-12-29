@@ -58,9 +58,9 @@ rather than relying on `ConfigureAwait(false)` semantics.
 
 ---
 
-## OP-3 — Pre-.NET 8 code paths are never executed by the test suite (MEDIUM)
+## OP-3 — Pre-.NET 8 code paths are never executed by the test suite (RESOLVED)
 
-**Status:** open · **Area:** `FeatureLoom.Tests`
+**Status:** resolved · **Area:** `FeatureLoom.Tests` — the test project now also targets `net48` (and `net8.0`), which run the netstandard2.0 build of Core.
 
 `FeatureLoom.Tests` targets `net10.0` only, while `FeatureLoom.Core` targets
 `net48`, `netstandard2.0`, `netstandard2.1`, `net8.0`, `net10.0`. All `#else` branches (i.e. everything the
@@ -95,9 +95,9 @@ Covered by `TaskExtensionsTests.WaitForUsesGlobalUnwrapExceptionsDefault`.
 
 ---
 
-## OP-5 — No bounded blocking variant of `WaitFor` (LOW)
+## OP-5 — No bounded blocking variant of `WaitFor` (RESOLVED)
 
-**Status:** open · **Area:** `TaskExtensions`
+**Status:** resolved (E55 in `core-improvement/01-bugs.md`) · **Area:** `TaskExtensions` — new `bool WaitFor(TimeSpan)` overloads.
 
 `WaitFor` can only block indefinitely. Callers wanting a bounded wait have to write
 `task.TryWaitAsync(timeout).WaitFor()`, which is awkward and still blocks indefinitely on the outer call.
@@ -106,9 +106,9 @@ hard deadlock into a recoverable timeout.
 
 ---
 
-## OP-6 — Missing argument null checks (COSMETIC)
+## OP-6 — Missing argument null checks (PARTLY RESOLVED)
 
-**Status:** open · **Area:** `TaskExtensions`, `AsyncWaitHandle` static wait helpers
+**Status:** `TaskExtensions` resolved (E55, `ArgumentNullException`); the static `AsyncWaitHandle.WaitAll/WaitAny(Async)` helpers still throw `NullReferenceException` for a null array (open, cosmetic) · **Area:** `TaskExtensions`, `AsyncWaitHandle` static wait helpers
 
 A `null` task or handle array yields a `NullReferenceException` from an extension method instead of an
 `ArgumentNullException`.
@@ -182,9 +182,6 @@ fail (10 s deadlock) when the mitigation is removed.
 
 ---
 
-## Not yet reviewed
+## Reviewed in phase 3 (wave B)
 
-- `FeatureLock.cs`
-- `MicroLock.cs`
-- `LockOrderDeadlockResolver.cs`
-- `AwaitConfig.cs` (beyond OP-2 / OP-4)
+`FeatureLock.cs`, `FeatureLocked.cs`, `MicroLock.cs`, `MicroLocked.cs`, `MicroValueLock.cs`, `LockOrderDeadlockResolver.cs`, `AwaitConfig.cs`, `SharedData.cs`, `DistributedData.cs` and `IAsyncWaitHandle.cs` were reviewed in phase 3 of `core-improvement`. Fixes: E46–E58, open design items: C25–C29 (see `core-improvement/01-bugs.md`).

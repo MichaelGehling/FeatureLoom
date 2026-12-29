@@ -76,7 +76,7 @@ namespace FeatureLoom.TCP
             cts?.Cancel();
             connectionWaitEvent.Reset();
             writeForwarder.DisconnectAll();
-            connection.Close();
+            connection?.Close();
             connection = null;
         }
 

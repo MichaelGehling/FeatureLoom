@@ -285,5 +285,36 @@ namespace FeatureLoom.Serialization
             Assert.Null(value);
         }
 
+        public interface ICustomStringIntDictionary : IDictionary<string, int> { }
+
+        [Fact]
+        public void Deserialize_IDictionary_WithoutTypeMapping_FallsBackToDictionary()
+        {
+            var settings = new JsonDeserializer.Settings();
+            settings.ConfigureGenericType(typeof(IDictionary<,>), null);
+
+            var value = Deserialize<IDictionary<string, int>>("{\"a\":1,\"b\":2}", settings);
+
+            Assert.IsType<Dictionary<string, int>>(value);
+            Assert.Equal(2, value["b"]);
+        }
+
+        [Fact]
+        public void Deserialize_UnmappedCustomDictionaryInterface_FailsWithNotSupported()
+        {
+            var settings = new JsonDeserializer.Settings
+            {
+                rethrowExceptions = true,
+                logCatchedExceptions = false
+            };
+            var deserializer = new JsonDeserializer(settings);
+
+            var exception = Record.Exception(() => deserializer.TryDeserialize("{\"a\":1}", out ICustomStringIntDictionary _));
+
+            Assert.NotNull(exception);
+            Assert.Contains(typeof(ICustomStringIntDictionary).Name, exception.ToString());
+            Assert.DoesNotContain(nameof(NotImplementedException), exception.ToString());
+        }
+
     }
 }

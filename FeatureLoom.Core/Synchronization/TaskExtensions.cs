@@ -84,10 +84,94 @@ namespace FeatureLoom.Synchronization
         /// async method, not just the wait, because the continuation captures the context when the await is reached:
         /// <code>using (SynchronizationContext.Current.Suspend()) DoSomethingAsync().WaitFor();</code>
         /// </remarks>
+        /// <exception cref="ArgumentNullException"><paramref name="task"/> is null.</exception>
         public static void WaitFor(this Task task, bool? unwrapException = null)
         {
+            if (task == null) throw new ArgumentNullException(nameof(task));
             if (unwrapException ?? AwaitConfig.UnwrapExceptionsByDefault) task.GetAwaiter().GetResult();
             else task.Wait();
+        }
+
+        /// <summary>
+        /// Blocks the calling thread until the task completes or the timeout elapses.
+        /// </summary>
+        /// <param name="task">The task to wait for.</param>
+        /// <param name="timeout">The maximum time to wait. <see cref="TimeSpan.Zero"/> only checks the current state,
+        /// <see cref="Timeout.InfiniteTimeSpan"/> waits infinitely.</param>
+        /// <param name="unwrapException">If true, the original exception of a failed task is thrown.
+        /// If false, it is wrapped in an <see cref="AggregateException"/>.
+        /// If null (default), <see cref="AwaitConfig.UnwrapExceptionsByDefault"/> is used.</param>
+        /// <returns>True if the task completed successfully within the timeout, false if the timeout elapsed.</returns>
+        /// <remarks>
+        /// Unlike <see cref="TryWaitAsync(Task, TimeSpan)"/>, a task that failed or was cancelled within the timeout
+        /// throws like <see cref="WaitFor(Task, bool?)"/>. On timeout nothing is thrown and the task keeps running.
+        /// Blocking sync-over-async call, see <see cref="WaitFor(Task, bool?)"/> for the deadlock warning.
+        /// </remarks>
+        /// <exception cref="ArgumentNullException"><paramref name="task"/> is null.</exception>
+        /// <exception cref="ArgumentOutOfRangeException">
+        /// The timeout is negative and not <see cref="Timeout.InfiniteTimeSpan"/>, or it exceeds <see cref="int.MaxValue"/> milliseconds.
+        /// </exception>
+        public static bool WaitFor(this Task task, TimeSpan timeout, bool? unwrapException = null)
+        {
+            if (task == null) throw new ArgumentNullException(nameof(task));
+            if (!WaitForCompletion(task, timeout)) return false;
+            task.WaitFor(unwrapException);
+            return true;
+        }
+
+        /// <summary>
+        /// Blocks the calling thread until the task completes or the timeout elapses and provides its result.
+        /// </summary>
+        /// <typeparam name="T">The result type of the task.</typeparam>
+        /// <param name="task">The task to wait for.</param>
+        /// <param name="timeout">The maximum time to wait. <see cref="TimeSpan.Zero"/> only checks the current state,
+        /// <see cref="Timeout.InfiniteTimeSpan"/> waits infinitely.</param>
+        /// <param name="result">The result of the task, or the default value if the timeout elapsed.</param>
+        /// <param name="unwrapException">If true, the original exception of a failed task is thrown.
+        /// If false, it is wrapped in an <see cref="AggregateException"/>.
+        /// If null (default), <see cref="AwaitConfig.UnwrapExceptionsByDefault"/> is used.</param>
+        /// <returns>True if the task completed successfully within the timeout, false if the timeout elapsed.</returns>
+        /// <remarks>
+        /// A task that failed or was cancelled within the timeout throws like <see cref="WaitFor{T}(Task{T}, bool?)"/>.
+        /// On timeout nothing is thrown and the task keeps running.
+        /// Blocking sync-over-async call, see <see cref="WaitFor(Task, bool?)"/> for the deadlock warning.
+        /// </remarks>
+        /// <exception cref="ArgumentNullException"><paramref name="task"/> is null.</exception>
+        /// <exception cref="ArgumentOutOfRangeException">
+        /// The timeout is negative and not <see cref="Timeout.InfiniteTimeSpan"/>, or it exceeds <see cref="int.MaxValue"/> milliseconds.
+        /// </exception>
+        public static bool WaitFor<T>(this Task<T> task, TimeSpan timeout, out T result, bool? unwrapException = null)
+        {
+            if (task == null) throw new ArgumentNullException(nameof(task));
+            if (!WaitForCompletion(task, timeout))
+            {
+                result = default;
+                return false;
+            }
+            result = task.WaitFor(unwrapException);
+            return true;
+        }
+
+        // Returns true if the task completed (in any state) within the timeout. Failures are thrown afterwards by WaitFor,
+        // so the configured exception unwrapping applies.
+        private static bool WaitForCompletion(Task task, TimeSpan timeout)
+        {
+            // Task.Wait(TimeSpan) only supports timeouts up to int.MaxValue milliseconds.
+            long totalMilliseconds = (long)timeout.TotalMilliseconds;
+            if ((totalMilliseconds < 0 && timeout != Timeout.InfiniteTimeSpan) || totalMilliseconds > int.MaxValue)
+            {
+                throw new ArgumentOutOfRangeException(nameof(timeout), timeout, "The timeout must not be negative (except Timeout.InfiniteTimeSpan) and must not exceed int.MaxValue milliseconds.");
+            }
+
+            if (task.IsCompleted) return true;
+            try
+            {
+                return task.Wait(timeout);
+            }
+            catch (AggregateException) when (task.IsCompleted)
+            {
+                return true;
+            }
         }
 
         /// <summary>
@@ -100,8 +184,10 @@ namespace FeatureLoom.Synchronization
         /// If null (default), <see cref="AwaitConfig.UnwrapExceptionsByDefault"/> is used.</param>
         /// <returns>The result of the task.</returns>
         /// <remarks>Blocking sync-over-async call, see <see cref="WaitFor(Task, bool?)"/> for the deadlock warning.</remarks>
+        /// <exception cref="ArgumentNullException"><paramref name="task"/> is null.</exception>
         public static T WaitFor<T>(this Task<T> task, bool? unwrapException = null)
         {
+            if (task == null) throw new ArgumentNullException(nameof(task));
             if (unwrapException ?? AwaitConfig.UnwrapExceptionsByDefault) return task.GetAwaiter().GetResult();
             else return task.Result;
         }
@@ -118,16 +204,28 @@ namespace FeatureLoom.Synchronization
         /// If null (default), <see cref="AwaitConfig.UnwrapExceptionsByDefault"/> is used.</param>
         /// <returns>The boolean part of the result tuple.</returns>
         /// <remarks>Blocking sync-over-async call, see <see cref="WaitFor(Task, bool?)"/> for the deadlock warning.</remarks>
+        /// <exception cref="ArgumentNullException"><paramref name="task"/> is null.</exception>
         public static bool WaitFor<OUT>(this Task<(bool, OUT)> task, out OUT result, bool? unwrapException = null)
         {
+            if (task == null) throw new ArgumentNullException(nameof(task));
             if (unwrapException ?? AwaitConfig.UnwrapExceptionsByDefault) return task.GetAwaiter().GetResult().TryOut(out result);
             else return task.Result.TryOut(out result);
         }
 
         /// <summary>
-        /// Waits for the task to complete. Never throws: returns false if the task was cancelled or faulted.
+        /// Waits for the task to complete. Never throws on task failure: returns false if the task was cancelled or faulted.
         /// </summary>
-        public async static Task<bool> TryWaitAsync(this Task task)
+        /// <param name="task">The task to wait for.</param>
+        /// <returns>A task that results in true if <paramref name="task"/> completed successfully, otherwise false.
+        /// The fault of <paramref name="task"/> is observed.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="task"/> is null (thrown synchronously).</exception>
+        public static Task<bool> TryWaitAsync(this Task task)
+        {
+            if (task == null) throw new ArgumentNullException(nameof(task));
+            return TryWaitCoreAsync(task);
+        }
+
+        private async static Task<bool> TryWaitCoreAsync(Task task)
         {
             if (task.IsCanceled || task.IsFaulted) return false;
             else if (task.IsCompleted) return true;
@@ -151,11 +249,17 @@ namespace FeatureLoom.Synchronization
         /// returns false on timeout or if the task was cancelled or faulted.
         /// A timeout of zero means not waiting at all, <see cref="Timeout.InfiniteTimeSpan"/> means waiting infinitely.
         /// </summary>
+        /// <param name="task">The task to wait for.</param>
+        /// <param name="timeout">The maximum time to wait.</param>
+        /// <returns>A task that results in true if <paramref name="task"/> completed successfully within the timeout, otherwise false.
+        /// On timeout, <paramref name="task"/> keeps running and a later fault is observed.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="task"/> is null (thrown synchronously).</exception>
         /// <exception cref="ArgumentOutOfRangeException">
-        /// The timeout is negative and not <see cref="Timeout.InfiniteTimeSpan"/>, or it exceeds the maximum supported value.
+        /// The timeout is negative and not <see cref="Timeout.InfiniteTimeSpan"/>, or it exceeds the maximum supported value (thrown synchronously).
         /// </exception>
         public static Task<bool> TryWaitAsync(this Task task, TimeSpan timeout)
         {
+            if (task == null) throw new ArgumentNullException(nameof(task));
             ValidateTimeout(timeout, nameof(timeout));
             return TryWaitWithTimeoutAsync(task, timeout);
         }
@@ -198,7 +302,18 @@ namespace FeatureLoom.Synchronization
         /// Waits for the task to complete unless the cancellation token is cancelled. Never throws:
         /// returns false on cancellation or if the task was cancelled or faulted.
         /// </summary>
-        public async static Task<bool> TryWaitAsync(this Task task, CancellationToken cancellationToken)
+        /// <param name="task">The task to wait for.</param>
+        /// <param name="cancellationToken">Stops waiting when cancelled. It does not cancel <paramref name="task"/>.</param>
+        /// <returns>A task that results in true if <paramref name="task"/> completed successfully before cancellation, otherwise false.
+        /// On cancellation, <paramref name="task"/> keeps running and a later fault is observed.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="task"/> is null (thrown synchronously).</exception>
+        public static Task<bool> TryWaitAsync(this Task task, CancellationToken cancellationToken)
+        {
+            if (task == null) throw new ArgumentNullException(nameof(task));
+            return TryWaitCoreAsync(task, cancellationToken);
+        }
+
+        private async static Task<bool> TryWaitCoreAsync(Task task, CancellationToken cancellationToken)
         {
             if (task.IsCanceled || task.IsFaulted || cancellationToken.IsCancellationRequested) return false;
             else if (task.IsCompleted) return true;
@@ -238,11 +353,18 @@ namespace FeatureLoom.Synchronization
         /// Never throws on task failure: returns false on timeout, on cancellation or if the task was cancelled or faulted.
         /// A timeout of zero means not waiting at all, <see cref="Timeout.InfiniteTimeSpan"/> means waiting infinitely.
         /// </summary>
+        /// <param name="task">The task to wait for.</param>
+        /// <param name="timeout">The maximum time to wait.</param>
+        /// <param name="cancellationToken">Stops waiting when cancelled. It does not cancel <paramref name="task"/>.</param>
+        /// <returns>A task that results in true if <paramref name="task"/> completed successfully within the timeout and before cancellation,
+        /// otherwise false. If waiting stopped early, <paramref name="task"/> keeps running and a later fault is observed.</returns>
+        /// <exception cref="ArgumentNullException"><paramref name="task"/> is null (thrown synchronously).</exception>
         /// <exception cref="ArgumentOutOfRangeException">
-        /// The timeout is negative and not <see cref="Timeout.InfiniteTimeSpan"/>, or it exceeds the maximum supported value.
+        /// The timeout is negative and not <see cref="Timeout.InfiniteTimeSpan"/>, or it exceeds the maximum supported value (thrown synchronously).
         /// </exception>
         public static Task<bool> TryWaitAsync(this Task task, TimeSpan timeout, CancellationToken cancellationToken)
         {
+            if (task == null) throw new ArgumentNullException(nameof(task));
             ValidateTimeout(timeout, nameof(timeout));
             return TryWaitWithTimeoutAsync(task, timeout, cancellationToken);
         }
@@ -322,6 +444,13 @@ namespace FeatureLoom.Synchronization
         /// Returns a task that completes when the given cancellation token is cancelled.
         /// If the token can never be cancelled, the returned task never completes.
         /// </summary>
+        /// <param name="cancellationToken">The token to observe.</param>
+        /// <returns>A task that completes successfully (it is not cancelled) when the token is cancelled.
+        /// Its continuations never run inline inside the cancelling call.</returns>
+        /// <remarks>
+        /// Each call registers a callback on the token that stays registered until the token is cancelled or its source is disposed.
+        /// Avoid calling it repeatedly on long-lived tokens that are rarely cancelled.
+        /// </remarks>
         public static Task AsTask(this CancellationToken cancellationToken)
         {
             if (cancellationToken.IsCancellationRequested) return Task.CompletedTask;

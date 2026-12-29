@@ -3,15 +3,25 @@ using System.IO;
 
 namespace FeatureLoom.Serialization;
 
+/// <summary>
+/// A read-only stream that decodes Base64 text read from an underlying stream.
+/// Whitespace is ignored, other invalid characters cause a <see cref="FormatException"/>.
+/// Unpadded input is accepted. Decoding stops after the first padded quartet.
+/// </summary>
 public class Base64DecodingStream : Stream
 {
+    private const byte PADDING = 64;
+    private const byte INVALID = 0xFF;
+    private const byte WHITESPACE = 0xFE;
+
     private readonly Stream _inputStream;
-    private readonly byte[] _inputBuffer; // Buffer for Base64 input
+    private readonly byte[] _inputBuffer; // Buffer for Base64 input, after validation it holds the 6-bit values
     private readonly byte[] _outputBuffer;
     private int _outputBufferCount = 0;
     private int _outputBufferIndex = 0;
     private int _inputBufferIndex = 0;
     private int _inputBufferCount = 0;
+    private bool _finished = false;
     private bool _propagateDispose;
 
     // Mapping of Base64 characters to their corresponding 6-bit values
@@ -22,20 +32,32 @@ public class Base64DecodingStream : Stream
         // Initialize the Base64 character lookup table
         for (int i = 0; i < Base64Lookup.Length; i++)
         {
-            Base64Lookup[i] = 0xFF; // Invalid character
+            Base64Lookup[i] = INVALID;
         }
 
-        const string base64Chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/="; //incl. '=' for padding
+        const string base64Chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/="; //incl. '=' for padding (value 64)
 
         for (int i = 0; i < base64Chars.Length; i++)
         {
             Base64Lookup[base64Chars[i]] = (byte)i;
         }
+
+        Base64Lookup[' '] = WHITESPACE;
+        Base64Lookup['\t'] = WHITESPACE;
+        Base64Lookup['\r'] = WHITESPACE;
+        Base64Lookup['\n'] = WHITESPACE;
     }
 
+    /// <summary>
+    /// Creates a decoding stream.
+    /// </summary>
+    /// <param name="inputStream">The stream providing the Base64 text.</param>
+    /// <param name="bufferSize">The size of the internal buffers (minimum 4).</param>
+    /// <param name="propagateDispose">If true, disposing this stream also disposes <paramref name="inputStream"/>.</param>
     public Base64DecodingStream(Stream inputStream, int bufferSize = 4096, bool propagateDispose = true)
     {
         _inputStream = inputStream ?? throw new ArgumentNullException(nameof(inputStream));
+        if (bufferSize < 4) bufferSize = 4;
         _outputBuffer = new byte[bufferSize];
         _inputBuffer = new byte[bufferSize];
         _propagateDispose = propagateDispose;
@@ -95,42 +117,62 @@ public class Base64DecodingStream : Stream
 
     private bool FillOutputBuffer()
     {
-        // Reset input buffer for reading
-        _inputBufferCount = _inputStream.Read(_inputBuffer, 0, _inputBuffer.Length);
-        if (_inputBufferCount == 0)
+        while (!_finished)
         {
-            return false; // End of stream reached
-        }
-
-        // Process the input buffer
-        int validCharCount = 0;
-
-        for (int i = 0; i < _inputBufferCount; i++)
-        {
-            byte value = Base64Lookup[_inputBuffer[i]];
-            if (value != 0xFF) // Valid Base64 character
+            // Leftover values (less than a quartet) from the previous read are kept at the start of the input buffer.
+            int leftover = _inputBufferCount;
+            int bytesRead = _inputStream.Read(_inputBuffer, leftover, _inputBuffer.Length - leftover);
+            if (bytesRead == 0)
             {
-                // Store the valid value directly in the input buffer
+                _finished = true;
+                DecodeUnpaddedRest();
+                break;
+            }
+
+            // Convert to 6-bit values in place (the write index never overtakes the read index)
+            int validCharCount = leftover;
+            int end = leftover + bytesRead;
+            for (int i = leftover; i < end; i++)
+            {
+                byte value = Base64Lookup[_inputBuffer[i]];
+                if (value == WHITESPACE) continue;
+                if (value == INVALID) throw new FormatException($"Invalid Base64 character (code {_inputBuffer[i]}).");
                 _inputBuffer[validCharCount++] = value;
             }
-        }
-        
-        _inputBufferCount = validCharCount;
-        _inputBufferIndex = 0;
 
-        // Decode full sets of 4 valid Base64 characters
-        while (_inputBufferIndex + 4 <= _inputBufferCount)
-        {
-            DecodeInputBuffer();            
+            _inputBufferCount = validCharCount;
+            _inputBufferIndex = 0;
+
+            // Decode full sets of 4 valid Base64 characters
+            while (!_finished && _inputBufferIndex + 4 <= _inputBufferCount)
+            {
+                DecodeInputBuffer();
+            }
+
+            // Move remaining values to the beginning of the buffer
+            int remaining = _finished ? 0 : _inputBufferCount - _inputBufferIndex;
+            if (remaining > 0) Array.Copy(_inputBuffer, _inputBufferIndex, _inputBuffer, 0, remaining);
+            _inputBufferCount = remaining;
+            _inputBufferIndex = 0;
+
+            if (_outputBufferCount > 0) return true;
         }
 
-        // Shift remaining valid characters to the beginning of the buffer
-        if (_inputBufferIndex > 0)
-        {
-            Array.Copy(_inputBuffer, _inputBufferCount - _inputBufferIndex, _inputBuffer, 0, _inputBufferIndex);
-        }
+        return _outputBufferCount > 0;
+    }
 
-        return true; // Data processed successfully
+    private void DecodeUnpaddedRest()
+    {
+        int rest = _inputBufferCount;
+        _inputBufferCount = 0;
+        if (rest == 0) return;
+        if (rest == 1) throw new FormatException("Incomplete Base64 input.");
+
+        int value = (_inputBuffer[0] << 18) | (_inputBuffer[1] << 12);
+        if (rest == 3 && _inputBuffer[2] != PADDING) value |= _inputBuffer[2] << 6;
+        if (_inputBuffer[0] == PADDING || _inputBuffer[1] == PADDING) throw new FormatException("Invalid Base64 padding.");
+        _outputBuffer[_outputBufferCount++] = (byte)(value >> 16);
+        if (rest == 3 && _inputBuffer[2] != PADDING) _outputBuffer[_outputBufferCount++] = (byte)(value >> 8);
     }
 
     private void DecodeInputBuffer()
@@ -140,33 +182,30 @@ public class Base64DecodingStream : Stream
         byte byte2 = _inputBuffer[_inputBufferIndex++];
         byte byte3 = _inputBuffer[_inputBufferIndex++];
 
-        // Combine the first four bytes from the input buffer
+        if (byte0 == PADDING || byte1 == PADDING || (byte2 == PADDING && byte3 != PADDING))
+        {
+            throw new FormatException("Invalid Base64 padding.");
+        }
+
+        // Calculate the number of output bytes to write
+        int byteCount = 3;
+        if (byte3 == PADDING)
+        {
+            byteCount = byte2 == PADDING ? 1 : 2;
+            if (byte2 == PADDING) byte2 = 0;
+            byte3 = 0;
+            // Padding marks the end of the encoded data
+            _finished = true;
+        }
+
         int bufferValue = (byte0 << 18) |
                           (byte1 << 12) |
                           (byte2 << 6) |
                           (byte3);
 
-        // Calculate the number of output bytes to write
-        int byteCount = 3;
-        if (byte2 == (byte)'=') byteCount--;
-        if (byte3 == (byte)'=') byteCount--;
-
-        // Fill the output buffer with the decoded bytes
-        if (byteCount == 3)
-        {
-            _outputBuffer[_outputBufferCount++] = (byte)((bufferValue >> 16) & 0xFF);
-            _outputBuffer[_outputBufferCount++] = (byte)((bufferValue >> 8) & 0xFF);
-            _outputBuffer[_outputBufferCount++] = (byte)(bufferValue & 0xFF);
-        }
-        else if (byteCount == 2)
-        {
-            _outputBuffer[_outputBufferCount++] = (byte)((bufferValue >> 16) & 0xFF);
-            _outputBuffer[_outputBufferCount++] = (byte)((bufferValue >> 8) & 0xFF);
-        }
-        else
-        {
-            _outputBuffer[_outputBufferCount++] = (byte)((bufferValue >> 16) & 0xFF);
-        }               
+        _outputBuffer[_outputBufferCount++] = (byte)((bufferValue >> 16) & 0xFF);
+        if (byteCount > 1) _outputBuffer[_outputBufferCount++] = (byte)((bufferValue >> 8) & 0xFF);
+        if (byteCount > 2) _outputBuffer[_outputBufferCount++] = (byte)(bufferValue & 0xFF);
     }
 
     public override void Flush()
@@ -195,7 +234,7 @@ public class Base64DecodingStream : Stream
 
     public override void Write(byte[] buffer, int offset, int count)
     {
-        throw new NotImplementedException();
+        throw new NotSupportedException();
     }
 }
 

@@ -2,6 +2,8 @@
 
 A practical guide to the `FeatureLoom.LogStorage` namespace in `FeatureLoom.Core`.
 
+Status: **Preview** – feature complete and extensively tested; the file format may still change until the first release ([plan](../../plans/storage-revamp/log-storage.md)).
+
 LogStorage is an embedded, file-based, append-only log: entries of any type are appended to segment files, and an index next to them allows fast queries by time, flags and custom fields. It needs no server and no external packages, maintains itself (rotation, compression, retention) and recovers after crashes.
 
 Use it for event logs, measurements, audit trails or replayable message streams of one application or one machine. It is not a replacement for a distributed system: there is one writer process per log, no replication and no network protocol.
@@ -24,8 +26,10 @@ Use it for event logs, measurements, audit trails or replayable message streams 
 - [Several Processes](#several-processes)
 - [Durability and Crash Recovery](#durability-and-crash-recovery)
 - [Limits](#limits)
+- [Target Framework Notes](#target-framework-notes)
+- [Related Namespaces](#related-namespaces)
 
-The code of this guide is compiled and run by `FeatureLoom.Tests/LogStorage/LogStorageGuideTests.cs`. All files of a log are specified in [FileFormats.md](FileFormats.md).
+The code of this guide is compiled and run by `FeatureLoom.Tests/LogStorage/LogStorageGuideTests.cs`. All files of a log are specified in [docs/FileFormats.md](docs/FileFormats.md).
 
 ## Quick Start
 
@@ -424,3 +428,14 @@ Task following = storageReader.Run(cancellationToken);
 - A segment covers about 5 days with the default time resolution (100 µs) and starts a new one afterwards.
 - Zstandard segments and the codecs of your payload types aren't readable everywhere: readers need .NET 11 or later for the former, and the same codec registration for the latter.
 - Deletes don't reach archives and backups.
+
+## Target Framework Notes
+
+- Zstandard segment compression (`ZstdLogSegmentCompression`) exists only in the net11.0 build.
+- `QueryStreamAsync` (`IAsyncEnumerable`) is not available on netstandard2.0 / .NET Framework 4.8; use `QueryAsync` there.
+- Everything else, including the file format, is the same on all target frameworks.
+
+## Related Namespaces
+
+- [MessageFlow](../MessageFlow/README.md): `MessageLog<T>` optionally persists messages to a log; `MessageLogReader<T>` reads a log as a message source.
+- [Serialization](../Serialization/README.md): JSON (default payload codec) and `SelectiveSerializer` (compact codec).

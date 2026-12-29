@@ -1354,4 +1354,73 @@ public class CloningExtensionsTests
         Assert.False(clone.Mutable.HasValue);
         Assert.False(clone.Immutable.HasValue);
     }
+
+    private sealed class CloneableItem : ICloneable
+    {
+        public int Value;
+        public object Clone() => new CloneableItem { Value = Value };
+    }
+
+    [Fact]
+    public void CloneAndCast_UsesICloneable()
+    {
+        using var testContext = TestHelper.PrepareTestContext();
+
+        var original = new CloneableItem { Value = 3 };
+        CloneableItem clone = original.CloneAndCast();
+        Assert.NotSame(original, clone);
+        Assert.Equal(3, clone.Value);
+        Assert.Null(((CloneableItem)null).CloneAndCast());
+    }
+
+    [Fact]
+    public void CloneArrayWithElements_ClonesEachElement()
+    {
+        using var testContext = TestHelper.PrepareTestContext();
+
+        var original = new[] { new CloneableItem { Value = 1 }, null, new CloneableItem { Value = 2 } };
+        CloneableItem[] clone = original.CloneArrayWithElements();
+        Assert.NotSame(original, clone);
+        Assert.Equal(3, clone.Length);
+        Assert.NotSame(original[0], clone[0]);
+        Assert.Equal(1, clone[0].Value);
+        Assert.Null(clone[1]);
+        Assert.NotSame(original[2], clone[2]);
+        Assert.Equal(2, clone[2].Value);
+
+        Assert.Empty(new CloneableItem[0].CloneArrayWithElements());
+        Assert.Null(((CloneableItem[])null).CloneArrayWithElements());
+    }
+
+    [Fact]
+    public void TryCloneDeep_WithExplicitSettings_UsesSettings()
+    {
+        using var testContext = TestHelper.PrepareTestContext();
+
+        var source = Task.FromResult(new Node { Value = 5 });
+        var settings = DeepCloner.Settings.Default.WithTaskHandling(DeepCloner.TaskCloneHandling.CloneCompletedResult);
+
+        Assert.True(source.TryCloneDeep(out Task<Node> clone, in settings));
+        Assert.NotSame(source, clone);
+        Assert.NotSame(source.Result, clone.Result);
+        Assert.Equal(5, clone.Result.Value);
+
+        Assert.True(source.TryCloneDeep(out Task<Node> defaultClone, DeepCloner.Settings.Default));
+        Assert.Same(source, defaultClone);
+    }
+
+    [Fact]
+    public void TryCloneDeep_WithConfiguredSettings_UsesSettings()
+    {
+        using var testContext = TestHelper.PrepareTestContext();
+
+        var source = Task.FromResult(new Node { Value = 6 });
+
+        Assert.True(source.TryCloneDeep(out Task<Node> clone, s => s.WithTaskHandling(DeepCloner.TaskCloneHandling.CloneCompletedResult)));
+        Assert.NotSame(source, clone);
+        Assert.Equal(6, clone.Result.Value);
+
+        Assert.True(source.TryCloneDeep(out Task<Node> defaultClone, s => s));
+        Assert.Same(source, defaultClone);
+    }
 }

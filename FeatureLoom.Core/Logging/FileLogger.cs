@@ -41,6 +41,8 @@ namespace FeatureLoom.Logging
         private StringBuilder stringBuilder = new StringBuilder();
         private AsyncManualResetEvent delayBypass = new AsyncManualResetEvent(false);
         private CancellationTokenSource cts = new CancellationTokenSource();
+        private Task runTask = Task.CompletedTask;
+        private MicroLock startStopLock = new MicroLock();
 
         public void Post<M>(in M message)
         {
@@ -74,17 +76,52 @@ namespace FeatureLoom.Logging
             this.AttachDestructor(_ => this.Stop());
         }
 
-        public void Stop() => cts.Cancel();
-        public void Start()
-        {            
-            cts = new CancellationTokenSource();
-            Task.Run(Run);
+        /// <summary>
+        /// Stops the background writer loop. Already queued messages are written after a restart via <see cref="Start"/>.
+        /// </summary>
+        public void Stop()
+        {
+            using (startStopLock.Lock())
+            {
+                cts.Cancel();
+            }
         }
 
-        async Task Run()
+        /// <summary>
+        /// Starts the background writer loop. Calling it while the logger is already running has no effect.
+        /// </summary>
+        public void Start()
+        {
+            using (startStopLock.Lock())
+            {
+                // A second loop would write concurrently and share the string builder.
+                if (!cts.IsCancellationRequested && !runTask.IsCompleted) return;
+
+                cts = new CancellationTokenSource();
+                var token = cts.Token;
+                runTask = Task.Run(() => RunSafelyAsync(token));
+            }
+        }
+
+        async Task RunSafelyAsync(CancellationToken token)
+        {
+            try
+            {
+                await Run(token).ConfiguredAwait();
+            }
+            catch (OperationCanceledException) when (token.IsCancellationRequested)
+            {
+            }
+            catch (Exception e)
+            {
+                OptLog.ERROR(this.GetType().Name + this.GetHandle().ToString())?.Build("File logger stopped unexpectedly.", e);
+            }
+        }
+
+        async Task Run(CancellationToken token)
         {            
             await AppTime.WaitAsync(200.Milliseconds()).ConfiguredAwait(); // wait a bit to let the system start up and avoid file access issues
-            if (cts.IsCancellationRequested) return;
+            if (token.IsCancellationRequested) return;
 
             this.config.TryUpdateFromStorage(false);
             var logHandle = this.GetType().Name + this.GetHandle().ToString();
@@ -98,11 +135,11 @@ namespace FeatureLoom.Logging
             {
                 OptLog.ERROR(logHandle)?.Build($"Initializing file logger failed.", e);
             }
-            while(!cts.IsCancellationRequested)
+            while(!token.IsCancellationRequested)
             {
                 await UpdateConfigAsync().ConfiguredAwait();
-                await receiver.WaitHandle.WaitAsync(cts.Token).ConfiguredAwait();
-                if (cts.IsCancellationRequested) break;
+                await receiver.WaitHandle.WaitAsync(token).ConfiguredAwait();
+                if (token.IsCancellationRequested) break;
                 try
                 {
                     await WriteToLogFileAsync().ConfiguredAwait();

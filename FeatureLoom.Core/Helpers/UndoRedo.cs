@@ -291,7 +291,11 @@ public class UndoRedo
     /// </summary>
     /// <param name="description">An optional description for the combined undo action. If null, a description will be generated from the combined actions.</param>
     /// <returns>A task that resolves to a <see cref="Transaction"/> object that should be disposed to end the transaction.</returns>
-    public async Task<Transaction> StartTransactionAsync(string description = null) => new Transaction(this, await myLock.LockReentrantAsync().ConfiguredAwait(), description);
+    // Intentionally not async: LockReentrantAsync must be called in the caller's context, because the reentrancy context
+    // (an AsyncLocal) does not flow out of an async method. Otherwise UndoRedo calls within the transaction would deadlock.
+    public Task<Transaction> StartTransactionAsync(string description = null) => CreateTransactionAsync(myLock.LockReentrantAsync(), description);
+
+    private async Task<Transaction> CreateTransactionAsync(Task<FeatureLock.LockHandle> lockTask, string description) => new Transaction(this, await lockTask.ConfiguredAwait(), description);
 
     /// <summary>
     /// Gets the source for receiving undo/redo state change notifications.

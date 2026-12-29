@@ -410,7 +410,11 @@ namespace FeatureLoom.Synchronization
         {
             var myLock = new FeatureLock(FeatureLock.FairnessSettings);
             int counter = 0;
-            bool rightOrder = false;
+            bool rightOrder1 = false;
+            bool rightOrder2 = false;
+            // The async continuations may run after their threads ended, so completion is signalled separately.
+            var done1 = new ManualResetEventSlim(false);
+            var done2 = new ManualResetEventSlim(false);
             ManualResetEventSlim waiter = new ManualResetEventSlim(false);
             Thread thread1;
             Thread thread2;
@@ -424,8 +428,9 @@ namespace FeatureLoom.Synchronization
                     waiter.Set();
                     using (await myLock.LockAsync())
                     {
-                        rightOrder = 0 == counter++;
+                        rightOrder1 = 0 == counter++;
                     }
+                    done1.Set();
                 });
                 thread1.Start();
                 waiter.Wait();
@@ -436,16 +441,18 @@ namespace FeatureLoom.Synchronization
                     waiter.Set();
                     using (await myLock.LockAsync())
                     {
-                        rightOrder = 1 == counter++;
+                        rightOrder2 = 1 == counter++;
                     }
+                    done2.Set();
                 });
                 thread2.Start();
                 while (!task1Started || !task2Started) waiter.Wait();
                 Thread.Sleep(100);
             }
-            Assert.True(thread1.Join(1.Seconds()));
-            Assert.True(thread2.Join(1.Seconds()));
-            Assert.True(rightOrder);
+            Assert.True(done1.Wait(1.Seconds()));
+            Assert.True(done2.Wait(1.Seconds()));
+            Assert.True(rightOrder1);
+            Assert.True(rightOrder2);
         }
 
         [Fact]
@@ -453,7 +460,11 @@ namespace FeatureLoom.Synchronization
         {
             var myLock = new FeatureLock(FeatureLock.FairnessSettings);
             int counter = 0;
-            bool rightOrder = false;
+            bool rightOrder1 = false;
+            bool rightOrder2 = false;
+            // The async continuations may run after their threads ended, so completion is signalled separately.
+            var done1 = new ManualResetEventSlim(false);
+            var done2 = new ManualResetEventSlim(false);
             ManualResetEventSlim waiter = new ManualResetEventSlim(false);
             Thread thread1;
             Thread thread2;
@@ -467,8 +478,9 @@ namespace FeatureLoom.Synchronization
                     waiter.Set();
                     using (await myLock.LockAsync())
                     {
-                        rightOrder = 0 == counter++;
+                        rightOrder1 = 0 == counter++;
                     }
+                    done1.Set();
                 });
                 thread1.Start();
                 waiter.Wait();
@@ -479,16 +491,18 @@ namespace FeatureLoom.Synchronization
                     waiter.Set();
                     using (myLock.Lock())
                     {
-                        rightOrder = 1 == counter++;
+                        rightOrder2 = 1 == counter++;
                     }
+                    done2.Set();
                 });
                 thread2.Start();
                 while (!task1Started || !task2Started) waiter.Wait();
                 Thread.Sleep(100);
             }
-            Assert.True(thread1.Join(1.Seconds()));
-            Assert.True(thread2.Join(1.Seconds()));
-            Assert.True(rightOrder);
+            Assert.True(done1.Wait(1.Seconds()));
+            Assert.True(done2.Wait(1.Seconds()));
+            Assert.True(rightOrder1);
+            Assert.True(rightOrder2);
         }
 
         [Fact]
@@ -1057,6 +1071,35 @@ namespace FeatureLoom.Synchronization
             Assert.NotNull(GetPrivateField(myLock, "queueHead"));
             handle.Dispose();
             return acquired;
+        }
+
+        [Fact]
+        public void GetLockFor_ConcurrentFirstCalls_ReturnSameLockWithoutThrowing()
+        {
+            for (int round = 0; round < 200; round++)
+            {
+                var obj = new object();
+                var locks = new FeatureLock[8];
+                using var barrier = new Barrier(locks.Length);
+
+                var errors = new Exception[locks.Length];
+                var threads = new Thread[locks.Length];
+                for (int i = 0; i < threads.Length; i++)
+                {
+                    int index = i;
+                    threads[i] = new Thread(() =>
+                    {
+                        barrier.SignalAndWait();
+                        try { locks[index] = FeatureLock.GetLockFor(obj); }
+                        catch (Exception e) { errors[index] = e; }
+                    });
+                    threads[i].Start();
+                }
+                foreach (var thread in threads) thread.Join();
+
+                Assert.All(errors, Assert.Null);
+                foreach (var featureLock in locks) Assert.Same(locks[0], featureLock);
+            }
         }
 
         private static object GetPrivateField(FeatureLock obj, string name) => typeof(FeatureLock).GetField(name, System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).GetValue(obj);

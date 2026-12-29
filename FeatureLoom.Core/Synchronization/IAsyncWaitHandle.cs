@@ -4,6 +4,14 @@ using System.Threading.Tasks;
 
 namespace FeatureLoom.Synchronization
 {
+    /// <summary>
+    /// A wait handle that can be awaited asynchronously or waited for synchronously, e.g. <see cref="AsyncManualResetEvent"/>
+    /// or a handle wrapping a task (<see cref="AsyncWaitHandle"/>).
+    /// </summary>
+    /// <remarks>
+    /// Blocking waits (<see cref="Wait()"/>) on a handle whose completion needs the blocked thread's synchronization
+    /// context deadlock by nature; prefer the async variants in such contexts.
+    /// </remarks>
     public interface IAsyncWaitHandle 
     {
         /// <summary>
@@ -73,6 +81,9 @@ namespace FeatureLoom.Synchronization
         bool TryConvertToWaitHandle(out WaitHandle waitHandle);
     }
 
+    /// <summary>
+    /// Helpers for arrays of <see cref="IAsyncWaitHandle"/>.
+    /// </summary>
     public static class IAsyncWaitHandleExtensions
     {
         /// <summary>
@@ -110,85 +121,89 @@ namespace FeatureLoom.Synchronization
         }
 
         /// <summary>
-        /// Executes an action when the IAsyncWaithandle is set to true.
-        /// Important: If repeat is true, make sure to reset the wait handle in the action, otherwise it will be executed continuesly in a loop.
+        /// Waits until the wait handle is signalled and executes an action.
+        /// Important: If <paramref name="repeat"/> is true, reset the wait handle in the action, otherwise the action is executed continuously in a loop.
         /// </summary>
         /// <param name="waitHandle">The wait handle will trigger the action when set</param>
         /// <param name="action">The action that is executed when the wait handle is set</param>
         /// <param name="repeat">If false, the action will only be executed once, if true, it will remain active and will always execute as long as the wait handle is set</param>
-        /// <param name="cancellationToken">Allows to abort waiting for the wait handle and also stop potential repeating</param>
-        /// <returns></returns>
+        /// <param name="cancellationToken">Aborts waiting and stops repeating; the returned task then completes without executing the action again.</param>
+        /// <returns>A task that completes after the action was executed once, or, if <paramref name="repeat"/> is true, when cancelled.</returns>
         public static async Task OnEvent(this IAsyncWaitHandle waitHandle, Action action, bool repeat = false, CancellationToken cancellationToken = default)
         {
-            while(repeat && !cancellationToken.IsCancellationRequested)
+            do
             {
                 if (await waitHandle.WaitAsync(cancellationToken).ConfiguredAwait())
                 {
                     action();
                 }
             }
+            while (repeat && !cancellationToken.IsCancellationRequested);
         }
 
         /// <summary>
-        /// Executes an action when the IAsyncWaithandle is set to true.
-        /// Important: If repeat is true, make sure to reset the wait handle in the action, otherwise it will be executed continuesly in a loop.
+        /// Waits until the wait handle is signalled and executes an action.
+        /// Important: If <paramref name="repeat"/> is true, reset the wait handle in the action, otherwise the action is executed continuously in a loop.
         /// </summary>
         /// <param name="waitHandle">The wait handle will trigger the action when set</param>
         /// <param name="action">The action that is executed when the wait handle is set</param>
         /// <param name="actionArgument">An argument that is passed to the action</param>
         /// <param name="repeat">If false, the action will only be executed once, if true, it will remain active and will always execute as long as the wait handle is set</param>
-        /// <param name="cancellationToken">Allows to abort waiting for the wait handle and also stop potential repeating</param>
-        /// <returns></returns>
+        /// <param name="cancellationToken">Aborts waiting and stops repeating; the returned task then completes without executing the action again.</param>
+        /// <returns>A task that completes after the action was executed once, or, if <paramref name="repeat"/> is true, when cancelled.</returns>
         public static async Task OnEvent<T>(this IAsyncWaitHandle waitHandle, Action<T> action, T actionArgument, bool repeat = false, CancellationToken cancellationToken = default)
         {
-            while (repeat && !cancellationToken.IsCancellationRequested)
+            do
             {
                 if (await waitHandle.WaitAsync(cancellationToken).ConfiguredAwait())
                 {
                     action(actionArgument);
                 }
             }
+            while (repeat && !cancellationToken.IsCancellationRequested);
         }
 
         /// <summary>
-        /// Executes an async action when the IAsyncWaithandle is set to true.
-        /// Important: If repeat is true, make sure to reset the wait handle in the action, otherwise it will be executed continuesly in a loop.
+        /// Waits until the wait handle is signalled and executes an async action.
+        /// Important: If <paramref name="repeat"/> is true, reset the wait handle in the action, otherwise the action is executed continuously in a loop.
         /// </summary>
         /// <param name="waitHandle">The wait handle will trigger the action when set</param>
         /// <param name="action">The async action that is executed when the wait handle is set</param>
         /// <param name="repeat">If false, the action will only be executed once, if true, it will remain active and will always execute as long as the wait handle is set</param>
-        /// <param name="cancellationToken">Allows to abort waiting for the wait handle and also stop potential repeating</param>
-        /// <returns></returns>
+        /// <param name="cancellationToken">Aborts waiting and stops repeating; the returned task then completes without executing the action again.</param>
+        /// <returns>A task that completes after the action was executed once, or, if <paramref name="repeat"/> is true, when cancelled.</returns>
         public static async Task OnEvent(this IAsyncWaitHandle waitHandle, Func<Task> action, bool repeat = false, CancellationToken cancellationToken = default)
         {
-            while (repeat && !cancellationToken.IsCancellationRequested)
+            do
             {
                 if (await waitHandle.WaitAsync(cancellationToken).ConfiguredAwait())
                 {
                     await action().ConfiguredAwait();
                 }
             }
+            while (repeat && !cancellationToken.IsCancellationRequested);
         }
 
         /// <summary>
-        /// Executes an async action when the IAsyncWaithandle is set to true.
-        /// Important: If repeat is true, make sure to reset the wait handle in the action, otherwise it will be executed continuesly in a loop.
+        /// Waits until the wait handle is signalled and executes an async action.
+        /// Important: If <paramref name="repeat"/> is true, reset the wait handle in the action, otherwise the action is executed continuously in a loop.
         /// </summary>
         /// <param name="waitHandle">The wait handle will trigger the action when set</param>
         /// <param name="action">The async action that is executed when the wait handle is set</param>
         /// <param name="actionArgument">An argument that is passed to the action</param>
         /// <param name="repeat">If false, the action will only be executed once, if true, it will remain active and will always execute as long as the wait handle is set</param>
-        /// <param name="cancellationToken">Allows to abort waiting for the wait handle and also stop potential repeating</param>
-        /// <returns></returns>
+        /// <param name="cancellationToken">Aborts waiting and stops repeating; the returned task then completes without executing the action again.</param>
+        /// <returns>A task that completes after the action was executed once, or, if <paramref name="repeat"/> is true, when cancelled.</returns>
         public static async Task OnEvent<T>(this IAsyncWaitHandle waitHandle, Func<T, Task> action, T actionArgument, bool repeat = false, CancellationToken cancellationToken = default)
         {
-            while (repeat && !cancellationToken.IsCancellationRequested)
+            do
             {
                 if (await waitHandle.WaitAsync(cancellationToken).ConfiguredAwait())
                 {
                     await action(actionArgument).ConfiguredAwait();
                 }
             }
+            while (repeat && !cancellationToken.IsCancellationRequested);
         }
     }
 }

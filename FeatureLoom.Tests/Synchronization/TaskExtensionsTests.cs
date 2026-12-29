@@ -298,31 +298,137 @@ public class TaskExtensionsTests
         Assert.Null(error);
     }
 
+    // WaitForUsesGlobalUnwrapExceptionsDefault moved to AwaitConfigGlobalDefaultTests (non-parallel collection).
+
     [Fact]
-    public void WaitForUsesGlobalUnwrapExceptionsDefault()
+    public void PublicMethodsRejectNullTaskSynchronously()
     {
         using var testContext = TestHelper.PrepareTestContext();
 
-        var original = AwaitConfig.UnwrapExceptionsByDefault;
-        try
+        Task task = null;
+        Task<int> intTask = null;
+        Task<(bool, int)> tupleTask = null;
+
+        Assert.Throws<ArgumentNullException>(() => task.WaitFor());
+        Assert.Throws<ArgumentNullException>(() => intTask.WaitFor());
+        Assert.Throws<ArgumentNullException>(() => tupleTask.WaitFor(out int _));
+        Assert.Throws<ArgumentNullException>(() => task.WaitFor(1.Seconds()));
+        Assert.Throws<ArgumentNullException>(() => intTask.WaitFor(1.Seconds(), out int _));
+        Assert.Throws<ArgumentNullException>(() => { _ = task.TryWaitAsync(); });
+        Assert.Throws<ArgumentNullException>(() => { _ = task.TryWaitAsync(1.Seconds()); });
+        Assert.Throws<ArgumentNullException>(() => { _ = task.TryWaitAsync(CancellationToken.None); });
+        Assert.Throws<ArgumentNullException>(() => { _ = task.TryWaitAsync(1.Seconds(), CancellationToken.None); });
+    }
+
+    [Fact]
+    public void WaitForTupleSplitsResult()
+    {
+        using var testContext = TestHelper.PrepareTestContext();
+
+        Assert.True(Task.FromResult((true, 5)).WaitFor(out int value));
+        Assert.Equal(5, value);
+        Assert.False(Task.FromResult((false, 6)).WaitFor(out value));
+        Assert.Equal(6, value);
+        Assert.Equal(7, Task.FromResult(7).WaitFor());
+    }
+
+    [Fact]
+    public void BoundedWaitForReturnsTrueWhenTaskCompletesInTime()
+    {
+        using var testContext = TestHelper.PrepareTestContext();
+
+        Assert.True(Task.CompletedTask.WaitFor(TimeSpan.Zero));
+        Assert.True(Task.FromResult(1).WaitFor(TimeSpan.Zero, out int result));
+        Assert.Equal(1, result);
+
+        var tcs = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _ = Task.Run(async () =>
         {
-            AwaitConfig.UnwrapExceptionsByDefault = true;
-            Assert.Throws<InvalidOperationException>(() => FailingTask().WaitFor());
-            Assert.Throws<InvalidOperationException>(() => FailingTaskOf<int>().WaitFor());
+            await Task.Delay(50).ConfiguredAwait();
+            tcs.SetResult(2);
+        });
+        Assert.True(tcs.Task.WaitFor(10.Seconds(), out result));
+        Assert.Equal(2, result);
+        Assert.True(((Task)tcs.Task).WaitFor(10.Seconds()));
 
-            AwaitConfig.UnwrapExceptionsByDefault = false;
-            Assert.Throws<AggregateException>(() => FailingTask().WaitFor());
-            Assert.Throws<AggregateException>(() => FailingTaskOf<int>().WaitFor());
-
-            // An explicit argument still wins over the global default.
-            Assert.Throws<InvalidOperationException>(() => FailingTask().WaitFor(true));
-        }
-        finally
+        var infinite = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _ = Task.Run(async () =>
         {
-            AwaitConfig.UnwrapExceptionsByDefault = original;
-        }
+            await Task.Delay(50).ConfiguredAwait();
+            infinite.SetResult(true);
+        });
+        Assert.True(infinite.Task.WaitFor(Timeout.InfiniteTimeSpan, out bool infiniteResult));
+        Assert.True(infiniteResult);
+    }
 
-        static Task FailingTask() => Task.FromException(new InvalidOperationException("fail"));
-        static Task<T> FailingTaskOf<T>() => Task.FromException<T>(new InvalidOperationException("fail"));
+    [Fact]
+    public void BoundedWaitForReturnsFalseOnTimeout()
+    {
+        using var testContext = TestHelper.PrepareTestContext();
+
+        var tcs = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Assert.False(tcs.Task.WaitFor(TimeSpan.Zero));
+        Assert.False(tcs.Task.WaitFor(50.Milliseconds()));
+        Assert.False(tcs.Task.WaitFor(50.Milliseconds(), out int result));
+        Assert.Equal(default, result);
+        Assert.False(tcs.Task.IsCompleted);
+    }
+
+    [Fact]
+    public void BoundedWaitForThrowsTaskFailureAccordingToUnwrapSetting()
+    {
+        using var testContext = TestHelper.PrepareTestContext();
+
+        var failed = Task.FromException<int>(new FormatException("fail"));
+        Assert.Throws<FormatException>(() => failed.WaitFor(TimeSpan.Zero, unwrapException: true));
+        Assert.Throws<FormatException>(() => failed.WaitFor(TimeSpan.Zero, out _, unwrapException: true));
+        var wrapped = Assert.Throws<AggregateException>(() => failed.WaitFor(TimeSpan.Zero, unwrapException: false));
+        Assert.IsType<FormatException>(wrapped.InnerException);
+        wrapped = Assert.Throws<AggregateException>(() => failed.WaitFor(TimeSpan.Zero, out _, unwrapException: false));
+        Assert.IsType<FormatException>(wrapped.InnerException);
+
+        // Failing while being waited for.
+        var failingLater = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(50).ConfiguredAwait();
+            failingLater.SetException(new FormatException("fail"));
+        });
+        Assert.Throws<FormatException>(() => failingLater.Task.WaitFor(10.Seconds(), out _, unwrapException: true));
+
+        var cancelledLater = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(50).ConfiguredAwait();
+            cancelledLater.SetCanceled();
+        });
+        Assert.Throws<TaskCanceledException>(() => cancelledLater.Task.WaitFor(10.Seconds(), unwrapException: true));
+        wrapped = Assert.Throws<AggregateException>(() => cancelledLater.Task.WaitFor(10.Seconds(), unwrapException: false));
+        Assert.IsType<TaskCanceledException>(wrapped.InnerException);
+    }
+
+    [Fact]
+    public void BoundedWaitForRejectsInvalidTimeouts()
+    {
+        using var testContext = TestHelper.PrepareTestContext();
+
+        var tooLarge = TimeSpan.FromMilliseconds((double)int.MaxValue + 1);
+        Assert.Throws<ArgumentOutOfRangeException>(() => Task.CompletedTask.WaitFor(TimeSpan.FromMilliseconds(-2)));
+        Assert.Throws<ArgumentOutOfRangeException>(() => Task.CompletedTask.WaitFor(tooLarge));
+        Assert.Throws<ArgumentOutOfRangeException>(() => Task.FromResult(1).WaitFor(TimeSpan.FromSeconds(-1), out _));
+        Assert.Throws<ArgumentOutOfRangeException>(() => Task.FromResult(1).WaitFor(tooLarge, out _));
+    }
+
+    [Fact]
+    public void BoundedWaitForDoesNotChangeExistingOverloadResolution()
+    {
+        using var testContext = TestHelper.PrepareTestContext();
+
+        // `default` and `null` still bind to the unbounded WaitFor(bool?) overloads.
+        Task.CompletedTask.WaitFor(default);
+        Task.CompletedTask.WaitFor(null);
+        Assert.Equal(3, Task.FromResult(3).WaitFor(default));
+        Assert.True(Task.FromResult((true, 4)).WaitFor(out int value, default));
+        Assert.Equal(4, value);
     }
 }

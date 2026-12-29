@@ -45,7 +45,7 @@ Solution: `FeatureProjects.sln`.
 
 ## Topic instructions
 Detailed rules live in `.github/skills/` and load automatically by file scope:  
-`csharp` · `json-serialization` · `log-storage` · `optimization` · `testing`  
+`csharp` · `documentation` · `json-serialization` · `log-storage` · `optimization` · `testing`
 - Update the instructions if you find them incomplete or unclear. Add a new topic if needed.
 
 ## Performance Considerations

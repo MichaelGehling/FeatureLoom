@@ -5,3 +5,23 @@ dotnet_diagnostic.HAA0301.severity = suggestion
 
 # HAA0302: Display class allocation to capture closure
 dotnet_diagnostic.HAA0302.severity = suggestion
+
+# CS1591: Missing XML comment for publicly visible member.
+# Off by default; enabled per FeatureLoom.Core namespace folder once its XML docs are complete
+# (see plans/core-improvement/02-docs-concept.md). Add a section like:
+# [FeatureLoom.Core/<Namespace>/**.cs]
+# dotnet_diagnostic.CS1591.severity = warning
+dotnet_diagnostic.CS1591.severity = none
+
+# Namespaces with complete XML docs (phase 3 of plans/core-improvement)
+[FeatureLoom.Core/Time/**.cs]
+dotnet_diagnostic.CS1591.severity = warning
+
+[FeatureLoom.Core/Scheduling/**.cs]
+dotnet_diagnostic.CS1591.severity = warning
+
+[FeatureLoom.Core/Extensions/**.cs]
+dotnet_diagnostic.CS1591.severity = warning
+
+[FeatureLoom.Core/Synchronization/**.cs]
+dotnet_diagnostic.CS1591.severity = warning

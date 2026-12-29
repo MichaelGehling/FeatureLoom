@@ -1,4 +1,6 @@
-﻿using FeatureLoom.Time;
+﻿using FeatureLoom.Helpers;
+using FeatureLoom.Time;
+using System;
 using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
@@ -186,6 +188,168 @@ namespace FeatureLoom.Synchronization
                 Assert.False(myLock.TryLock(out var writeLock));
                 Assert.False(writeLock.IsActive);
             }
+        }
+
+        [Fact]
+        public void IsLockedReflectsReadAndWriteLocks()
+        {
+            using var testContext = TestHelper.PrepareTestContext();
+
+            var myLock = new MicroLock();
+            Assert.False(myLock.IsLocked);
+            using (myLock.Lock()) Assert.True(myLock.IsLocked);
+            Assert.False(myLock.IsLocked);
+            using (myLock.LockReadOnly()) Assert.True(myLock.IsLocked);
+            Assert.False(myLock.IsLocked);
+        }
+
+        [Fact]
+        public void HandleExitIsIdempotentAndDefaultHandleIsInactive()
+        {
+            using var testContext = TestHelper.PrepareTestContext();
+
+            var myLock = new MicroLock();
+            var handle = myLock.Lock();
+            Assert.True(handle.IsActive);
+            handle.Exit();
+            Assert.False(handle.IsActive);
+            handle.Exit();
+            handle.Dispose();
+            Assert.False(myLock.IsLocked);
+
+            var readHandle = myLock.LockReadOnly();
+            readHandle.Dispose();
+            readHandle.Dispose();
+            Assert.False(myLock.IsLocked);
+
+            var defaultHandle = default(MicroLock.LockHandle);
+            Assert.False(defaultHandle.IsActive);
+            defaultHandle.Exit();
+            defaultHandle.Dispose();
+            Assert.False(myLock.IsLocked);
+        }
+
+        [Fact]
+        public void ExplicitExitInsideUsingDoesNotReleaseTwice()
+        {
+            using var testContext = TestHelper.PrepareTestContext();
+
+            var myLock = new MicroLock();
+            using (var handle = myLock.Lock())
+            {
+                handle.Exit();
+                Assert.False(handle.IsActive);
+                Assert.False(myLock.IsLocked);
+                // Another lock taken here must survive the dispose at the end of the using block.
+                Assert.True(myLock.TryLockReadOnly(out var other));
+                other.Exit();
+            }
+            Assert.False(myLock.IsLocked);
+        }
+
+#if DEBUG
+        [Fact]
+        public void ReleasingACopiedHandleTwiceIsDetectedInDebug()
+        {
+            using var testContext = TestHelper.PrepareTestContext();
+
+            var myLock = new MicroLock();
+            var handle = myLock.Lock();
+            var copy = handle;
+            handle.Exit();
+            // The copy is independent and still considers itself active.
+            Assert.True(copy.IsActive);
+            Assert.Throws<MicroValueLock.MicroValueLockException>(() => copy.Exit());
+        }
+#endif
+
+        [Fact]
+        public void TimedTryLockFailsAfterTimeoutAndLeavesLockUnchanged()
+        {
+            using var testContext = TestHelper.PrepareTestContext();
+
+            var myLock = new MicroLock();
+            using (myLock.Lock())
+            {
+                Assert.False(myLock.TryLock(out var writeHandle, 30.Milliseconds()));
+                Assert.False(writeHandle.IsActive);
+                Assert.False(myLock.TryLockReadOnly(out var readHandle, 30.Milliseconds()));
+                Assert.False(readHandle.IsActive);
+                Assert.False(myLock.TryLock(out _, 30.Milliseconds(), prioritized: true));
+                Assert.False(myLock.TryLockReadOnly(out _, 30.Milliseconds(), prioritized: true));
+                Assert.True(myLock.IsLocked);
+            }
+            Assert.False(myLock.IsLocked);
+
+            // Free lock: succeeds immediately even with zero timeout.
+            Assert.True(myLock.TryLock(out var handle, TimeSpan.Zero));
+            handle.Exit();
+            Assert.True(myLock.TryLockReadOnly(out handle, TimeSpan.Zero));
+            handle.Exit();
+            Assert.False(myLock.IsLocked);
+        }
+
+        [Fact]
+        public void TimedTryLockSucceedsWhenReleasedByOtherThread()
+        {
+            using var testContext = TestHelper.PrepareTestContext();
+
+            var myLock = new MicroLock();
+            foreach (bool readOnly in new[] { false, true })
+            {
+                using var acquired = new ManualResetEventSlim(false);
+                var holder = Task.Run(() =>
+                {
+                    using (myLock.Lock())
+                    {
+                        acquired.Set();
+                        Thread.Sleep(50);
+                    }
+                });
+                Assert.True(acquired.Wait(10.Seconds()));
+                MicroLock.LockHandle handle;
+                bool success = readOnly ? myLock.TryLockReadOnly(out handle, 10.Seconds()) : myLock.TryLock(out handle, 10.Seconds());
+                Assert.True(success);
+                Assert.True(handle.IsActive);
+                handle.Exit();
+                Assert.True(holder.Wait(10.Seconds()));
+            }
+            Assert.False(myLock.IsLocked);
+        }
+
+        [Fact]
+        public void ConcurrentWritersAreMutuallyExclusive()
+        {
+            using var testContext = TestHelper.PrepareTestContext();
+
+            var myLock = new MicroLock();
+            int counter = 0;
+            int inside = 0;
+            bool overlapDetected = false;
+            var tasks = new Task[4];
+            for (int t = 0; t < tasks.Length; t++)
+            {
+                tasks[t] = Task.Run(() =>
+                {
+                    for (int i = 0; i < 10_000; i++)
+                    {
+                        using (myLock.Lock())
+                        {
+                            if (Interlocked.Increment(ref inside) != 1) overlapDetected = true;
+                            counter++;
+                            Interlocked.Decrement(ref inside);
+                        }
+                        using (myLock.LockReadOnly())
+                        {
+                            if (Volatile.Read(ref inside) != 0) overlapDetected = true;
+                        }
+                    }
+                });
+            }
+            Assert.True(Task.WaitAll(tasks, 30.Seconds()));
+            Assert.False(overlapDetected);
+            Assert.Equal(40_000, counter);
+            Assert.False(myLock.IsLocked);
         }
     }
 }

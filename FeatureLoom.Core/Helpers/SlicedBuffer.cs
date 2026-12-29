@@ -87,20 +87,20 @@ public class SlicedBuffer<T>
     {
         this.capacity = capacity.ClampLow(64);
         this.initCapacity = this.capacity;
-        this.buffer = new T[capacity];
+        this.buffer = new T[this.capacity];
         this.position = 0;
         if (maxCapacity <= 0) 
         {
             int maxElements = 84900 / Unsafe.SizeOf<T>().ClampLow(1);
-            this.maxCapacity = maxElements.ClampLow(capacity);
+            this.maxCapacity = maxElements.ClampLow(this.capacity);
         }
         else
         {
-            this.maxCapacity = maxCapacity.ClampLow(capacity);
+            this.maxCapacity = maxCapacity.ClampLow(this.capacity);
         }
         this.threadSafe = threadSafe;
         this.minSlicesPerBuffer = minSlicesPerBuffer.Clamp(2, initCapacity / 8);
-        this.sliceLimit = initCapacity / minSlicesPerBuffer;
+        this.sliceLimit = initCapacity / this.minSlicesPerBuffer;
         this.growSliceLimit = growSliceLimit;
     }
 
@@ -127,37 +127,18 @@ public class SlicedBuffer<T>
     {
         if (!threadSafe) return GetSliceUnsafe(size);
 
-        int leftCapacity = buffer.Length - position;
-        if (size > sliceLimit)
+        // Oversized slices don't touch the shared buffer, so they don't need the lock.
+        if (size > sliceLimit) return new ArraySegment<T>(new T[size]);
+
+        // The capacity check must happen inside the lock, otherwise a concurrent allocation can invalidate it.
+        bufferLock.Enter();
+        try
         {
-            return new ArraySegment<T>(new T[size]);
+            return GetSliceUnsafe(size);
         }
-        else if (size <= leftCapacity)
+        finally
         {
-            if (threadSafe) bufferLock.Enter();
-            var slice = new ArraySegment<T>(buffer, position, size);
-            if (growSliceLimit) sliceLimit = capacity / minSlicesPerBuffer;
-            position += size;
-            if (threadSafe) bufferLock.Exit();
-            return slice;
-        }        
-        else
-        {
-            if (threadSafe) bufferLock.Enter();
-            capacity = (capacity + initCapacity).ClampHigh(maxCapacity);
-            try
-            {
-                RenewBuffer();
-            }
-            catch
-            {
-                if (threadSafe) bufferLock.Exit();
-                throw;
-            }
-            var slice = new ArraySegment<T>(buffer, position, size);
-            position += size;
-            if (threadSafe) bufferLock.Exit();
-            return slice;
+            bufferLock.Exit();
         }
     }
 

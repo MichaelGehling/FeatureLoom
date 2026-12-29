@@ -1,6 +1,7 @@
 ﻿using FeatureLoom.Extensions;
 using FeatureLoom.Helpers;
 using FeatureLoom.DependencyInversion;
+using FeatureLoom.Logging;
 using FeatureLoom.Synchronization;
 using FeatureLoom.Time;
 using System;
@@ -13,12 +14,18 @@ namespace FeatureLoom.Scheduling
 {
 
     /// <summary>
-    /// Calls the Trigger() method of all registered ISchedule objects in a loop.
-    /// After each ISchedule was triggered the scheduler waits for some time. 
-    /// The waiting time will most likely not exceed any of the maxDelay values returned by the trigger() calls,
-    /// but the time may be a lot shorter.
-    /// The Scheduler's loop runs in an own thread which is used to trigger all ISchedule objects. 
+    /// Triggers registered <see cref="ISchedule"/> objects on one dedicated background thread, each time its
+    /// <see cref="ScheduleStatus.ExecutionTimeFrame"/> has started.
     /// </summary>
+    /// <remarks>
+    /// After each round the scheduler waits until the earliest start of all execution time frames, but not beyond their earliest end
+    /// (see <see cref="AppTime.Wait(TimeSpan, TimeSpan, CancellationToken)"/>). New schedules are triggered immediately.
+    /// <para>The scheduler holds schedules only weakly: a schedule that is no longer referenced elsewhere is dropped when it is garbage collected.
+    /// A schedule ends when its trigger returns <see cref="ScheduleStatus.Terminated"/> or throws (the exception is logged).</para>
+    /// <para>All triggers run on the scheduler thread (high priority), so they must be short and must not block.
+    /// The thread ends after 10 seconds without schedules and is restarted by the next <see cref="AddSchedule(ISchedule)"/>.</para>
+    /// <para>The shared instance is <c>Service&lt;SchedulerService&gt;.Instance</c>; see also <see cref="SchedulingExtensions"/>.</para>
+    /// </remarks>
     public class SchedulerService
     {
         private MicroLock myLock = new MicroLock();
@@ -38,6 +45,7 @@ namespace FeatureLoom.Scheduling
         // (e.g. FeatureLock) whose schedules must not be collected while waiters depend on them.
         private readonly bool keepSchedulesAlive;
 
+        /// <summary>Creates a scheduler. Its thread starts with the first added schedule.</summary>
         public SchedulerService() : this(false) { }
 
         internal SchedulerService(bool keepSchedulesAlive)
@@ -45,6 +53,7 @@ namespace FeatureLoom.Scheduling
             this.keepSchedulesAlive = keepSchedulesAlive;
         }
 
+        /// <summary>Adds a schedule (held weakly) and wakes the scheduler, so the schedule is triggered immediately. Adding the same schedule again has no effect.</summary>
         public void AddSchedule(ISchedule schedule)
         {
             using (myLock.Lock())
@@ -63,7 +72,7 @@ namespace FeatureLoom.Scheduling
                 }
                 else
                 {
-                    cts.Cancel();
+                    Volatile.Read(ref cts).Cancel();
                     mre.Set();
                 }
             }
@@ -76,7 +85,12 @@ namespace FeatureLoom.Scheduling
             var triggeredSchedules = new List<ScheduleContainer>();
 
             while (Volatile.Read(ref schedulerThread) == currentThread)
-            {                                
+            {
+                // Replace a cancelled token before the schedules are checked: an interruption that cancelled the old token
+                // happened before the checks below and is seen by them, a later one cancels the new token and ends the wait.
+                // (Replacing it after the checks could lose such an interruption and delay due schedules up to the maximum delay.)
+                if (Volatile.Read(ref cts).IsCancellationRequested) Interlocked.Exchange(ref cts, new CancellationTokenSource());
+
                 DateTime triggerStart = AppTime.Now;
 
                 CheckForNewSchedules(currentThread, activeSchedules);
@@ -84,13 +98,12 @@ namespace FeatureLoom.Scheduling
                 SwapHelper.Swap(ref activeSchedules, ref triggeredSchedules);
                 triggeredSchedules.Clear();
 
-                if (cts.IsCancellationRequested && !newScheduleAvailable) cts = new CancellationTokenSource();
                 if (activeSchedules.Count > 0)
                 {
                     DateTime triggerEnd = AppTime.Now;
                     TimeSpan minDelay = triggerTimeFrame.TimeUntilStart(triggerEnd);
                     TimeSpan maxDelay = triggerTimeFrame.Remaining(triggerEnd);
-                    AppTime.Wait(minDelay, maxDelay, cts.Token);
+                    AppTime.Wait(minDelay, maxDelay, Volatile.Read(ref cts).Token);
                 }
                 else
                 {
@@ -99,11 +112,14 @@ namespace FeatureLoom.Scheduling
             }
         }
 
+        /// <summary>Ends the current wait of the scheduler, so all schedules are checked again, e.g. after a state change that may have made a schedule due earlier.</summary>
         public void InterruptWaiting()
         {
-            cts.Cancel();
+            Volatile.Read(ref cts).Cancel();
         }
 
+        /// <summary>Removes all schedules and stops the scheduler thread. Adding a schedule afterwards starts a new thread.</summary>
+        /// <returns>A task that completes when the scheduler thread has ended (completed immediately if called from a trigger).</returns>
         public Task ClearAllSchedulesAndStop()
         {
             Thread thread;
@@ -113,7 +129,7 @@ namespace FeatureLoom.Scheduling
                 Volatile.Write(ref schedulerThread, null);
                 newSchedules.Clear();
                 newScheduleAvailable = false;
-                cts.Cancel();
+                Volatile.Read(ref cts).Cancel();
                 mre.Set();
             }
             // Joining must not happen under the lock, because the scheduler thread may need it to finish. 
@@ -131,7 +147,16 @@ namespace FeatureLoom.Scheduling
 
                 if (schedule.scheduleStatus.ExecutionTimeFrame.Started(now))
                 {
-                    schedule.scheduleStatus = sv.Trigger(now);                     
+                    try
+                    {
+                        schedule.scheduleStatus = sv.Trigger(now);
+                    }
+                    catch (Exception e)
+                    {
+                        // An unhandled exception would end the scheduler thread and the process, so only the failing schedule is ended.
+                        OptLog.ERROR()?.Build($"Schedule '{schedule.Name}' failed and was terminated.", e);
+                        continue;
+                    }
                     if (schedule.scheduleStatus.IsTerminated) continue;
                 }
 

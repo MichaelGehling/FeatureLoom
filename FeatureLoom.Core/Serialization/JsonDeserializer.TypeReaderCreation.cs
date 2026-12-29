@@ -569,15 +569,13 @@ public sealed partial class JsonDeserializer
         if (!itemType.TryGetTypeParamsOfGenericInterface(typeof(IDictionary<,>), out Type keyType, out Type valueType)) return false;
         if (itemType.IsInterface)
         {
-            if (itemType == typeof(IDictionary<,>))
+            // Interfaces without a configured instance type mapping fall back to Dictionary<K,V> if it is compatible.
+            Type defaultDictionaryType = typeof(Dictionary<,>).MakeGenericType(keyType, valueType);
+            if (!itemType.IsAssignableFrom(defaultDictionaryType))
             {
-                itemType = typeof(Dictionary<,>).MakeGenericType(keyType, valueType);
+                throw new NotSupportedException($"No implementation is known for dictionary interface {itemType}. Configure an instance type mapping for it in the deserializer settings.");
             }
-            else
-            {
-                //TODO: Find implementation for interface
-                throw new NotImplementedException();
-            }
+            itemType = defaultDictionaryType;
         }
 
         initializer = this.InvokeGenericMethod<TypeReaderInitializer>(nameof(CreateDictionaryTypeReader), [itemType, keyType, valueType], cachedTypeReader);

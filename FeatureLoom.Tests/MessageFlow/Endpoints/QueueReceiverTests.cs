@@ -257,6 +257,58 @@ namespace FeatureLoom.MessageFlow
             }
         }
 
+        [Theory]
+        [InlineData(0)]
+        [InlineData(1)]
+        [InlineData(2)]
+        public void DropLatest_AlternativeSinkCanAccessReceiverWithoutDeadlock(int postVariant)
+        {
+            using var testContext = TestHelper.PrepareTestContext();
+
+            var receiver = new QueueReceiver<int>(1, TimeSpan.Zero, dropLatestMessageOnFullQueue: true);
+            var received = new List<int>();
+            // The alternative sink re-enters the receiver, which deadlocked while the queue lock was held during forwarding.
+            receiver.Else.ConnectTo(new CallbackSink<int>(_ =>
+            {
+                if (receiver.TryReceive(out int item)) received.Add(item);
+            }));
+            receiver.Post(1);
+
+            var postTask = Task.Run(() =>
+            {
+                int message = 2;
+                if (postVariant == 0) receiver.Post(message);
+                else if (postVariant == 1) receiver.Post(in message);
+                else receiver.PostAsync(message).Wait();
+            });
+
+            Assert.True(postTask.Wait(5.Seconds()), "Posting to the full queue deadlocked.");
+            Assert.Equal(new[] { 1 }, received);
+        }
+
+        private sealed class CallbackSink<T> : IMessageSink
+        {
+            private readonly Action<T> callback;
+
+            public CallbackSink(Action<T> callback) => this.callback = callback;
+
+            public void Post<M>(in M message)
+            {
+                if (message is T typed) callback(typed);
+            }
+
+            public void Post<M>(M message)
+            {
+                if (message is T typed) callback(typed);
+            }
+
+            public Task PostAsync<M>(M message)
+            {
+                Post(message);
+                return Task.CompletedTask;
+            }
+        }
+
         private sealed class RecordingSink<T> : IMessageSink
         {
             private readonly List<T> received = new List<T>();

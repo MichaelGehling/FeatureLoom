@@ -12,15 +12,23 @@ using System.Threading.Tasks;
 
 namespace FeatureLoom.Extensions
 {
+    /// <summary>
+    /// Reflection based helpers to access members and invoke generic methods by name.
+    /// </summary>
     public static class ReflectionExtensions
     {
         /// <summary>
         /// Attempts to set the value of a specified field or property on an object using reflection.
         /// </summary>
         /// <remarks>This method searches for the specified field or property in the object's type and its
-        /// base types, including non-public members. If the value is not directly assignable to the member's type but
-        /// implements IConvertible, an attempt is made to convert it. The method does not throw an exception if the
-        /// member is not found or the assignment fails; instead, it returns false.</remarks>
+        /// base types, including non-public members. Properties take precedence over fields with the same name.
+        /// Assignability is checked for the static type <typeparamref name="V"/> and the runtime type of <paramref name="value"/>;
+        /// null can be assigned to reference and <see cref="Nullable{T}"/> members.
+        /// If the value is not assignable to the member's type but implements IConvertible, an attempt is made to convert it
+        /// (see <see cref="OtherExtensions.TryConvertTo{T}(T, Type, out object, IFormatProvider)"/>).
+        /// The method returns false if the member is not found, a property has no setter or the value is not assignable/convertible.
+        /// Exceptions thrown by a property setter and <see cref="AmbiguousMatchException"/> (e.g. a property hidden with <c>new</c>)
+        /// are not caught. Readonly instance fields are set nevertheless.</remarks>
         /// <typeparam name="T">The type of the object on which the field or property is being set.</typeparam>
         /// <typeparam name="V">The type of the value being assigned to the field or property.</typeparam>
         /// <param name="obj">The instance of the object on which the field or property will be set. Cannot be null.</param>
@@ -29,6 +37,8 @@ namespace FeatureLoom.Extensions
         /// <param name="value">The value to assign to the specified field or property. The value must be compatible with the member's type
         /// or convertible to it.</param>
         /// <returns>true if the value was successfully set; otherwise, false.</returns>
+        /// <exception cref="NullReferenceException"><paramref name="obj"/> is null.</exception>
+        /// <exception cref="ArgumentNullException"><paramref name="fieldOrPropertyName"/> is null.</exception>
         public static bool TrySetValueUsingReflection<T, V>(this T obj, string fieldOrPropertyName, V value) where T : class
         {
             Type type = obj.GetType();
@@ -47,7 +57,7 @@ namespace FeatureLoom.Extensions
             {
                 if (!property.CanWrite) return false;
 
-                if (property.PropertyType.IsAssignableFrom(typeof(V)))
+                if (IsAssignable(property.PropertyType, value))
                 {
                     property.SetValue(obj, value);
                     return true;
@@ -72,7 +82,7 @@ namespace FeatureLoom.Extensions
             }
             if (field != null)
             {
-                if (field.FieldType.IsAssignableFrom(typeof(V)))
+                if (IsAssignable(field.FieldType, value))
                 {
                     field.SetValue(obj, value);
                     return true;
@@ -88,12 +98,22 @@ namespace FeatureLoom.Extensions
             return false;
         }
 
+        // Checks the static type first (fast) and falls back to the runtime type, so e.g. a List<int> passed as object can be assigned.
+        private static bool IsAssignable<V>(Type memberType, V value)
+        {
+            if (memberType.IsAssignableFrom(typeof(V))) return true;
+            if (value == null) return memberType.IsNullable();
+            return memberType.IsInstanceOfType(value);
+        }
+
         /// <summary>
         /// Attempts to retrieve the value of a specified field or property from an object using reflection.
         /// </summary>
         /// <remarks>This method searches for both public and non-public instance fields and properties,
-        /// including those declared in base types. If the value cannot be directly assigned to the specified type, an
-        /// attempt is made to convert it using IConvertible if applicable.</remarks>
+        /// including those declared in base types. Properties take precedence over fields with the same name.
+        /// A null member value is retrieved successfully (as null) if <typeparamref name="V"/> is a reference or <see cref="Nullable{T}"/> type.
+        /// If the value cannot be directly assigned to the specified type, an attempt is made to convert it using IConvertible if applicable.
+        /// Exceptions thrown by a property getter and <see cref="AmbiguousMatchException"/> (e.g. a property hidden with <c>new</c>) are not caught.</remarks>
         /// <typeparam name="T">The type of the object from which the field or property value is being retrieved.</typeparam>
         /// <typeparam name="V">The type of the value that is expected to be retrieved from the field or property.</typeparam>
         /// <param name="obj">The object instance from which to retrieve the field or property value.</param>
@@ -101,6 +121,8 @@ namespace FeatureLoom.Extensions
         /// <param name="value">When this method returns, contains the value of the specified field or property, or the default value of
         /// type V if the retrieval fails.</param>
         /// <returns>true if the value was successfully retrieved and converted to the specified type; otherwise, false.</returns>
+        /// <exception cref="NullReferenceException"><paramref name="obj"/> is null.</exception>
+        /// <exception cref="ArgumentNullException"><paramref name="fieldOrPropertyName"/> is null.</exception>
         public static bool TryGetValueUsingReflection<T, V>(this T obj, string fieldOrPropertyName, out V value) where T : class
         {
             value = default;
@@ -126,6 +148,7 @@ namespace FeatureLoom.Extensions
                     value = typedValue;
                     return true;
                 }
+                else if (propertyValue == null) return default(V) == null;
                 else if (propertyValue is IConvertible convertible && convertible.TryConvertTo(out value))
                 {
                     return true;
@@ -151,6 +174,7 @@ namespace FeatureLoom.Extensions
                     value = typedFieldValue;
                     return true;
                 }
+                else if (fieldValue == null) return default(V) == null;
                 else if (fieldValue is IConvertible convertible && convertible.TryConvertTo(out value))
                 {
                     return true;
@@ -160,7 +184,7 @@ namespace FeatureLoom.Extensions
             return false;
         }
 
-        private static MethodInfo FindGenericMethod(object obj, string methodName, Type[] typeArguments, out object invocationTarget)
+        private static MethodInfo FindGenericMethod(object obj, string methodName, Type[] typeArguments, object[] argumentValues, out object invocationTarget)
         {
             Type targetType;
             bool staticOnly;
@@ -178,13 +202,25 @@ namespace FeatureLoom.Extensions
                 invocationTarget = obj;
             }
 
-            var method = targetType
-                .GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static)
-                .FirstOrDefault(m =>
-                    m.Name == methodName &&
-                    m.IsGenericMethodDefinition &&
-                    m.GetGenericArguments().Length == typeArguments.Length &&
-                    (!staticOnly || m.IsStatic));
+            int numArguments = argumentValues?.Length ?? 0;
+            MethodInfo method = null;
+            // Walk the hierarchy explicitly, because GetMethods() does not return private members of base types.
+            // Derived types are checked first, so overriding/hiding methods take precedence.
+            for (Type t = targetType; t != null && method == null; t = t.BaseType)
+            {
+                foreach (var m in t.GetMethods(BindingFlags.DeclaredOnly | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static))
+                {
+                    if (m.Name == methodName &&
+                        m.IsGenericMethodDefinition &&
+                        (!staticOnly || m.IsStatic) &&
+                        m.GetGenericArguments().Length == typeArguments.Length &&
+                        m.GetParameters().Length == numArguments)
+                    {
+                        method = m;
+                        break;
+                    }
+                }
+            }
 
             if (method != null && method.IsStatic) invocationTarget = null;
             return method;
@@ -194,14 +230,23 @@ namespace FeatureLoom.Extensions
         /// Invokes a generic method on the specified object or type using the provided method name, type arguments, and
         /// argument values.
         /// </summary>
+        /// <remarks>
+        /// The method is searched in the type and its base types (derived first), including non-public and static methods.
+        /// It must be a generic method definition with the same number of type parameters as <paramref name="typeArguments"/> and the same
+        /// number of parameters as <paramref name="argumentValues"/> (optional parameters must be passed explicitly). Overloads with the same
+        /// counts are not distinguished by parameter types; the first match is used. Lookup is not cached, so avoid this in hot paths.
+        /// If <paramref name="obj"/> is a <see cref="Type"/>, only static methods of that type are considered.
+        /// </remarks>
         /// <param name="obj">The object instance to invoke on, or a <see cref="Type"/> to invoke a static method on.</param>
         /// <param name="methodName">The name of the generic method to invoke.</param>
         /// <param name="typeArguments">The type arguments to use for the generic method.</param>
         /// <param name="argumentValues">The argument values to pass to the method.</param>
-        /// <returns>The result of the method invocation cast to the specified return type.</returns>
+        /// <exception cref="NotSupportedException">No matching method was found.</exception>
+        /// <exception cref="ArgumentException">The type arguments violate the method's constraints or the arguments do not match the parameter types.</exception>
+        /// <exception cref="TargetInvocationException">The invoked method threw an exception (available as inner exception).</exception>
         public static void InvokeGenericMethod(this object obj, string methodName, Type[] typeArguments, params object[] argumentValues)
         {
-            var method = FindGenericMethod(obj, methodName, typeArguments, out object invocationTarget);
+            var method = FindGenericMethod(obj, methodName, typeArguments, argumentValues, out object invocationTarget);
             if (method == null) throw new NotSupportedException();
 
             var genericMethod = method.MakeGenericMethod(typeArguments);
@@ -212,14 +257,20 @@ namespace FeatureLoom.Extensions
         /// Invokes a generic method with the specified name and type arguments on the given object or type, passing the
         /// provided argument values, and returns the result cast to the specified return type.
         /// </summary>
+        /// <remarks>Method lookup works as described for <see cref="InvokeGenericMethod(object, string, Type[], object[])"/>.</remarks>
+        /// <typeparam name="RET">The expected return type.</typeparam>
         /// <param name="obj">The object instance to invoke on, or a <see cref="Type"/> to invoke a static method on.</param>
         /// <param name="methodName">The name of the generic method to invoke.</param>
         /// <param name="typeArguments">The type arguments to use for the generic method.</param>
         /// <param name="argumentValues">The argument values to pass to the method.</param>
         /// <returns>The result of the method invocation cast to the specified return type.</returns>
+        /// <exception cref="NotSupportedException">No matching method was found.</exception>
+        /// <exception cref="ArgumentException">The type arguments violate the method's constraints or the arguments do not match the parameter types.</exception>
+        /// <exception cref="TargetInvocationException">The invoked method threw an exception (available as inner exception).</exception>
+        /// <exception cref="InvalidCastException">The result is not of type <typeparamref name="RET"/>.</exception>
         public static RET InvokeGenericMethod<RET>(this object obj, string methodName, Type[] typeArguments, params object[] argumentValues)
         {
-            var method = FindGenericMethod(obj, methodName, typeArguments, out object invocationTarget);
+            var method = FindGenericMethod(obj, methodName, typeArguments, argumentValues, out object invocationTarget);
             if (method == null) throw new NotSupportedException();
 
             var genericMethod = method.MakeGenericMethod(typeArguments);
@@ -227,6 +278,9 @@ namespace FeatureLoom.Extensions
         }
     }
 
+    /// <summary>
+    /// Miscellaneous extension methods (casting, conversion, exceptions, weak references, cancellation and lock helpers).
+    /// </summary>
     public static class OtherExtensions
     {
         /// <summary>
@@ -277,7 +331,9 @@ namespace FeatureLoom.Extensions
         /// <remarks>This method is useful for unwrapping exceptions to find the root cause of an error,
         /// especially in cases where exceptions are wrapped in multiple layers.</remarks>
         /// <param name="e">The exception from which to retrieve the innermost exception. This parameter cannot be null.</param>
-        /// <returns>The innermost exception, or the original exception if no inner exceptions exist.</returns>
+        /// <returns>The innermost exception, or the original exception if no inner exceptions exist.
+        /// For an <see cref="AggregateException"/> only the first inner exception chain (<see cref="Exception.InnerException"/>) is followed.</returns>
+        /// <exception cref="NullReferenceException"><paramref name="e"/> is null.</exception>
         public static Exception InnerOrSelf(this Exception e)
         {
             while (e.InnerException != null) e = e.InnerException.InnerOrSelf();
@@ -288,10 +344,10 @@ namespace FeatureLoom.Extensions
         /// Attempts to convert the specified object to the specified type, returning a value that indicates whether the
         /// conversion was successful.
         /// </summary>
-        /// <remarks>This method attempts to convert the input object to the specified type using several
-        /// strategies, including direct type conversion and json deserialization from string representations. If the
-        /// conversion cannot be performed, the method returns false and sets the output parameter to the default value
-        /// of the target type.</remarks>
+        /// <remarks>Strings and <see cref="TextSegment"/>s are parsed via <see cref="TextSegment.TryToType(Type, out object, IFormatProvider)"/>
+        /// and, if that fails, json-deserialized to <paramref name="type"/>. Other values are converted via <see cref="Convert.ChangeType(object, Type, IFormatProvider)"/>;
+        /// <see cref="Nullable{T}"/> targets are supported (a converted value of the underlying type is returned).
+        /// If the conversion cannot be performed, the method returns false and sets the output parameter to null. Exceptions are caught.</remarks>
         /// <typeparam name="T">The type of the object to convert. This type must implement the IConvertible interface.</typeparam>
         /// <param name="obj">The object to convert. Must be of a type that implements IConvertible.</param>
         /// <param name="type">The type to which the object is to be converted.</param>
@@ -307,15 +363,16 @@ namespace FeatureLoom.Extensions
                 if (obj is TextSegment segment)
                 {
                     if (segment.TryToType(type, out converted, provider)) return true;
-                    return JsonHelper.DefaultDeserializer.TryDeserialize(segment.ToString(), out converted);                    
+                    return JsonHelper.DefaultDeserializer.TryDeserialize(segment.ToString(), type, out converted);
                 }
                 else if (obj is string str)
                 {
                     if (new TextSegment(str).TryToType(type, out converted, provider)) return true;
-                    return JsonHelper.DefaultDeserializer.TryDeserialize(str, out converted);
+                    return JsonHelper.DefaultDeserializer.TryDeserialize(str, type, out converted);
                 }
 
-                converted = Convert.ChangeType(obj, type, provider);
+                // Convert.ChangeType does not support Nullable<T>, but a boxed T is a valid boxed T?.
+                converted = Convert.ChangeType(obj, Nullable.GetUnderlyingType(type) ?? type, provider);
                 return true;
             }
             catch
@@ -329,10 +386,11 @@ namespace FeatureLoom.Extensions
         /// Attempts to convert the specified object to the specified type, returning a value that indicates whether the
         /// conversion was successful.
         /// </summary>
-        /// <remarks>This method attempts to convert the input object to the specified type using several
-        /// strategies, including direct type conversion and json deserialization from string representations. If the
-        /// conversion cannot be performed, the method returns false and sets the output parameter to the default value
-        /// of the target type.</remarks>
+        /// <remarks>Strings and <see cref="TextSegment"/>s are parsed via <see cref="TextSegment.TryToType{T}(out T, IFormatProvider)"/>
+        /// and, if that fails, json-deserialized to <typeparamref name="TOUT"/>. Other values are converted via <see cref="Convert.ChangeType(object, Type, IFormatProvider)"/>;
+        /// <see cref="Nullable{T}"/> targets are supported.
+        /// If the conversion cannot be performed, the method returns false and sets the output parameter to the default value
+        /// of <typeparamref name="TOUT"/>. Exceptions are caught.</remarks>
         /// <typeparam name="TIN">The type of the object to convert. This type must implement the IConvertible interface.</typeparam>
         /// <typeparam name="TOUT">The type to which the object is to be converted.</typeparam>
         /// <param name="obj">The object to convert. Must be of a type that implements IConvertible.</param>
@@ -358,7 +416,8 @@ namespace FeatureLoom.Extensions
                     if (new TextSegment(str).TryToType(out converted, provider)) return true;
                     return JsonHelper.DefaultDeserializer.TryDeserialize(str, out converted);
                 }
-                converted = (TOUT)Convert.ChangeType(obj, typeof(TOUT), provider);
+                // Convert.ChangeType does not support Nullable<T>, but a boxed T can be unboxed to T?.
+                converted = (TOUT)Convert.ChangeType(obj, Nullable.GetUnderlyingType(typeof(TOUT)) ?? typeof(TOUT), provider);
                 return true;
             }
             catch
@@ -372,6 +431,7 @@ namespace FeatureLoom.Extensions
         /// <summary>
         /// Tells if a character is an ASCII digit (0-9). This is a more efficient alternative to char.IsDigit if only ASCII digits are relevant, as it avoids the overhead of checking for Unicode digit categories.
         /// </summary>
+        /// <remarks>On .NET 7+ this is equivalent to <c>char.IsAsciiDigit</c>.</remarks>
         /// <param name="c">The character to check.</param>
         /// <returns>true if the character is an ASCII digit; otherwise, false.</returns>
         public static bool IsAsciiDigit(this char c) => c >= '0' && c <= '9';
@@ -384,7 +444,8 @@ namespace FeatureLoom.Extensions
         /// require exclusive use.</remarks>
         /// <param name="featureLock">The feature lock to wait for. This parameter must not be null and should represent a lock that may currently
         /// be held.</param>
-        /// <returns>A task that represents the asynchronous wait operation. The task completes when the feature lock is no longer held.</returns>
+        /// <returns>A task that represents the asynchronous wait operation. The task completes when the feature lock is no longer held
+        /// (immediately if it is not locked). The lock is briefly acquired (with priority) and released again to detect the exit.</returns>
         public static async Task WaitForExited(this FeatureLock featureLock)
         {
             if (!featureLock.IsLocked) return;
@@ -399,12 +460,16 @@ namespace FeatureLoom.Extensions
         /// Creates a task that completes when the specified cancellation token is canceled.
         /// </summary>
         /// <remarks>This method is useful for awaiting cancellation in asynchronous operations, allowing
-        /// for graceful termination of tasks.</remarks>
+        /// for graceful termination of tasks. The task completes successfully (it is not canceled); continuations run asynchronously,
+        /// not inline within <see cref="CancellationTokenSource.Cancel()"/>. If the token is already canceled, the returned task is already completed.
+        /// The token registration is never disposed, so for tokens that are never canceled the registration lives as long as the token source;
+        /// for <see cref="CancellationToken.None"/> the task never completes.</remarks>
         /// <param name="cancellationToken">The cancellation token to monitor for cancellation requests.</param>
         /// <returns>A task that completes when the cancellation token is canceled.</returns>
         public static Task AwaitCancellation(this CancellationToken cancellationToken)
         {
-            var tcs = new TaskCompletionSource<object>();
+            // Continuations must run asynchronously, otherwise they would be executed inline within CancellationTokenSource.Cancel().
+            var tcs = new TaskCompletionSource<object>(TaskCreationOptions.RunContinuationsAsynchronously);
             cancellationToken.Register(() => tcs.TrySetResult(null));
             return tcs.Task;
         }

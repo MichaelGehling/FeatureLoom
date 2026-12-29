@@ -2,6 +2,8 @@
 
 A practical guide to the `FeatureLoom.Helpers` namespace in `FeatureLoom.Core`.
 
+Status: **Stable**.
+
 Helpers collects reusable building blocks for:
 - argument parsing and conversion
 - pooling and low-allocation memory reuse
@@ -19,6 +21,8 @@ Helpers collects reusable building blocks for:
 - [Common Patterns and Examples](#common-patterns-and-examples)
 - [Performance and Concurrency Notes](#performance-and-concurrency-notes)
 - [When to Choose Helpers](#when-to-choose-helpers)
+- [Target Framework Notes](#target-framework-notes)
+- [Related Namespaces](#related-namespaces)
 
 ## Quick Tour
 
@@ -1056,3 +1060,14 @@ Prefer domain-specific components when you need:
 - durable/persistent undo history (command/event sourcing approach)
 - distributed/shared cache or pooling across processes
 - specialized serialization formats beyond in-memory UTF-8 helper usage
+
+## Target Framework Notes
+
+- `ReadOnlyMemoryStream` is not available on netstandard2.0 / .NET Framework 4.8.
+- All other helpers have the same API on all target frameworks. Newer frameworks use faster implementations internally (e.g. hardware CRC-32C in `Crc32C`, vectorized paths in `Utf8Converter`, `Random.NextInt64` in `RandomGenerator`).
+
+## Related Namespaces
+
+- [Collections](../Collections/): `ByteSegment`, `TextSegment` and lazy collections used together with the pooling helpers.
+- [Synchronization](../Synchronization/): locks used by the thread-safe helpers.
+- [Serialization](../Serialization/README.md): main user of `Utf8Converter`, `SlicedBuffer<T>` and the pools.

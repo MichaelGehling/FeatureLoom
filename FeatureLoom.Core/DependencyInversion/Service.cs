@@ -194,16 +194,22 @@ namespace FeatureLoom.DependencyInversion
         /// </remarks>
         public static void Delete(string serviceInstanceName)
         {
-            if (serviceInstanceName == null)
+            if (serviceInstanceName.EmptyOrNull())
             {
                 Delete();
                 return;
             }
 
-            if (namedInstanceContainers.Remove(serviceInstanceName))
-            {                
-                ServiceRegistry.DeleteServiceInstanceContainer<T>(serviceInstanceName);
+            using (modifyLock.Lock())
+            {
+                // Readers access namedInstanceContainers without lock, so it must only be replaced, never mutated.
+                var namedInstanceContainersCopy = namedInstanceContainers;
+                if (!namedInstanceContainersCopy.ContainsKey(serviceInstanceName)) return;
+                var newNamedInstanceContainers = new Dictionary<string, ServiceInstanceContainer>(namedInstanceContainersCopy);
+                newNamedInstanceContainers.Remove(serviceInstanceName);
+                namedInstanceContainers = newNamedInstanceContainers;
             }
+            ServiceRegistry.DeleteServiceInstanceContainer<T>(serviceInstanceName);
         }
 
         /// <summary>
@@ -242,11 +248,11 @@ namespace FeatureLoom.DependencyInversion
         {
             if (localServiceInstance is IDisposable disposableService) disposableService.AttachDestructor(_ => disposableService.Dispose());
 
-            if (serviceInstanceName == "")
+            if (serviceInstanceName.EmptyOrNull())
             {
                 if (unnamedInstanceContainer == null)
                 {
-                    if (!ServiceRegistry.TryGetServiceInstanceContainer(serviceInstanceName, out ServiceInstanceContainer newContainer))
+                    if (!ServiceRegistry.TryGetServiceInstanceContainer("", out ServiceInstanceContainer newContainer))
                         throw new Exception($"Cannot create Service of type {typeof(T)}. Please initialize it first.");
                     unnamedInstanceContainer = newContainer;
                 }                
@@ -256,13 +262,10 @@ namespace FeatureLoom.DependencyInversion
             {
                 if (!namedInstanceContainers.TryGetValue(serviceInstanceName, out ServiceInstanceContainer instanceContainer))
                 {
-                    using (modifyLock.Lock())
-                    {
-                        if (!ServiceRegistry.TryGetServiceInstanceContainer<T>(serviceInstanceName, out instanceContainer))
-                            throw new Exception($"Cannot create Service of type {typeof(T)}. Please initialize it first.");
-                        namedInstanceContainers.Add(serviceInstanceName, instanceContainer);
-                    }
-                }                
+                    if (!ServiceRegistry.TryGetServiceInstanceContainer<T>(serviceInstanceName, out instanceContainer))
+                        throw new Exception($"Cannot create Service of type {typeof(T)}. Please initialize it first.");
+                    instanceContainer = CacheNamedContainer(serviceInstanceName, instanceContainer, false);
+                }
                 instanceContainer.CreateLocalServiceInstance(localServiceInstance);
             }
         }
@@ -308,12 +311,21 @@ namespace FeatureLoom.DependencyInversion
             {
                 unnamedInstanceContainer = newContainer;
             }
-            else using (modifyLock.Lock())
+            else CacheNamedContainer(serviceInstanceName, newContainer, true);
+        }
+
+        // Adds a container to the named cache via copy-on-write, because readers access the dictionary without lock.
+        // Returns the cached container, which is an already cached one if replaceExisting is false.
+        private static ServiceInstanceContainer CacheNamedContainer(string serviceInstanceName, ServiceInstanceContainer container, bool replaceExisting)
+        {
+            using (modifyLock.Lock())
             {
                 var namedInstanceContainersCopy = namedInstanceContainers;
-                Dictionary<string, ServiceInstanceContainer> newNamedInstanceContainers = new Dictionary<string, ServiceInstanceContainer>(namedInstanceContainersCopy);
-                newNamedInstanceContainers.Add(serviceInstanceName, newContainer);
+                if (!replaceExisting && namedInstanceContainersCopy.TryGetValue(serviceInstanceName, out var cachedContainer)) return cachedContainer;
+                var newNamedInstanceContainers = new Dictionary<string, ServiceInstanceContainer>(namedInstanceContainersCopy);
+                newNamedInstanceContainers[serviceInstanceName] = container;
                 namedInstanceContainers = newNamedInstanceContainers;
+                return container;
             }
         }
 
@@ -326,17 +338,7 @@ namespace FeatureLoom.DependencyInversion
             {
                 unnamedInstanceContainer = newContainer;
             }
-            else using (modifyLock.Lock())
-            {
-                var namedInstanceContainersCopy = namedInstanceContainers;
-                if (namedInstanceContainersCopy.TryGetValue(serviceInstanceName, out var cachedContainer)) newContainer = cachedContainer;
-                else
-                {
-                    Dictionary<string, ServiceInstanceContainer> newNamedInstanceContainers = new Dictionary<string, ServiceInstanceContainer>(namedInstanceContainersCopy);
-                    newNamedInstanceContainers.Add(serviceInstanceName, newContainer);
-                    namedInstanceContainers = newNamedInstanceContainers;
-                }
-            }
+            else newContainer = CacheNamedContainer(serviceInstanceName, newContainer, false);
             return newContainer.Instance;
         }
     }

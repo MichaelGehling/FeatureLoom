@@ -35,11 +35,11 @@ An embedded, zero-install log store for applications where a server-based soluti
 
 ## Phases
 Status: ✅ done, ⬜ open.
-1. ✅ [Log Storage](log-storage.md): all required steps done, incl. compression, retention, archiving, key state, crash recovery and `MessageLog<T>` on top of it. Remaining optional items: see "Next" there. User guide: [README.md](../../FeatureLoom.Core/LogStorage/README.md), file formats: [FileFormats.md](../../FeatureLoom.Core/LogStorage/FileFormats.md).
+1. ✅ [Log Storage](log-storage.md): all required steps done, incl. compression, retention, archiving, key state, crash recovery and `MessageLog<T>` on top of it. Remaining optional items: see "Next" there. User guide: [README.md](../../FeatureLoom.Core/LogStorage/README.md), file formats: [FileFormats.md](../../FeatureLoom.Core/LogStorage/docs/FileFormats.md).
 2. ⬜ Object Storage: **next step**, starting with its sub-plan.
 3. ⬜ Migrate the users of the old storage:
-   - Core: `Session`, `Identity`, `IdentityGroup`, `IdentityRole`, `Configuration` (base class of many settings, e.g. loggers and TCP endpoints), certificate lookup in `TcpServerEndpoint`, `StorageLogPositionStore` (LogStorage), `TestHelper`
-   - Web: `StorageWebAccess`, `DefaultWebServer` (certificates), `IdentityAndAccessManagementHandler`
+   - Core: `Configuration` (base class of many settings, e.g. loggers and TCP endpoints), certificate lookup in `TcpServerEndpoint`, `StorageLogPositionStore` (LogStorage), `TestHelper`
+   - Web: `StorageWebAccess`, `DefaultWebServer` (certificates), `IdentityAndAccessManagementHandler`, `Session`, `Identity`, `IdentityGroup`, `IdentityRole` (Security moved from Core to Web, see `core-improvement/05-security-decision.md`; likely replaced by the ASP.NET-based redesign instead of migrated)
    - Storage implementations that need a counterpart: `TextFileStorage`, `MemoryStorage`, `CertificateStorageReader`, `EnvironmentVariableStorage`
 4. ⬜ Move the old `Storages` code to `FeatureLoom.Deprecated`.
 

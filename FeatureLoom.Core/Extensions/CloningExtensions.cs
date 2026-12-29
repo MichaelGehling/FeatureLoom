@@ -3,6 +3,9 @@ using FeatureLoom.Helpers;
 
 namespace FeatureLoom.Extensions
 {
+    /// <summary>
+    /// Extension methods for cloning objects, either via <see cref="ICloneable"/> or via the generic <see cref="DeepCloner"/>.
+    /// </summary>
     public static class CloningExtensions
     {
         /// <summary>
@@ -12,9 +15,10 @@ namespace FeatureLoom.Extensions
         /// object must implement a valid <see cref="ICloneable.Clone"/> method to ensure correct cloning
         /// behavior. Alternatively, you can use <see cref="DeepCloner.TryClone{T}(T, out T)"/> for generic deep cloning of arbitrary object graphs.</remarks>
         /// <typeparam name="T">The type of the object to clone. Must be a reference type that implements <see cref="ICloneable"/>.</typeparam>
-        /// <param name="original">The object to clone. Cannot be null.</param>
+        /// <param name="original">The object to clone. Can be null.</param>
         /// <returns>A new instance of <typeparamref name="T"/> that is a clone of the original object, or <see langword="null"/>
         /// if <paramref name="original"/> is <see langword="null"/>.</returns>
+        /// <exception cref="InvalidCastException">The <see cref="ICloneable.Clone"/> implementation returns an object that is not a <typeparamref name="T"/>.</exception>
         public static T CloneAndCast<T>(this T original) where T : class, ICloneable
         {
             return (T)original?.Clone();
@@ -27,7 +31,7 @@ namespace FeatureLoom.Extensions
         /// Modifications to the elements in the returned array do not affect the original array.
         /// Alternatively, you can use <see cref="DeepCloner.TryClone{T}(T, out T)"/> for generic deep cloning of arbitrary object graphs.</remarks>
         /// <typeparam name="T">The type of the elements in the array. Must be a reference type that implements <see cref="ICloneable"/>.</typeparam>
-        /// <param name="originalArray">The array whose elements are to be cloned. Can be null.</param>
+        /// <param name="originalArray">The array whose elements are to be cloned. Can be null. Null elements stay null.</param>
         /// <returns>A new array containing clones of the elements from the original array, or null if <paramref
         /// name="originalArray"/> is null.</returns>
         public static T[] CloneArrayWithElements<T>(this T[] originalArray) where T : class, ICloneable

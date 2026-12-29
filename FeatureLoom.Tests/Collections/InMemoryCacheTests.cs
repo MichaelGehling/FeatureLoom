@@ -150,4 +150,27 @@ public class InMemoryCacheTests
         Assert.True(cache.Contains("high"));
         Assert.True(cache.Contains("new"));
     }
+
+    [Fact]
+    public async Task CleanUp_WhileConcurrentlyAdding_DoesNotThrow()
+    {
+        var settings = new InMemoryCache<int, int>.CacheSettings
+        {
+            targetCacheSizeInByte = 400,
+            cacheSizeMarginInByte = 0
+        };
+        var cache = new InMemoryCache<int, int>(SizeOfInt, settings);
+        for (int i = 0; i < 200; i++) cache.Add(i, i);
+
+        var writer = Task.Run(() =>
+        {
+            for (int i = 0; i < 20000; i++) cache.Add(i % 1000, i);
+        });
+        // Before the snapshot fix, enumerating the live dictionary failed with "Collection was modified".
+        for (int i = 0; i < 50 && !writer.IsCompleted; i++)
+        {
+            await cache.StartCleanUp();
+        }
+        await writer;
+    }
 }

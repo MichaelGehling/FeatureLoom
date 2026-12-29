@@ -2,6 +2,8 @@
 
 A practical guide to the `FeatureLoom.MessageFlow` namespace in `FeatureLoom.Core`.
 
+Status: **Stable**. RPC and TCP endpoints will move into this namespace ([plan](../../plans/core-improvement/04-restructuring.md)).
+
 MessageFlow provides a composable in-process messaging model based on:
 - sources (`IMessageSource`)
 - sinks (`IMessageSink`)
@@ -18,6 +20,8 @@ MessageFlow provides a composable in-process messaging model based on:
 - [Concurrency and Thread-Safe N-to-M Connectability](#concurrency-and-thread-safe-n-to-m-connectability)
 - [Advanced APIs and Helper Usage](#advanced-apis-and-helper-usage)
 - [Why MessageFlow Over Alternatives](#why-messageflow-over-alternatives)
+- [Target Framework Notes](#target-framework-notes)
+- [Related Namespaces](#related-namespaces)
 
 ## Quick Start
 
@@ -707,3 +711,13 @@ Use alternatives when you need:
 - durable cross-process/event-stream guarantees (choose broker/event-stream platforms)
 - pure async queue transport without rich graph/routing semantics (channels may be enough)
 - highly query-driven stream transformations as the central paradigm (Rx may fit better)
+
+## Target Framework Notes
+
+The API and behavior are the same on all target frameworks.
+
+## Related Namespaces
+
+- [Synchronization](../Synchronization/): wait handles (`IAsyncWaitHandle`) implemented by the receivers.
+- [LogStorage](../LogStorage/README.md): `MessageLog<T>` can persist messages to a log, `MessageLogReader<T>` resumes reading from it after a restart.
+- `FeatureLoom.RPC` and `FeatureLoom.TCP`: remote calls and remote messaging over message flows (moving into MessageFlow).

@@ -320,9 +320,10 @@ namespace FeatureLoom.Storages
 
         protected virtual string FilePathToUri(string filePath)
         {
-            if (!filePath.StartsWith(rootDir.FullName) || !filePath.EndsWith(config.fileSuffix)) return null;
             string basePath = rootDir.FullName;
             if (!basePath.EndsWith(validPathSeperator)) basePath += validPathSeperator;
+            // Compare against the root including the trailing separator, so a sibling folder like "root2" is not accepted as inside "root".
+            if (!filePath.StartsWith(basePath) || !filePath.EndsWith(config.fileSuffix)) return null;
             filePath.TryExtract($"{basePath}{{rawUri}}{config.fileSuffix}", out string rawUri);            
             return rawUri.Replace('\\', '/');
         }
@@ -330,7 +331,9 @@ namespace FeatureLoom.Storages
         protected virtual string UriToFilePath(string uri)
         {
             string resultingPath = Path.GetFullPath(Path.Combine(rootDir.FullName, $"{uri}{config.fileSuffix}"));
-            if (config.preventEscapingRootPath && !resultingPath.StartsWith(rootDir.FullName))
+            string basePath = rootDir.FullName;
+            if (!basePath.EndsWith(validPathSeperator)) basePath += validPathSeperator;
+            if (config.preventEscapingRootPath && !resultingPath.StartsWith(basePath))
             {
                 OptLog.WARNING()?.Build($"Resulting path ({resultingPath}) was not inside root path ({rootDir.FullName})");
                 throw new Exception($"Resulting path ({resultingPath}) was not inside root path ({rootDir.FullName})");

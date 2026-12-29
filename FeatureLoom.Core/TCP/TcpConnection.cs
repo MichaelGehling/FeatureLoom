@@ -69,7 +69,7 @@ namespace FeatureLoom.TCP
 
         async Task StartReceiving()
         {
-            while(IsConnected)
+            while(IsConnected && stream != null)
             {
                 try
                 {
@@ -79,6 +79,21 @@ namespace FeatureLoom.TCP
                         if (useConnectionMetaDataForMessages) message.SetMetaData(META_DATA_CONNECTION_KEY, handle);
                         receivedMessageSender.Send(message);
                     }
+                }
+                catch (EndOfStreamException)
+                {
+                    OptLog.INFO()?.Build("TCP connection was closed by the remote side.");
+                    break;
+                }
+                catch (InvalidDataException e)
+                {
+                    // The framing is corrupted, so the following data can't be interpreted anymore.
+                    OptLog.ERROR()?.Build("Received invalid data on TCP connection. Connection will be closed.", e);
+                    break;
+                }
+                catch (OperationCanceledException) when (cts.IsCancellationRequested)
+                {
+                    break;
                 }
                 catch (Exception e)
                 {
@@ -125,7 +140,7 @@ namespace FeatureLoom.TCP
             if (IsConnected) Close();
             writer.Dispose();
             reader.Dispose();
-            stream.Dispose();
+            stream?.Dispose();
             client.Dispose();
         }
     }

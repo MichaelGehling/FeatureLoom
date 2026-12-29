@@ -6,7 +6,7 @@ Goal: store only selected members of a payload type and restore them. First prio
 
 ## Design
 
-- General part: `FeatureLoom.Serialization.SelectiveSerializer<T>`; `SelectiveLogEntryCodec<T>` is only the adapter. Byte format: [FileFormats.md §6.9](../../../FeatureLoom.Core/LogStorage/FileFormats.md).
+- General part: `FeatureLoom.Serialization.SelectiveSerializer<T>`; `SelectiveLogEntryCodec<T>` is only the adapter. Byte format: [FileFormats.md §6.9](../../../FeatureLoom.Core/LogStorage/docs/FileFormats.md).
 - Members are declared with a number, a getter and a setter. Numbers must be 1, 2, 3, ... in order, so a reordered declaration fails at once instead of assigning stored values to the wrong members. `Removed<V>(n)` keeps the number of a member that isn't stored anymore.
 - One header bit per member instead of a tag byte. Default values need no further data.
 - `float` / `double` are stored as decimal numbers if that restores exactly the same bits, otherwise raw.

@@ -171,5 +171,67 @@ namespace FeatureLoom.TCP
 
             client.Stop();
         }
+
+        [Fact]
+        public void StopWithoutConnectionDoesNotThrow()
+        {
+            using var testContext = TestHelper.PrepareTestContext();
+
+            var client = new TcpClientEndpoint(new TcpClientEndpoint.Settings() { port = Interlocked.Increment(ref TcpTests.testPortCounter) }, autoStart: false);
+            client.Stop();
+            Assert.False(client.IsConnected);
+        }
+
+        [Fact]
+        public void BurstOfMessagesIsReceivedCompletelyAndInOrder()
+        {
+            using var testContext = TestHelper.PrepareTestContext();
+
+            int testPort = Interlocked.Increment(ref TcpTests.testPortCounter);
+            var server = new TcpServerEndpoint(new TcpServerEndpoint.Settings() { port = testPort });
+            var client = new TcpClientEndpoint(new TcpClientEndpoint.Settings() { port = testPort });
+            var clientSender = new Sender();
+            var serverReceiver = new QueueReceiver<string>();
+            clientSender.ConnectTo(client);
+            server.ConnectTo(serverReceiver);
+
+            Assert.True(client.ConnectionWaitHandle.Wait(2.Seconds()));
+            Assert.True(server.ConnectionWaitHandle.Wait(2.Seconds()));
+
+            // Many messages sent at once are likely to arrive in shared network chunks, which tests the frame buffering.
+            const int numMessages = 200;
+            for (int i = 0; i < numMessages; i++) clientSender.Send($"Message {i} " + new string('x', i * 7));
+
+            for (int i = 0; i < numMessages; i++)
+            {
+                Assert.True(serverReceiver.TryReceiveAsync(2.Seconds()).WaitFor(out string received), $"Message {i} was not received.");
+                Assert.Equal($"Message {i} " + new string('x', i * 7), received);
+            }
+
+            client.Dispose();
+            server.Dispose();
+        }
+
+        [Fact]
+        public void ServerDetectsClosedClientConnection()
+        {
+            using var testContext = TestHelper.PrepareTestContext();
+
+            int testPort = Interlocked.Increment(ref TcpTests.testPortCounter);
+            var server = new TcpServerEndpoint(new TcpServerEndpoint.Settings() { port = testPort, checkDisconnectionCycleTime = 50.Milliseconds() });
+            var client = new TcpClientEndpoint(new TcpClientEndpoint.Settings() { port = testPort });
+
+            Assert.True(client.ConnectionWaitHandle.Wait(2.Seconds()));
+            Assert.True(server.ConnectionWaitHandle.Wait(2.Seconds()));
+            Assert.Equal(1, server.CountConnectedClients);
+
+            client.Stop();
+
+            var timeout = AppTime.Now + 5.Seconds();
+            while (server.CountConnectedClients > 0 && AppTime.Now < timeout) Thread.Sleep(20);
+            Assert.Equal(0, server.CountConnectedClients);
+
+            server.Dispose();
+        }
     }
 }

@@ -75,8 +75,8 @@ namespace FeatureLoom.Storages
         public async Task<(bool, T)> TryReadAsync<T>(string uri)
         {
             T data = default;
-            await Task.Run(() => TryRead<T>(uri, out data)).ConfiguredAwait();
-            return (true, data);
+            bool success = await Task.Run(() => TryRead<T>(uri, out data)).ConfiguredAwait();
+            return (success, data);
         }
 
         public async Task<(bool, string[])> TryListUrisAsync(string pattern = null)

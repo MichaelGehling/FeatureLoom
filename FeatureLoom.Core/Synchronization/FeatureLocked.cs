@@ -1,5 +1,6 @@
 using FeatureLoom.Helpers;
 using System;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -33,11 +34,24 @@ namespace FeatureLoom.Synchronization
     /// <b>Note:</b> Upgrading and downgrading between read and write lock is only possible when using the handle-based API (see <c>UseReadLocked</c> and <c>UseWriteLocked</c>).
     /// </para>
     /// </summary>
+    /// <remarks>
+    /// Only the <c>UseReentrant*</c>/<c>TryUseReentrant*</c> methods may be nested within each other in the same (async) execution context;
+    /// nesting any other method on the same instance deadlocks (or fails for the try variants), see <see cref="FeatureLock"/> for reentrancy rules.
+    /// Handle-based methods return a <see cref="FeatureLock.LockHandle"/> that must be disposed exactly once to release the lock;
+    /// the returned object must not be used after disposing the handle.
+    /// </remarks>
     /// <typeparam name="T">Reference type to be protected by the lock.</typeparam>
     public class FeatureLocked<T> where T : class
     {
         FeatureLock objLock = new FeatureLock();
-        LazyFactoryValue<T> lazy;
+
+        // The wrapped object. Not a LazyFactoryValue: its implicit conversion works on a copy of the struct,
+        // so the created object was never stored and the factory ran on every access.
+        T obj;
+        // Cleared after the object was created or set.
+        Func<T> lazyFactory;
+        // Serializes the lazy creation, because it may happen under a shared read lock or without any lock (GetUnlocked).
+        MicroValueLock creationLock;
 
         /// <summary>
         /// Initializes a new instance of <see cref="FeatureLocked{T}"/> with the specified object (eager initialization).
@@ -45,19 +59,69 @@ namespace FeatureLoom.Synchronization
         /// <param name="obj">The object to be protected by the lock.</param>
         public FeatureLocked(T obj)
         {
-            this.lazy.ClearFactoryAfterConstruction = true;
-            this.lazy.ThreadSafe = false;
-            this.lazy.SetObj(obj);
+            this.obj = obj;
         }
 
         /// <summary>
         /// Initializes a new instance of <see cref="FeatureLocked{T}"/> with a factory delegate for lazy initialization.
-        /// The wrapped object will be created on first access, under the lock.
         /// </summary>
         /// <param name="lazyFactory">A delegate that creates the object when first needed.</param>
+        /// <remarks>
+        /// The factory is called at most once successfully, on the first access to the object (including <see cref="GetUnlocked"/>).
+        /// Creation is serialized by an internal creation lock, so concurrent first accesses (e.g. multiple readers) get the same instance.
+        /// If the factory throws, the exception is propagated, any lock acquired by the calling method is released and the next access retries.
+        /// If the factory returns <see langword="null"/>, the wrapped object stays <see langword="null"/> and the factory is not called again.
+        /// Calling <see cref="Set"/> before the first access discards the factory.
+        /// </remarks>
+        /// <exception cref="ArgumentNullException"><paramref name="lazyFactory"/> is <see langword="null"/>.</exception>
         public FeatureLocked(Func<T> lazyFactory)
         {
-            this.lazy = new LazyFactoryValue<T>(lazyFactory, threadSafe: false, clearFactoryAfterConstruction: true);
+            this.lazyFactory = lazyFactory ?? throw new ArgumentNullException(nameof(lazyFactory));
+        }
+
+        // Hot path is a single null check; only a missing (or null) object takes the locked slow path.
+        private T Obj
+        {
+            [MethodImpl(MethodImplOptions.AggressiveInlining)]
+            get => obj ?? GetOrCreateObj();
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private T GetOrCreateObj()
+        {
+            creationLock.Enter();
+            try
+            {
+                if (obj == null && lazyFactory != null)
+                {
+                    // If the factory throws, it is kept, so the next access retries.
+                    obj = lazyFactory();
+                    lazyFactory = null;
+                }
+                return obj;
+            }
+            finally
+            {
+                creationLock.Exit();
+            }
+        }
+
+        // For handle-based methods: the caller never receives the handle if the lazy factory throws, so it must be released here.
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        private T ObjOrRelease(FeatureLock.LockHandle handle) => obj ?? GetOrCreateObj(handle);
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private T GetOrCreateObj(FeatureLock.LockHandle handle)
+        {
+            try
+            {
+                return GetOrCreateObj();
+            }
+            catch
+            {
+                handle.Dispose();
+                throw;
+            }
         }
 
         // --- Handle-based Lock Methods ---
@@ -70,7 +134,7 @@ namespace FeatureLoom.Synchronization
         public FeatureLock.LockHandle UseWriteLocked(out T lockedObj)
         {
             var handle = objLock.Lock();
-            lockedObj = this.lazy;
+            lockedObj = ObjOrRelease(handle);
             return handle;
         }
 
@@ -82,7 +146,7 @@ namespace FeatureLoom.Synchronization
         public FeatureLock.LockHandle UseReadLocked(out T readLockedObj)
         {
             var handle = objLock.LockReadOnly();
-            readLockedObj = this.lazy;
+            readLockedObj = ObjOrRelease(handle);
             return handle;
         }
 
@@ -93,7 +157,7 @@ namespace FeatureLoom.Synchronization
         public async Task<(FeatureLock.LockHandle Handle, T LockedObj)> UseWriteLockedAsync()
         {
             var handle = await objLock.LockAsync().ConfiguredAwait();
-            return (handle, this.lazy);
+            return (handle, ObjOrRelease(handle));
         }
 
         /// <summary>
@@ -103,7 +167,7 @@ namespace FeatureLoom.Synchronization
         public async Task<(FeatureLock.LockHandle Handle, T LockedObj)> UseReadLockedAsync()
         {
             var handle = await objLock.LockReadOnlyAsync().ConfiguredAwait();
-            return (handle, this.lazy);
+            return (handle, ObjOrRelease(handle));
         }
 
         // --- Try-based Lock Methods (immediate) ---
@@ -118,7 +182,7 @@ namespace FeatureLoom.Synchronization
         {
             if (objLock.TryLock(out handle))
             {
-                lockedObj = this.lazy;
+                lockedObj = ObjOrRelease(handle);
                 return true;
             }
             lockedObj = null;
@@ -135,7 +199,7 @@ namespace FeatureLoom.Synchronization
         {
             if (objLock.TryLockReadOnly(out handle))
             {
-                readLockedObj = this.lazy;
+                readLockedObj = ObjOrRelease(handle);
                 return true;
             }
             readLockedObj = null;
@@ -155,7 +219,7 @@ namespace FeatureLoom.Synchronization
         {
             if (objLock.TryLock(timeout, out handle))
             {
-                lockedObj = this.lazy;
+                lockedObj = ObjOrRelease(handle);
                 return true;
             }
             lockedObj = null;
@@ -173,7 +237,7 @@ namespace FeatureLoom.Synchronization
         {
             if (objLock.TryLockReadOnly(timeout, out handle))
             {
-                readLockedObj = this.lazy;
+                readLockedObj = ObjOrRelease(handle);
                 return true;
             }
             readLockedObj = null;
@@ -192,7 +256,7 @@ namespace FeatureLoom.Synchronization
             var attempt = await objLock.TryLockAsync(timeout).ConfiguredAwait();
             if (attempt.Succeeded(out var handle))
             {
-                return (true, handle, this.lazy);
+                return (true, handle, ObjOrRelease(handle));
             }
             return (false, default, null);
         }
@@ -207,7 +271,7 @@ namespace FeatureLoom.Synchronization
             var attempt = await objLock.TryLockReadOnlyAsync(timeout).ConfiguredAwait();
             if (attempt.Succeeded(out var handle))
             {
-                return (true, handle, this.lazy);
+                return (true, handle, ObjOrRelease(handle));
             }
             return (false, default, null);
         }
@@ -217,20 +281,32 @@ namespace FeatureLoom.Synchronization
         /// <summary>
         /// Sets the wrapped object under a write lock.
         /// </summary>
-        /// <param name="obj">The new object to set.</param>
+        /// <param name="obj">The new object to set. May be <see langword="null"/>.</param>
+        /// <remarks>
+        /// Blocks until the write lock is acquired. A pending lazy factory is discarded.
+        /// Not reentrant: calling it while the current context holds a lock of this instance deadlocks.
+        /// </remarks>
         public void Set(T obj)
         {
             using (objLock.Lock())
             {
-                this.lazy.SetObj(obj);
+                // Under the creation lock, so a concurrent lazy creation via GetUnlocked cannot overwrite the new object.
+                creationLock.Enter();
+                this.obj = obj;
+                lazyFactory = null;
+                creationLock.Exit();
             }
         }
 
         /// <summary>
         /// Gets the wrapped object without acquiring any lock.
         /// </summary>
-        /// <returns>The wrapped object.</returns>
-        public T GetUnlocked() => lazy;
+        /// <returns>The wrapped object (may be <see langword="null"/>).</returns>
+        /// <remarks>
+        /// Accessing the object without lock is not thread-safe if other threads modify it.
+        /// If the object was not created yet, the lazy factory is invoked (serialized by the internal creation lock, but without the <see cref="FeatureLock"/>).
+        /// </remarks>
+        public T GetUnlocked() => Obj;
 
         // --- Delegate-based Lock Methods (no upgradability) ---
 
@@ -242,7 +318,7 @@ namespace FeatureLoom.Synchronization
         {
             using (objLock.Lock())
             {
-                action(lazy);
+                action(Obj);
             }
         }
 
@@ -256,7 +332,7 @@ namespace FeatureLoom.Synchronization
         {
             using (objLock.Lock())
             {
-                return func(lazy);
+                return func(Obj);
             }
         }
 
@@ -268,7 +344,7 @@ namespace FeatureLoom.Synchronization
         {
             using (objLock.LockReadOnly())
             {
-                action(lazy);
+                action(Obj);
             }
         }
 
@@ -282,7 +358,7 @@ namespace FeatureLoom.Synchronization
         {
             using (objLock.LockReadOnly())
             {
-                return func(lazy);
+                return func(Obj);
             }
         }
 
@@ -294,7 +370,7 @@ namespace FeatureLoom.Synchronization
         {
             using (objLock.LockReentrantReadOnly())
             {
-                action(lazy);
+                action(Obj);
             }
         }
 
@@ -308,7 +384,7 @@ namespace FeatureLoom.Synchronization
         {
             using (objLock.LockReentrantReadOnly())
             {
-                return func(lazy);
+                return func(Obj);
             }
         }
 
@@ -320,7 +396,7 @@ namespace FeatureLoom.Synchronization
         {
             using (objLock.LockReentrant())
             {
-                action(lazy);
+                action(Obj);
             }
         }
 
@@ -334,7 +410,7 @@ namespace FeatureLoom.Synchronization
         {
             using (objLock.LockReentrant())
             {
-                return func(lazy);
+                return func(Obj);
             }
         }
 
@@ -349,7 +425,7 @@ namespace FeatureLoom.Synchronization
         {
             if (objLock.TryLock(out var handle))
             {
-                using (handle) action(lazy);
+                using (handle) action(Obj);
                 return true;
             }
             return false;
@@ -366,7 +442,7 @@ namespace FeatureLoom.Synchronization
         {
             if (objLock.TryLock(out var handle))
             {
-                using (handle) result = func(lazy);
+                using (handle) result = func(Obj);
                 return true;
             }
             result = default;
@@ -382,7 +458,7 @@ namespace FeatureLoom.Synchronization
         {
             if (objLock.TryLockReadOnly(out var handle))
             {
-                using (handle) action(lazy);
+                using (handle) action(Obj);
                 return true;
             }
             return false;
@@ -399,7 +475,7 @@ namespace FeatureLoom.Synchronization
         {
             if (objLock.TryLockReadOnly(out var handle))
             {
-                using (handle) result = func(lazy);
+                using (handle) result = func(Obj);
                 return true;
             }
             result = default;
@@ -415,7 +491,7 @@ namespace FeatureLoom.Synchronization
         {
             if (objLock.TryLockReentrantReadOnly(out var handle))
             {
-                using (handle) action(lazy);
+                using (handle) action(Obj);
                 return true;
             }
             return false;
@@ -432,7 +508,7 @@ namespace FeatureLoom.Synchronization
         {
             if (objLock.TryLockReentrantReadOnly(out var handle))
             {
-                using (handle) result = func(lazy);
+                using (handle) result = func(Obj);
                 return true;
             }
             result = default;
@@ -448,7 +524,7 @@ namespace FeatureLoom.Synchronization
         {
             if (objLock.TryLockReentrant(out var handle))
             {
-                using (handle) action(lazy);
+                using (handle) action(Obj);
                 return true;
             }
             return false;
@@ -465,7 +541,7 @@ namespace FeatureLoom.Synchronization
         {
             if (objLock.TryLockReentrant(out var handle))
             {
-                using (handle) result = func(lazy);
+                using (handle) result = func(Obj);
                 return true;
             }
             result = default;
@@ -484,7 +560,7 @@ namespace FeatureLoom.Synchronization
         {
             if (objLock.TryLock(timeout, out var handle))
             {
-                using (handle) action(lazy);
+                using (handle) action(Obj);
                 return true;
             }
             return false;
@@ -502,7 +578,7 @@ namespace FeatureLoom.Synchronization
         {
             if (objLock.TryLock(timeout, out var handle))
             {
-                using (handle) result = func(lazy);
+                using (handle) result = func(Obj);
                 return true;
             }
             result = default;
@@ -519,7 +595,7 @@ namespace FeatureLoom.Synchronization
         {
             if (objLock.TryLockReadOnly(timeout, out var handle))
             {
-                using (handle) action(lazy);
+                using (handle) action(Obj);
                 return true;
             }
             return false;
@@ -537,7 +613,7 @@ namespace FeatureLoom.Synchronization
         {
             if (objLock.TryLockReadOnly(timeout, out var handle))
             {
-                using (handle) result = func(lazy);
+                using (handle) result = func(Obj);
                 return true;
             }
             result = default;
@@ -554,7 +630,7 @@ namespace FeatureLoom.Synchronization
         {
             if (objLock.TryLockReentrantReadOnly(timeout, out var handle))
             {
-                using (handle) action(lazy);
+                using (handle) action(Obj);
                 return true;
             }
             return false;
@@ -572,7 +648,7 @@ namespace FeatureLoom.Synchronization
         {
             if (objLock.TryLockReentrantReadOnly(timeout, out var handle))
             {
-                using (handle) result = func(lazy);
+                using (handle) result = func(Obj);
                 return true;
             }
             result = default;
@@ -589,7 +665,7 @@ namespace FeatureLoom.Synchronization
         {
             if (objLock.TryLockReentrant(timeout, out var handle))
             {
-                using (handle) action(lazy);
+                using (handle) action(Obj);
                 return true;
             }
             return false;
@@ -607,7 +683,7 @@ namespace FeatureLoom.Synchronization
         {
             if (objLock.TryLockReentrant(timeout, out var handle))
             {
-                using (handle) result = func(lazy);
+                using (handle) result = func(Obj);
                 return true;
             }
             result = default;
@@ -627,7 +703,7 @@ namespace FeatureLoom.Synchronization
             var attempt = await objLock.TryLockAsync(timeout).ConfiguredAwait();
             if (attempt.Succeeded(out var handle))
             {
-                using (handle) await action(lazy).ConfiguredAwait();
+                using (handle) await action(Obj).ConfiguredAwait();
                 return true;
             }
             return false;
@@ -645,7 +721,7 @@ namespace FeatureLoom.Synchronization
             var attempt = await objLock.TryLockAsync(timeout).ConfiguredAwait();
             if (attempt.Succeeded(out var handle))
             {
-                using (handle) return (true, await func(lazy).ConfiguredAwait());
+                using (handle) return (true, await func(Obj).ConfiguredAwait());
             }
             return (false, default);
         }
@@ -661,7 +737,7 @@ namespace FeatureLoom.Synchronization
             var attempt = await objLock.TryLockReadOnlyAsync(timeout).ConfiguredAwait();
             if (attempt.Succeeded(out var handle))
             {
-                using (handle) await action(lazy).ConfiguredAwait();
+                using (handle) await action(Obj).ConfiguredAwait();
                 return true;
             }
             return false;
@@ -679,7 +755,7 @@ namespace FeatureLoom.Synchronization
             var attempt = await objLock.TryLockReadOnlyAsync(timeout).ConfiguredAwait();
             if (attempt.Succeeded(out var handle))
             {
-                using (handle) return (true, await func(lazy).ConfiguredAwait());
+                using (handle) return (true, await func(Obj).ConfiguredAwait());
             }
             return (false, default);
         }
@@ -695,7 +771,7 @@ namespace FeatureLoom.Synchronization
             var attempt = await objLock.TryLockReentrantReadOnlyAsync(timeout).ConfiguredAwait();
             if (attempt.Succeeded(out var handle))
             {
-                using (handle) await action(lazy).ConfiguredAwait();
+                using (handle) await action(Obj).ConfiguredAwait();
                 return true;
             }
             return false;
@@ -713,7 +789,7 @@ namespace FeatureLoom.Synchronization
             var attempt = await objLock.TryLockReentrantReadOnlyAsync(timeout).ConfiguredAwait();
             if (attempt.Succeeded(out var handle))
             {
-                using (handle) return (true, await func(lazy).ConfiguredAwait());
+                using (handle) return (true, await func(Obj).ConfiguredAwait());
             }
             return (false, default);
         }
@@ -729,7 +805,7 @@ namespace FeatureLoom.Synchronization
             var attempt = await objLock.TryLockReentrantAsync(timeout).ConfiguredAwait();
             if (attempt.Succeeded(out var handle))
             {
-                using (handle) await action(lazy).ConfiguredAwait();
+                using (handle) await action(Obj).ConfiguredAwait();
                 return true;
             }
             return false;
@@ -747,7 +823,7 @@ namespace FeatureLoom.Synchronization
             var attempt = await objLock.TryLockReentrantAsync(timeout).ConfiguredAwait();
             if (attempt.Succeeded(out var handle))
             {
-                using (handle) return (true, await func(lazy).ConfiguredAwait());
+                using (handle) return (true, await func(Obj).ConfiguredAwait());
             }
             return (false, default);
         }
@@ -762,7 +838,7 @@ namespace FeatureLoom.Synchronization
         {
             using (await objLock.LockAsync().ConfiguredAwait())
             {
-                await action(lazy).ConfiguredAwait();
+                await action(Obj).ConfiguredAwait();
             }
         }
 
@@ -776,7 +852,7 @@ namespace FeatureLoom.Synchronization
         {
             using (await objLock.LockAsync().ConfiguredAwait())
             {
-                return await func(lazy).ConfiguredAwait();
+                return await func(Obj).ConfiguredAwait();
             }
         }
 
@@ -788,7 +864,7 @@ namespace FeatureLoom.Synchronization
         {
             using (await objLock.LockReadOnlyAsync().ConfiguredAwait())
             {
-                await action(lazy).ConfiguredAwait();
+                await action(Obj).ConfiguredAwait();
             }
         }
 
@@ -802,7 +878,7 @@ namespace FeatureLoom.Synchronization
         {
             using (await objLock.LockReadOnlyAsync().ConfiguredAwait())
             {
-                return await func(lazy).ConfiguredAwait();
+                return await func(Obj).ConfiguredAwait();
             }
         }
 
@@ -814,7 +890,7 @@ namespace FeatureLoom.Synchronization
         {
             using (await objLock.LockAsync().ConfiguredAwait())
             {
-                await action(lazy).ConfiguredAwait();
+                await action(Obj).ConfiguredAwait();
             }
         }
 
@@ -828,7 +904,7 @@ namespace FeatureLoom.Synchronization
         {
             using (await objLock.LockAsync().ConfiguredAwait())
             {
-                return await func(lazy).ConfiguredAwait();
+                return await func(Obj).ConfiguredAwait();
             }
         }
 
@@ -840,7 +916,7 @@ namespace FeatureLoom.Synchronization
         {
             using (await objLock.LockReentrantReadOnlyAsync().ConfiguredAwait())
             {
-                await action(lazy).ConfiguredAwait();
+                await action(Obj).ConfiguredAwait();
             }
         }
 
@@ -854,7 +930,7 @@ namespace FeatureLoom.Synchronization
         {
             using (await objLock.LockReentrantReadOnlyAsync().ConfiguredAwait())
             {
-                return await func(lazy).ConfiguredAwait();
+                return await func(Obj).ConfiguredAwait();
             }
         }
 
@@ -866,7 +942,7 @@ namespace FeatureLoom.Synchronization
         {
             using (await objLock.LockReentrantAsync().ConfiguredAwait())
             {
-                await action(lazy).ConfiguredAwait();
+                await action(Obj).ConfiguredAwait();
             }
         }
 
@@ -880,7 +956,7 @@ namespace FeatureLoom.Synchronization
         {
             using (await objLock.LockReentrantAsync().ConfiguredAwait())
             {
-                return await func(lazy).ConfiguredAwait();
+                return await func(Obj).ConfiguredAwait();
             }
         }
 

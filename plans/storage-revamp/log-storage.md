@@ -33,7 +33,7 @@ Embedded, file-based append-only log: segment files with framed records plus a f
 | [24-selective-codec.md](log-storage/24-selective-codec.md) | Sub-plan (done): compact binary codec for selected members of a payload type, JSON for unsupported member types |
 | [25-text-framing.md](log-storage/25-text-framing.md) | Sub-plan (done): `Text` record framing, one readable line per record |
 | [README.md](../../FeatureLoom.Core/LogStorage/README.md) | User guide (kept next to the code; its examples run in `LogStorageGuideTests`) |
-| [FileFormats.md](../../FeatureLoom.Core/LogStorage/FileFormats.md) | Reference: byte-level specification of all files of a log folder (kept next to the code) |
+| [FileFormats.md](../../FeatureLoom.Core/LogStorage/docs/FileFormats.md) | Reference: byte-level specification of all files of a log folder (kept next to the code) |
 
 ## Steps and status
 Status: ✅ done, 🟡 partly done, ⬜ open.

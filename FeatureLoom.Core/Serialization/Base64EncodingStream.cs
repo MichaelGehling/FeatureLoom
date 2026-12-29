@@ -5,6 +5,11 @@ using System.Text;
 
 namespace FeatureLoom.Serialization;
 
+/// <summary>
+/// A write-only stream that Base64-encodes all written bytes into an underlying stream.
+/// <see cref="Flush"/> only writes complete quartets; the final (padded) quartet is written by
+/// <see cref="FlushFinalBlock"/> or when the stream is disposed.
+/// </summary>
 public class Base64EncodingStream : Stream
 {
     private readonly Stream _outputStream;
@@ -16,12 +21,21 @@ public class Base64EncodingStream : Stream
 
     private bool _propagateFlush;
     private bool _propagateDispose;
+    private bool _disposed;
 
     private static readonly byte[] Base64Chars = System.Text.Encoding.ASCII.GetBytes("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/");
 
+    /// <summary>
+    /// Creates an encoding stream.
+    /// </summary>
+    /// <param name="outputStream">The stream receiving the Base64 text.</param>
+    /// <param name="bufferSize">The size of the internal output buffer (minimum 4).</param>
+    /// <param name="propagateFlush">If true, flushing this stream also flushes <paramref name="outputStream"/>.</param>
+    /// <param name="propagateDispose">If true, disposing this stream also disposes <paramref name="outputStream"/>.</param>
     public Base64EncodingStream(Stream outputStream, int bufferSize = 4096, bool propagateFlush = true, bool propagateDispose = true)
     {
         _outputStream = outputStream ?? throw new ArgumentNullException(nameof(outputStream));
+        if (bufferSize < 4) bufferSize = 4;
         _outputBuffer = new byte[bufferSize];
         _propagateFlush = propagateFlush;
         _propagateDispose = propagateDispose;
@@ -70,8 +84,8 @@ public class Base64EncodingStream : Stream
 
     private void WriteBufferedBytesToBase64()
     {
-        // If the output buffer is full, write it to the underlying stream
-        if (_outputBufferIndex + 4 >= _outputBuffer.Length)
+        // If the output buffer can't take another quartet, write it to the underlying stream
+        if (_outputBufferIndex + 4 > _outputBuffer.Length)
         {
             _outputStream.Write(_outputBuffer, 0, _outputBufferIndex);
             _outputBufferIndex = 0;
@@ -90,8 +104,8 @@ public class Base64EncodingStream : Stream
 
     private void WriteRemainingBufferedBytesToBase64()
     {
-        // If the output buffer is full, write it to the underlying stream
-        if (_outputBufferIndex + 4 >= _outputBuffer.Length)
+        // If the output buffer can't take another quartet, write it to the underlying stream
+        if (_outputBufferIndex + 4 > _outputBuffer.Length)
         {
             _outputStream.Write(_outputBuffer, 0, _outputBufferIndex);
             _outputBufferIndex = 0;
@@ -108,8 +122,26 @@ public class Base64EncodingStream : Stream
         _outputBuffer[_outputBufferIndex++] = _inputBufferIndex > 2 ? Base64Chars[bufferValue & 0x3F] : (byte)'=';
     }
 
-    // Flush the buffer and ensure all Base64 data is written
+    /// <summary>
+    /// Writes all complete quartets to the underlying stream. Up to two pending input bytes stay buffered,
+    /// because padding them now would corrupt the output if more data follows. Use <see cref="FlushFinalBlock"/> to finish the output.
+    /// </summary>
     public override void Flush()
+    {
+        if (_outputBufferIndex > 0)
+        {
+            _outputStream.Write(_outputBuffer, 0, _outputBufferIndex);
+            _outputBufferIndex = 0;
+        }
+
+        if (_propagateFlush) _outputStream.Flush();
+    }
+
+    /// <summary>
+    /// Encodes the pending input bytes including padding and flushes. Call it after the last write;
+    /// further writes would start a new Base64 block. Disposing the stream calls it automatically.
+    /// </summary>
+    public void FlushFinalBlock()
     {
         if (_inputBufferIndex > 0)
         {
@@ -118,14 +150,7 @@ public class Base64EncodingStream : Stream
             _inputBufferIndex = 0;
         }
 
-        if (_outputBufferIndex > 0)
-        {
-            // Write any remaining Base64 data in the output buffer
-            _outputStream.Write(_outputBuffer, 0, _outputBufferIndex);
-            _outputBufferIndex = 0;
-        }
-
-        if (_propagateFlush) _outputStream.Flush();
+        Flush();
     }
 
     // This stream only supports writing, not reading
@@ -146,9 +171,10 @@ public class Base64EncodingStream : Stream
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing)
+        if (disposing && !_disposed)
         {
-            Flush(); // Ensure any remaining data is flushed
+            _disposed = true;
+            FlushFinalBlock(); // Ensure any remaining data is written including padding
             if (_propagateDispose) _outputStream.Dispose();
         }
         base.Dispose(disposing);

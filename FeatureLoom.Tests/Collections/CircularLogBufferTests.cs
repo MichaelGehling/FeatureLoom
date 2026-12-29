@@ -246,5 +246,47 @@ namespace FeatureLoom.Collections
             }
             Assert.Equal(last, first + items.Length);
         }
+
+        [Fact]
+        public void Constructor_RejectsBufferSizeBelowOne()
+        {
+            Assert.Throws<ArgumentOutOfRangeException>(() => new CircularLogBuffer<int>(0));
+            Assert.Throws<ArgumentOutOfRangeException>(() => new CircularLogBuffer<int>(-1));
+        }
+
+        [Fact]
+        public void GetAllAvailable_NegativeMaxItems_ReturnsEmpty()
+        {
+            var buf = new CircularLogBuffer<int>(4);
+            buf.Add(1);
+            buf.Add(2);
+
+            var result = buf.GetAllAvailable(0, -5, out _, out _);
+
+            Assert.Empty(result);
+        }
+
+        [Fact]
+        public async Task WaitForIdAsync_WithConcurrentProducer_CompletesForEveryId()
+        {
+            var buf = new CircularLogBuffer<int>(16);
+            const int count = 2000;
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+
+            var consumer = Task.Run(async () =>
+            {
+                for (long id = 0; id < count; id++)
+                {
+                    await buf.WaitForIdAsync(id, cts.Token);
+                }
+            });
+            var producer = Task.Run(() =>
+            {
+                for (int i = 0; i < count; i++) buf.Add(i);
+            });
+
+            await Task.WhenAll(consumer, producer);
+            Assert.Equal(count - 1, buf.LatestId);
+        }
     }
 }

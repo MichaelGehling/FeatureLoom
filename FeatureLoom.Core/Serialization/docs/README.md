@@ -1,7 +1,7 @@
 # FeatureLoom JSON
 
 `FeatureLoom.Serialization.JsonSerializer` and `JsonDeserializer`: a fast, highly configurable JSON
-serializer/deserializer for .NET Framework 4.8, .NET Standard 2.0/2.1, .NET 8 and .NET 10.
+serializer/deserializer for .NET Framework 4.8, .NET Standard 2.0/2.1 and .NET 8 or newer.
 
 This documentation is a manual, a feature showcase and a migration guide in one. Every topic page
 follows the same layout:

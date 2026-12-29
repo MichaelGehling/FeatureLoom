@@ -110,5 +110,11 @@ public struct LazyFactoryValue<T> where T : class
     /// <summary>
     /// Implicitly converts the <see cref="LazyFactoryValue{T}"/> to its underlying value.
     /// </summary>
+    /// <remarks>
+    /// <b>Struct-copy pitfall:</b> The conversion receives a copy of the struct. If the value was not created yet,
+    /// the factory runs on that copy and the created value is <b>not</b> stored in the original instance, so every
+    /// conversion before the first <see cref="Obj"/> access creates a new value.
+    /// Access <see cref="Obj"/> on the field instead when lazy creation is expected.
+    /// </remarks>
     public static implicit operator T(LazyFactoryValue<T> lazy) => lazy.Obj;
 }

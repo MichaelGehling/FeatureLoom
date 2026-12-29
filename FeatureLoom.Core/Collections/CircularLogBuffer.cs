@@ -26,10 +26,12 @@ public sealed class CircularLogBuffer<T> : ILogBuffer<T>
     /// <summary>
     /// Initializes a new instance of the CircularLogBuffer class.
     /// </summary>
-    /// <param name="bufferSize">The maximum number of items the buffer can hold.</param>
+    /// <param name="bufferSize">The maximum number of items the buffer can hold. Must be at least 1.</param>
     /// <param name="threadSafe">Whether to enable thread safety (default: true).</param>
+    /// <exception cref="ArgumentOutOfRangeException">Thrown if <paramref name="bufferSize"/> is less than 1.</exception>
     public CircularLogBuffer(int bufferSize, bool threadSafe = true)
     {
+        if (bufferSize < 1) throw new ArgumentOutOfRangeException(nameof(bufferSize), "The buffer size must be at least 1.");
         buffer = new T[bufferSize];
         this.threadSafe = threadSafe;        
     }
@@ -219,8 +221,8 @@ public sealed class CircularLogBuffer<T> : ILogBuffer<T>
     /// Gets all available items starting from a requested ID.
     /// </summary>
     /// <param name="firstRequestedId">The first requested ID.</param>
-    /// <param name="firstProvidedId">The first ID actually provided.</param>
-    /// <param name="lastProvidedId">The last ID actually provided.</param>
+    /// <param name="firstProvidedId">The first ID actually provided, or -1 if nothing is provided.</param>
+    /// <param name="lastProvidedId">The exclusive end: the ID following the last provided item, which is the ID to request next. -1 if nothing is provided.</param>
     /// <returns>An array of available items.</returns>
     public T[] GetAllAvailable(long firstRequestedId, out long firstProvidedId, out long lastProvidedId) => GetAllAvailable(firstRequestedId, buffer.Length, out firstProvidedId, out lastProvidedId);
 
@@ -228,9 +230,9 @@ public sealed class CircularLogBuffer<T> : ILogBuffer<T>
     /// Gets up to a maximum number of available items starting from a requested ID.
     /// </summary>
     /// <param name="firstRequestedId">The first requested ID.</param>
-    /// <param name="maxItems">The maximum number of items to return.</param>
-    /// <param name="firstProvidedId">The first ID actually provided.</param>
-    /// <param name="lastProvidedId">The last ID actually provided.</param>
+    /// <param name="maxItems">The maximum number of items to return. Negative values are treated as 0.</param>
+    /// <param name="firstProvidedId">The first ID actually provided, or -1 if nothing is provided.</param>
+    /// <param name="lastProvidedId">The exclusive end: the ID following the last provided item, which is the ID to request next. -1 if nothing is provided.</param>
     /// <returns>An array of available items.</returns>
     public T[] GetAllAvailable(long firstRequestedId, int maxItems, out long firstProvidedId, out long lastProvidedId)
     {
@@ -254,7 +256,7 @@ public sealed class CircularLogBuffer<T> : ILogBuffer<T>
             firstProvidedId = firstRequestedId < OldestAvailableId ? OldestAvailableId : firstRequestedId;
 
             int availableFromFirst = (int)(counter - firstProvidedId);
-            int numberToCopy = availableFromFirst.ClampHigh(maxItems).ClampHigh(CurrentSize);
+            int numberToCopy = availableFromFirst.ClampHigh(maxItems).ClampHigh(CurrentSize).ClampLow(0);
             lastProvidedId = firstProvidedId + numberToCopy;
 
             int skipCount = (int)(firstProvidedId - OldestAvailableId);
@@ -278,7 +280,10 @@ public sealed class CircularLogBuffer<T> : ILogBuffer<T>
     {
         while (number > LatestId && !ct.IsCancellationRequested)
         {
-            if (!myLock.IsLocked) await newEntryEvent.Obj.WaitAsync(ct).ConfiguredAwait();
+            // Register the waiter before re-checking, so an item added in between can't be missed.
+            var waitTask = newEntryEvent.Obj.WaitAsync(ct);
+            if (number <= LatestId) break;
+            await waitTask.ConfiguredAwait();
         }
     }
 

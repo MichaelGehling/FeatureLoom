@@ -1,35 +1,113 @@
 # FeatureLoom
 ![FeatureLoom Image](https://raw.githubusercontent.com/MichaelGehling/FeatureLoom/master/Resources/FeatureLoom_256.png)
 
-FeatureLoom is a C# development framework that focuses on a lean development and efficient code:
-- FeatureLoom speeds-up development by simplification while offering opt-in for a high level of control
-- FeatureLoom promotes modular and extensible code by introducing means to easily decouple components with asynchronous communication
-- FeatureLoom strives for high performance and a small memory footprint
-- FeatureLoom equally supports synchronous and asynchronous programming to allow the right approach at the right time
+FeatureLoom is a C# library for lean, decoupled and fast application code: local messaging, JSON serialization, an embedded log storage, synchronization primitives and many helpers.
 
-FeatureLoom comprises the following functional facets:
-* *Communication:*
-  * **MessageFlow**: A very lean local messaging concept consisting of senders, receivers, functional connectors and endpoints that allow synchronous and asyncronous messaging. *[FeatureLoom.Core]*
-  * **RPC**: Allows remote procedure calls via MessageFlow connections. Beside normal calls with result response, it is also possible to "fire-and-forget" or even to address multiple targets including receival of multiple return values. *[FeatureLoom.Core]*
-  * **TCP**: MessageFlow endpoints allowing remote messaging via TCP servers and clients. *[FeatureLoom.Core]*
-  * **Web**: A Kestrel based webserver that can be used to define web endpoints. Also contains MessageFlow endpoints and REST interface for Storage Interface. *[FeatureLoom]*
-  * **Diagnostics**: Helpers and MessageFlow elements to support testing and to allow runtime statistics of MessageFlow connections. *[FeatureLoom.Core]*
+Design principles:
+- **Lean:** simple defaults, opt-in control. `FeatureLoom.Core` has no external dependencies.
+- **Fast:** low allocations, hot paths are benchmarked.
+- **Sync and async:** most APIs offer both, so each caller can choose.
 
-* *Logic:*
-  * **Extensions**: A large number of various extension methods to simplify and speed-up implementations. *[FeatureLoom.Core]*
-  * **Helpers**: A collection of small helpers (e.g. AsyncOut, LazyValue, UsingHelper, GenericComparer) up to powerful tools (e.g. UndoRedo, Factory, ServiceContext). *[FeatureLoom.Core]*
-  * **Workflows**: Create highly efficient and performant executable state machines via a very powerful builder pattern. Can be executed in synchronous and asynchronous contexts and also allow for step-by-step execution. *[FeatureLoom.Core]*
-  * **Supervision**: Service allowing to register supervision jobs that are cyclically executed with individual cycle times in a shared thread. *[FeatureLoom.Core]*
-  * **Synchronization**: Several synchronization features, including extremly performant locks (FeatureLock, MicroValueLock), async features (e.g. AsyncWaitHandle, AsyncManualResetEvent and shared data helpers *[FeatureLoom.Core]*
-  * **Time**: A time service (AppTime), extensions to nicely write time values (e.g. 42.Seconds()) and some time measurement helpers (TimeKeeper, TimerFrame) *[FeatureLoom.Core]*
+> Status: pre-release (`alpha`). Most namespaces are stable and well tested; some are being reworked (see the [namespace map](#namespace-map)).
 
-* *Data:*  
-  * **Storage**: A generic storage service interface that allows reading and writing objects (identified by URIs) and even allows for change subscriptions with URI filters. Also includes some concrete implementations (TextFileStorage, MemoryStorage, CertificateStorageReader) *[FeatureLoom.Core]*  
-  * **LogStorage**: An embedded, file-based append-only log for objects of any type with fast queries by time, flags and custom fields, compression, retention and crash recovery ([guide](FeatureLoom.Core/LogStorage/README.md)) *[FeatureLoom.Core]*
-  * **MetaData**: A service interface that allows attaching any kind of meta data to any existing object without changing it. An object handle allows to identify registered objects from outside (e.g. for logging context) *[FeatureLoom.Core]*
-  * **Logging**: A Logging service interface that can be extended via MessageFlow. Includes different loggers (FileLogger, ConsoleLogger, InMemoryLogger) *[FeatureLoom.Core]*
-  * **Collections**: A few additional collections (CountingRingBuffer, InMemoryCache, PriorityQueue) *[FeatureLoom.Core]*
-  * **Serialization**: Currently just JSON support (based on Newtonsoft.Json). This will be changed to a more generic serialization concept in the future. *[FeatureLoom.Core]*
+## Contents
+- [Packages and target frameworks](#packages-and-target-frameworks)
+- [Installation](#installation)
+- [Five-minute tour](#five-minute-tour)
+- [Namespace map](#namespace-map)
+- [Performance](#performance)
+- [Building and testing](#building-and-testing)
+- [License](#license)
 
-* *UI:*
-  * **Forms**: Several Helpers for Windows Forms and some Controls (Logging Window, Property Control) *[FeatureLoom.Forms]* 
+## Packages and target frameworks
+| Package | Content | Target frameworks |
+|---|---|---|
+| `FeatureLoom.Core` | Everything without external dependencies (all namespaces below) | net11.0, net8.0, netstandard2.1, netstandard2.0 (incl. .NET Framework 4.8) |
+| `FeatureLoom.Web` | Kestrel-based web server, web endpoints, security (users, sessions, identities). A redesign based on ASP.NET minimal APIs is planned | netstandard2.1, netstandard2.0 |
+| `FeatureLoom` | Bundle of `FeatureLoom.Core` and `FeatureLoom.Web` | netstandard2.1, netstandard2.0 |
+| `FeatureLoom.Forms` | Windows Forms helpers and controls (logging window, property control) | .NET Framework 4.8 |
+| `FeatureLoom.Deprecated` | Old components kept for existing users | netstandard2.1, netstandard2.0 |
+
+Modern .NET (net8/net11, netstandard2.1) is the main focus; netstandard2.0 stays compatible. Features that need .NET 11 APIs (e.g. the Zstd codec of LogStorage) exist only in the net11.0 build.
+
+## Installation
+```
+dotnet add package FeatureLoom.Core --prerelease
+```
+The package contains the XML documentation of all APIs, which IDEs and AI coding assistants use directly.
+
+## Five-minute tour
+**MessageFlow** – connect senders, connectors and receivers ([manual](FeatureLoom.Core/MessageFlow/README.md)):
+```csharp
+var sender = new Sender<string>();
+var receiver = new QueueReceiver<string>();
+sender.ConnectTo(receiver);
+
+sender.Send("System started");
+if (receiver.TryReceive(out string message)) Console.WriteLine(message);
+```
+
+**JSON** – fast serializer and deserializer ([manual](FeatureLoom.Core/Serialization/docs/README.md)):
+```csharp
+var serializer = new JsonSerializer();
+var deserializer = new JsonDeserializer();
+
+string json = serializer.Serialize(order);
+if (deserializer.TryDeserialize(json, out Order copy)) { /* ... */ }
+```
+
+**LogStorage** – embedded append-only log with queries ([manual](FeatureLoom.Core/LogStorage/README.md)):
+```csharp
+using var writer = new LogWriter("logs/machines");
+writer.Append(new MachineEvent { Machine = "press-1", Text = "started" });
+
+using var reader = new LogReader("logs/machines");
+foreach (var entry in await reader.QueryAsync<MachineEvent>()) Console.WriteLine(entry.Payload.Text);
+```
+
+**Synchronization** – lightweight locks, sync and async:
+```csharp
+var microLock = new MicroLock();
+using (microLock.Lock()) { /* short critical section */ }
+
+var featureLock = new FeatureLock();
+using (await featureLock.LockAsync()) { /* may await inside */ }
+```
+
+**Services** – simple service locator with automatic creation:
+```csharp
+Service<Settings>.Instance.Timeout = 5.Seconds();
+```
+
+## Namespace map
+All namespaces are part of `FeatureLoom.Core` and start with `FeatureLoom.`.
+Status: **Stable** = ready to use · **Preview** = usable, API or format may change · **Legacy** = works, rework planned · **Planned for removal** = will be replaced.
+
+| Namespace | Purpose | Status | Manual |
+|---|---|---|---|
+| `MessageFlow` | Local messaging: senders, receivers, connectors and endpoints, sync and async | Stable | [README](FeatureLoom.Core/MessageFlow/README.md) |
+| `Serialization` | JSON serializer/deserializer, compact `SelectiveSerializer`, Base64 streams, XML helpers | Stable (JSON, Base64), Preview (Selective) | [README](FeatureLoom.Core/Serialization/README.md), [JSON docs](FeatureLoom.Core/Serialization/docs/README.md) |
+| `LogStorage` | Embedded file-based append-only log with queries, compression, retention, crash recovery | Preview (file format not yet released) | [README](FeatureLoom.Core/LogStorage/README.md), [file formats](FeatureLoom.Core/LogStorage/docs/FileFormats.md) |
+| `Synchronization` | `MicroLock`, `FeatureLock`, `MicroValueLock`, async wait handles and events, task helpers, shared data | Stable | [README](FeatureLoom.Core/Synchronization/README.md) |
+| `DependencyInversion` | `Service<T>` locator with named and context-local instances, `Factory` | Stable | planned |
+| `Helpers` | Pools, buffers, lazy values, `UndoRedo`, misc helpers | Stable | [README](FeatureLoom.Core/Helpers/README.md) |
+| `Collections` | Circular log buffer, in-memory cache, priority queue, lazy collections, byte/text segments, string caches | Stable | planned |
+| `Extensions` | Extension methods for strings, collections, numbers, tasks, … | Stable | [README](FeatureLoom.Core/Extensions/README.md) |
+| `Time` | `AppTime`, time extensions (`42.Seconds()`), `TimeFrame`, `TimeKeeper` | Stable | [README](FeatureLoom.Core/Time/README.md) |
+| `Scheduling` | Scheduler service for timed and recurring actions, delayed invocation | Stable | [README](FeatureLoom.Core/Scheduling/README.md) |
+| `Logging` | Logging service extensible via MessageFlow; file, console and in-memory loggers | Legacy | planned |
+| `RPC` | Remote procedure calls over MessageFlow connections | Legacy, moves into `MessageFlow` | – |
+| `TCP` | MessageFlow endpoints for TCP servers and clients | Legacy, moves into `MessageFlow` | – |
+| `Statemachines` | State machines whose states run as sync/async jobs | Preview, moves into `Helpers` | – |
+| `Storages` | Generic storage service interface (files, memory, certificates) | Planned for removal (replaced by an object storage) | – |
+
+## Performance
+Hot paths are measured with BenchmarkDotNet in `FeatureLoom.PerformanceTests`. Serialization results and tuning: [JSON performance](FeatureLoom.Core/Serialization/docs/08-performance.md).
+
+## Building and testing
+- Solution: `FeatureProjects.sln`.
+- Tests: `dotnet test FeatureLoom.Tests/FeatureLoom.Tests.csproj -f net11.0` (xUnit; also runs on net10.0, net9.0, net8.0 and net48).
+- Benchmarks: `dotnet run -c Release --project FeatureLoom.PerformanceTests`.
+
+## License
+See [LICENSE](LICENSE).

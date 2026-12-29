@@ -656,4 +656,76 @@ public class AsyncWaitHandleTests
     }
 
     #endregion
+
+    #region OnEvent
+
+    [Fact]
+    public async Task OnEvent_WithoutRepeat_ExecutesAllOverloadsOnce()
+    {
+        using var testContext = TestHelper.PrepareTestContext();
+
+        var trigger = new AsyncManualResetEvent();
+        int calls = 0;
+        Task[] handlers =
+        {
+            trigger.OnEvent(() => Interlocked.Increment(ref calls)),
+            trigger.OnEvent(n => Interlocked.Add(ref calls, n), 10),
+            trigger.OnEvent(() => { Interlocked.Add(ref calls, 100); return Task.CompletedTask; }),
+            trigger.OnEvent(n => { Interlocked.Add(ref calls, n); return Task.CompletedTask; }, 1000),
+        };
+        Assert.Equal(0, Volatile.Read(ref calls));
+
+        trigger.Set();
+
+        Assert.True(await Task.WhenAll(handlers).TryWaitAsync(TestTimeoutMs.Milliseconds()));
+        Assert.Equal(1111, Volatile.Read(ref calls));
+    }
+
+    [Fact]
+    public async Task OnEvent_WithRepeat_ExecutesOnEverySignalUntilCancelled()
+    {
+        using var testContext = TestHelper.PrepareTestContext();
+
+        var trigger = new AsyncManualResetEvent();
+        var executed = new AsyncManualResetEvent();
+        using var cts = new CancellationTokenSource();
+        int calls = 0;
+        Task handler = trigger.OnEvent(() =>
+        {
+            trigger.Reset();
+            Interlocked.Increment(ref calls);
+            executed.Set();
+        }, repeat: true, cancellationToken: cts.Token);
+
+        for (int i = 1; i <= 3; i++)
+        {
+            executed.Reset();
+            trigger.Set();
+            Assert.True(await executed.WaitAsync(TestTimeoutMs.Milliseconds()));
+            Assert.Equal(i, Volatile.Read(ref calls));
+        }
+
+        cts.Cancel();
+        Assert.True(await handler.TryWaitAsync(TestTimeoutMs.Milliseconds()));
+        Assert.Equal(3, Volatile.Read(ref calls));
+    }
+
+    [Fact]
+    public async Task OnEvent_CancelledBeforeSignal_DoesNotExecute()
+    {
+        using var testContext = TestHelper.PrepareTestContext();
+
+        var trigger = new AsyncManualResetEvent();
+        using var cts = new CancellationTokenSource();
+        int calls = 0;
+        Task handler = trigger.OnEvent(() => calls++, cancellationToken: cts.Token);
+
+        cts.Cancel();
+        await handler.TryWaitAsync(TestTimeoutMs.Milliseconds());
+        Assert.True(handler.IsCompleted);
+        trigger.Set();
+        Assert.Equal(0, calls);
+    }
+
+    #endregion
 }

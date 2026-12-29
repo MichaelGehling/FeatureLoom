@@ -64,6 +64,30 @@ public class UndoRedoTests
     }
 
     [Fact]
+    public async Task UndoRedo_AsyncTransaction_AllowsCallsWithinTransaction()
+    {
+        using var testContext = TestHelper.PrepareTestContext();
+        var ur = new UndoRedo();
+        int value = 0;
+
+        var transaction = await ur.StartTransactionAsync("Transaction");
+        // Calls within an async transaction deadlocked before, so they run with a timeout.
+        // On failure the transaction is intentionally not disposed, as disposing it would block as well.
+        var calls = Task.Run(() =>
+        {
+            ur.DoWithUndo(() => value += 1, () => value -= 1, "Add 1");
+            ur.DoWithUndo(() => value += 2, () => value -= 2, "Add 2");
+        });
+        Assert.Same(calls, await Task.WhenAny(calls, Task.Delay(5000)));
+        transaction.Dispose();
+
+        Assert.Equal(3, value);
+        Assert.Equal(1, ur.NumUndos);
+        await ur.PerformUndoAsync();
+        Assert.Equal(0, value);
+    }
+
+    [Fact]
     public void UndoRedo_AdditiveActions()
     {
         var ur = new UndoRedo();

@@ -5,7 +5,7 @@ applyTo: "**/LogStorage/**"
 
 ## Where things are
 - Code: `FeatureLoom.Core/LogStorage/`, namespace `FeatureLoom.LogStorage`. Tests: `FeatureLoom.Tests/LogStorage/`. Benchmarks: `FeatureLoom.PerformanceTests/LogStorage/`.
-- **Byte-level spec: `FeatureLoom.Core/LogStorage/FileFormats.md`.** Read the relevant section before touching any file format, write order or recovery; update it with every format or ordering change.
+- **Byte-level spec: `FeatureLoom.Core/LogStorage/docs/FileFormats.md`.** Read the relevant section before touching any file format, write order or recovery; update it with every format or ordering change.
 - User guide: `FeatureLoom.Core/LogStorage/README.md`. Its examples are mirrored in `LogStorageGuideTests`: change both together.
 - Plans and decisions: `plans/storage-revamp/log-storage.md` (status, next steps) and its sub-plans in `plans/storage-revamp/log-storage/`.
 - MessageFlow integration: `LogWriterSink`, `MessageFlow/Endpoints/MessageLog.cs` / `MessageLogReader.cs`, `LogPositionStore`.

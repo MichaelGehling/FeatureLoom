@@ -9,95 +9,123 @@ using System.Timers;
 namespace FeatureLoom.Time
 {
 
+    /// <summary>
+    /// Convenience overloads for <see cref="IAppTime"/>. Without a maximum timeout twice the timeout is used, the "Precisely" variants use the timeout itself.
+    /// The overloads with a cancellation token return true if the full timeout was waited and false if the wait was cancelled.
+    /// </summary>
     public static class AppTimeExtensions
     {
+        /// <summary>Blocks the current thread for at least <paramref name="minTimeout"/> and, as far as possible, at most <paramref name="maxTimeout"/>.</summary>
         public static void Wait(this IAppTime appTime, TimeSpan minTimeout, TimeSpan maxTimeout)
         {
             appTime.Wait(minTimeout, maxTimeout, CancellationToken.None);
         }
 
+        /// <summary>Blocks the current thread for at least <paramref name="timeout"/> and, as far as possible, at most twice as long.</summary>
         public static void Wait(this IAppTime appTime, TimeSpan timeout)
         {
             appTime.Wait(timeout, timeout.Multiply(2), CancellationToken.None);
         }
 
+        /// <summary>Blocks the current thread for <paramref name="timeout"/> as precisely as possible.</summary>
         public static void WaitPrecisely(this IAppTime appTime, TimeSpan timeout)
         {
             appTime.Wait(timeout, timeout, CancellationToken.None);
         }
 
+        /// <summary>Blocks the current thread for at least <paramref name="timeout"/> and, as far as possible, at most twice as long.</summary>
         public static bool Wait(this IAppTime appTime, TimeSpan timeout, CancellationToken cancellationToken)
         {
             return appTime.Wait(timeout, timeout.Multiply(2), cancellationToken);
         }
 
+        /// <summary>Blocks the current thread for <paramref name="timeout"/> as precisely as possible.</summary>
         public static bool WaitPrecisely(this IAppTime appTime, TimeSpan timeout, CancellationToken cancellationToken)
         {
             return appTime.Wait(timeout, timeout, cancellationToken);
         }
 
+        /// <summary>Waits asynchronously for at least <paramref name="minTimeout"/> and, as far as possible, at most <paramref name="maxTimeout"/>.</summary>
         public static Task WaitAsync(this IAppTime appTime, TimeSpan minTimeout, TimeSpan maxTimeout)
         {
             return appTime.WaitAsync(minTimeout, maxTimeout, CancellationToken.None);
         }
 
+        /// <summary>Waits asynchronously for at least <paramref name="timeout"/> and, as far as possible, at most twice as long.</summary>
         public static Task WaitAsync(this IAppTime appTime, TimeSpan timeout)
         {
             return appTime.WaitAsync(timeout, timeout.Multiply(2), CancellationToken.None);
         }
 
+        /// <summary>Waits asynchronously for <paramref name="timeout"/> as precisely as possible.</summary>
         public static Task WaitPreciselyAsync(this IAppTime appTime, TimeSpan timeout)
         {
             return appTime.WaitAsync(timeout, timeout, CancellationToken.None);
         }
 
+        /// <summary>Waits asynchronously for at least <paramref name="timeout"/> and, as far as possible, at most twice as long.</summary>
         public static Task<bool> WaitAsync(this IAppTime appTime, TimeSpan timeout, CancellationToken cancellationToken)
         {
             return appTime.WaitAsync(timeout, timeout.Multiply(2), cancellationToken);
         }
 
+        /// <summary>Waits asynchronously for <paramref name="timeout"/> as precisely as possible.</summary>
         public static Task<bool> WaitPreciselyAsync(this IAppTime appTime, TimeSpan timeout, CancellationToken cancellationToken)
         {
             return appTime.WaitAsync(timeout, timeout, cancellationToken);
         }
 
+        /// <summary>The current local time.</summary>
         public static DateTime LocalNow(this IAppTime appTime)
         {
             return appTime.Now.ToLocalTime();
         }
 
+        /// <summary>The coarse current time (see <see cref="IAppTime.CoarseNow"/>) as local time.</summary>
         public static DateTime LocalCoarseNow(this IAppTime appTime)
         {
             return appTime.CoarseNow.ToLocalTime();
         }               
     }
 
+    /// <summary>
+    /// The default <see cref="IAppTime"/> implementation based on the system clock.
+    /// </summary>
+    /// <remarks>
+    /// <see cref="Elapsed"/> is process-wide: all instances share one monotonic clock, so a <see cref="Time.TimeKeeper"/>
+    /// (which always measures with <see cref="AppTime.Elapsed"/>) is consistent with every instance.
+    /// <para>Blocking waits sleep as long as the tolerance allows and spin with lowered thread priority for the rest;
+    /// async waits use <see cref="Task.Delay(TimeSpan, CancellationToken)"/> and <see cref="Task.Yield"/> correspondingly.</para>
+    /// </remarks>
     public class AppTimeService : IAppTime
     {
-        private Stopwatch stopWatch = new Stopwatch();
+        // Process-wide, so all instances and all TimeKeepers measure on the same timeline.
+        private static readonly Stopwatch stopWatch = Stopwatch.StartNew();
         private DateTime coarseTimeBase;
         private int coarseMillisecondCountBase;
         private TimeSpan lowerSleepLimit = 15.Milliseconds();
         private TimeSpan lowerAsyncSleepLimit = 15.Milliseconds();
-        private static readonly DateTime unixTimeBase = new DateTime(1970, 1, 1);
+        private static readonly DateTime unixTimeBase = new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc);
 
+        /// <summary>Creates a time service.</summary>
         public AppTimeService()
         {
-            stopWatch.Start();
             ResetCoarseNow(DateTime.UtcNow);
         }
 
+        /// <inheritdoc/>
         public DateTime UnixTimeBase => unixTimeBase;
 
+        /// <inheritdoc/>
         public TimeSpan Elapsed => stopWatch.Elapsed;
 
+        /// <inheritdoc/>
         public TimeKeeper TimeKeeper => new TimeKeeper(Elapsed);
 
+        /// <inheritdoc/>
         public TimeSpan CoarsePrecision => 20.Milliseconds();
 
-        /// <summary>
-        /// Returns the current UTC time
-        /// </summary>
+        /// <inheritdoc/>
         public DateTime Now
         {
             get
@@ -108,10 +136,7 @@ namespace FeatureLoom.Time
             }
         }
 
-        /// <summary>
-        /// A very quick and cheap way (~5-8% cost of DateTime.UtcNow) to get the current UTC time, but it may deviate between -16 to +16 milliseconds from actual UTC time (roughly in a gaussian normal distribution).
-        /// Note: Every second, the coarse time will be reset by calling DateTime.UtcNow to avoid drift. Calling AppTime.Now will also reset the CoarseTime to the actual time.
-        /// </summary>
+        /// <inheritdoc/>
         public DateTime CoarseNow
         {
             get
@@ -133,9 +158,11 @@ namespace FeatureLoom.Time
             return coarseTimeBase;
         }
 
+        /// <inheritdoc/>
         public bool Wait(TimeSpan minTimeout, TimeSpan maxTimeout, CancellationToken cancellationToken)
         {
-            if (minTimeout.Ticks <= 1 || cancellationToken.IsCancellationRequested) return false;
+            if (cancellationToken.IsCancellationRequested) return false;
+            if (minTimeout.Ticks <= 1) return true;
 
             var timer = TimeKeeper;
 
@@ -169,6 +196,7 @@ namespace FeatureLoom.Time
 
 
         
+        /// <inheritdoc/>
         public async Task<bool> WaitAsync(TimeSpan minTimeout, TimeSpan maxTimeout, CancellationToken cancellationToken)
         {
             if (cancellationToken.IsCancellationRequested) return false;

@@ -88,6 +88,11 @@ public sealed class SingleThreadSynchronizationContext : SynchronizationContext,
         /// <summary>Number of work items waiting in the queue when the event was detected.</summary>
         public readonly int QueuedWorkItemsCount;
 
+        /// <summary>Creates a watchdog event.</summary>
+        /// <param name="context">The observed context.</param>
+        /// <param name="state">The detected state.</param>
+        /// <param name="stallDuration">How long no progress was observed.</param>
+        /// <param name="queuedWorkItemsCount">The number of queued work items.</param>
         public WatchdogEvent(SingleThreadSynchronizationContext context, StallState state,
             TimeSpan stallDuration, int queuedWorkItemsCount)
         {
@@ -97,6 +102,7 @@ public sealed class SingleThreadSynchronizationContext : SynchronizationContext,
             QueuedWorkItemsCount = queuedWorkItemsCount;
         }
 
+        /// <summary>Returns a human-readable description of the event, suitable for logging.</summary>
         public override string ToString() =>
             State == StallState.Stalled
                 ? $"SingleThreadSynchronizationContext '{Context?.Thread?.Name}' reported no life sign for {StallDuration} with {QueuedWorkItemsCount} queued work item(s)."

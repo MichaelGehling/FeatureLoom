@@ -151,8 +151,9 @@ public sealed class PriorityQueueReceiver<T> : IReceiver<T>, IAlternativeMessage
                     dropOldest = true;
                     typedMessage = queue.Dequeue(false);
                 }
+                // Must be inside the lock, otherwise a reader's Set between unlock and Reset is lost.
+                if (IsFull) writerWakeEvent.Reset();
             }
-            if (IsFull) writerWakeEvent.Reset();
             readerWakeEvent.Set();
             if (dropOldest && alternativeSendingHelper.Exists) alternativeSendingHelper.Obj.Forward(in typedMessage);
         }
@@ -225,8 +226,9 @@ public sealed class PriorityQueueReceiver<T> : IReceiver<T>, IAlternativeMessage
                     dropOldest = true;
                     typedMessage = queue.Dequeue(false);
                 }
+                // Must be inside the lock, otherwise a reader's Set between unlock and Reset is lost.
+                if (IsFull) writerWakeEvent.Reset();
             }
-            if (IsFull) writerWakeEvent.Reset();
             readerWakeEvent.Set();
             if (dropOldest && alternativeSendingHelper.Exists) alternativeSendingHelper.Obj.Forward(typedMessage);
         }
@@ -313,10 +315,11 @@ public sealed class PriorityQueueReceiver<T> : IReceiver<T>, IAlternativeMessage
                 dropOldest = true;
                 message = queue.Dequeue(false);
             }
+            // Must be inside the lock, otherwise a reader's Set between unlock and Reset is lost.
+            if (IsFull) writerWakeEvent.Reset();
         }
-        if (dropOldest && alternativeSendingHelper.Exists) await alternativeSendingHelper.Obj.ForwardAsync(message);
-        if (IsFull) writerWakeEvent.Reset();
         readerWakeEvent.Set();
+        if (dropOldest && alternativeSendingHelper.Exists) await alternativeSendingHelper.Obj.ForwardAsync(message);
         return;
     }
 

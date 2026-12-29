@@ -239,10 +239,11 @@ public sealed class InMemoryCache<K,V> : ISchedule
                 DateTime now = AppTime.CoarseNow;
                 lastCleanUp = now;
 
-                IEnumerable<CacheItem> items;
+                CacheItem[] items;
                 using (storageLock.LockReadOnly())
                 {
-                    items = storage.Values;
+                    // Snapshot, because the dictionary may be modified while the items are evaluated outside the lock.
+                    items = storage.Values.ToArray();
                 }
 
                 var orderedItems = items.OrderBy(item =>
