@@ -142,6 +142,27 @@ namespace FeatureLoom.Helpers
             return true;
         }
 
+        // Splits only at the top level: type arguments can have several type arguments themselves.
+        private static List<string> SplitTypeArguments(string arguments)
+        {
+            var result = new List<string>();
+            int depth = 0;
+            int start = 0;
+            for (int i = 0; i < arguments.Length; i++)
+            {
+                char c = arguments[i];
+                if (c == '<') depth++;
+                else if (c == '>') depth--;
+                else if (c == ',' && depth == 0 && i + 1 < arguments.Length && arguments[i + 1] == ' ')
+                {
+                    result.Add(arguments.Substring(start, i - start));
+                    start = i + 2;
+                }
+            }
+            result.Add(arguments.Substring(start));
+            return result;
+        }
+
         private Type LockedGetTypeFromSimplifiedName(string typeName)
         {
             Type type;
@@ -159,8 +180,7 @@ namespace FeatureLoom.Helpers
                 int paramListEnd = typeName.LastIndexOf('>');
                 if (paramListEnd <= paramListStart) return null;
                 int paramListLength = paramListEnd - paramListStart;
-                var genericTypeArgs = typeName.Substring(paramListStart, paramListLength)
-                    .Split(new[] { ", " }, StringSplitOptions.None)
+                var genericTypeArgs = SplitTypeArguments(typeName.Substring(paramListStart, paramListLength))
                     .Select(LockedGetTypeFromSimplifiedName)
                     .ToArray();
 

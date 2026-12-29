@@ -33,8 +33,8 @@ public class LogHandleFieldTests : LogStorageTestBase
         return registry;
     }
 
-    private LogWriter CreateWriter(LogIndexSchema schema, int zoneMapBlockSize = 0) =>
-        new LogWriter(new LogStorageOptions { Directory = directory, Schema = schema, ZoneMapBlockSize = zoneMapBlockSize, Flush = new LogFlushPolicy { FlushToDisk = false } }, CreateRegistry(schema));
+    private LogWriter CreateWriter(LogIndexSchema schema, int zoneMapBlockSize = 0, bool updateLog = false) =>
+        new LogWriter(new LogStorageOptions { Directory = directory, Schema = schema, UpdateExistingLog = updateLog, ZoneMapBlockSize = zoneMapBlockSize, Flush = new LogFlushPolicy { FlushToDisk = false } }, CreateRegistry(schema));
 
     private LogReader CreateReader(LogIndexSchema schema) => new LogReader(directory, CreateRegistry(schema));
 
@@ -152,7 +152,7 @@ public class LogHandleFieldTests : LogStorageTestBase
             Append(writer, written, Enumerable.Range(0, 260).Select(i => $"v{i}"));
         }
         var large = CreateSchema(pathSize: 2);
-        using (var writer = CreateWriter(large))
+        using (var writer = CreateWriter(large, updateLog: true))
         {
             Append(writer, written, Enumerable.Range(250, 20).Select(i => $"v{i}"));
         }
@@ -169,7 +169,7 @@ public class LogHandleFieldTests : LogStorageTestBase
         await AssertQuery(reader, written, LogFieldFilter.SourceMatches(PathField, p => p.StartsWith("v25")), p => p.StartsWith("v25"));
 
         // Shrinking again: handles beyond 254 are stored as overflow.
-        using (var writer = CreateWriter(small))
+        using (var writer = CreateWriter(small, updateLog: true))
         {
             Append(writer, written, new[] { "v1", "v258", "new" });
         }

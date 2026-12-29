@@ -454,14 +454,15 @@ public class LogTextFramingTests : LogStorageTestBase
     {
         var text = CreateSchema();
         var binary = new LogIndexSchema(text.FlagNames, text.Fields, typeIdSize: 1);
+        void Update(LogStorageOptions options) => options.UpdateExistingLog = true;
         using (var writer = CreateWriter(binary)) writer.Append(CreateItem(1));
-        using (var writer = CreateWriter(text)) Assert.Equal(new LogEntryId(2, 0), writer.Append(CreateItem(2)));
-        using (var writer = CreateWriter(binary)) Assert.Equal(new LogEntryId(3, 0), writer.Append(CreateItem(3)));
+        using (var writer = CreateWriter(text, Update)) Assert.Equal(new LogEntryId(2, 0), writer.Append(CreateItem(2)));
+        using (var writer = CreateWriter(binary, Update)) Assert.Equal(new LogEntryId(3, 0), writer.Append(CreateItem(3)));
         Assert.Equal(new[] { 1, 2, 3 }, await Query(text));
 
         // The schema of a segment with a lost index is found by trying the known ones.
         File.Delete(IndexFile(2));
-        CreateWriter(text).Dispose();
+        CreateWriter(text, Update).Dispose();
         File.Delete(IndexFile(1));
         CreateWriter(text).Dispose();
         Assert.Equal(new[] { 1, 2, 3 }, await Query(text));

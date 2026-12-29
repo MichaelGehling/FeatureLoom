@@ -202,6 +202,21 @@ public sealed class LogPayloadTypeMap
     }
 
     /// <summary>
+    /// Adds all entries of the persisted map this map lacks, without setting <see cref="IsDirty"/>. If any entry contradicts this map,
+    /// returns false and changes nothing.
+    /// </summary>
+    internal bool TryImportAll(LogPayloadTypeMap persisted)
+    {
+        foreach (var entry in persisted.idsByName)
+        {
+            bool compatible = idsByName.TryGetValue(entry.Key, out ushort id) ? id == entry.Value : !namesById.ContainsKey(entry.Value);
+            if (!compatible) return false;
+        }
+        foreach (var entry in persisted.idsByName) TryImport(entry.Key, entry.Value);
+        return true;
+    }
+
+    /// <summary>
     /// Persists the map to <paramref name="directory"/>: creates the file, or appends the entries it lacks.
     /// Must happen before the first entry with a newly assigned id is written.
     /// </summary>
@@ -237,7 +252,7 @@ public sealed class LogPayloadTypeMap
             {
                 // Appending must never contradict the file: ids are only assigned by a map containing all persisted entries.
                 if (!idsByName.TryGetValue(pair.Key, out ushort id) || id != pair.Value)
-                    throw new InvalidOperationException($"'{path}' maps payload type '{pair.Key}' differently. Create the map with {nameof(Load)}.");
+                    throw new InvalidOperationException($"'{path}' maps payload type '{pair.Key}' differently.");
             }
             var missing = new List<KeyValuePair<string, ushort>>();
             foreach (var pair in idsByName)

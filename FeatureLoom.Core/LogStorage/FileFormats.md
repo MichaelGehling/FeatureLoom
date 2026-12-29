@@ -574,7 +574,7 @@ u32 CRC-32C
 
 - Merges all key files up to `covered sequence`. Newer segments (incl. the active one) are read from their key files or, if missing, by scanning their index.
 - `max age ticks`: `LogKeyStatePolicy.MaxAge` (0 = none), so readers apply the key expiry. The writer rewrites the file on open if the option changed.
-- Written by the maintenance merge (never on the append path). The writer creates an empty one (covered 0) on open if it is missing or has another key configuration; disabling the key state deletes `keys.state` and `keys.retired`.
+- Written by the maintenance merge (never on the append path). The writer creates an empty one (covered 0) on open if it is missing. If no key state is configured, the writer uses the key configuration and max age stored here (or the key configuration of `keys.retired` if this file is missing or damaged). Another key configuration replaces the file by an empty one and deletes `keys.retired`; disabling the key state (`LogKeyStatePolicy.Enabled` = false) deletes both files. These changes require `LogStorageOptions.UpdateExistingLog`.
 - After retention removed segments, the entries whose newest entry was in a removed segment are purged (readers answer them from `keys.retired`). A key that gets new entries later is added again with its link pointing to no segment (0).
 
 ### 11.4 `keys.retired` – retired values

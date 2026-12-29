@@ -313,6 +313,85 @@ public class LogPayloadTypeTests
     }
 
     [Fact]
+    public void Register_WithConfigureAction()
+    {
+        var schema = CreateSchema();
+        var codec = new DummyCodec<Msg>();
+        LogPayloadType<Msg> configured = null;
+        var registry = new LogPayloadTypeRegistry(schema, allowImplicitTypes: false)
+            .Register<Msg>("msg", type => configured = type.UseCodec(codec).Field("level", m => (ulong)m.Level).Flag("audit"))
+            .Register<Other>();
+
+        var msg = registry.Get<Msg>();
+        Assert.Same(configured, msg);
+        Assert.Equal("msg", msg.Name);
+        Assert.Same(codec, msg.Codec);
+        var metadata = new LogEntryMetadata(schema);
+        msg.Extract(new Msg { Level = 3 }, DateTime.UtcNow, metadata);
+        schema.TryGetFlagMask("audit", out ulong audit);
+        Assert.Equal(3UL, metadata.GetValue(0));
+        Assert.Equal(audit, metadata.Flags);
+
+        // Defaults, as for an implicitly registered type.
+        var other = registry.Get<Other>();
+        Assert.Equal(FeatureLoom.Helpers.TypeNameHelper.Shared.GetSimplifiedTypeName(typeof(Other)), other.Name);
+        Assert.IsType<JsonLogEntryCodec<Other>>(other.Codec);
+
+        // The definition is frozen, also for code that kept it.
+        Assert.Throws<InvalidOperationException>(() => configured.Flag("error"));
+        Assert.Throws<InvalidOperationException>(() => configured.UseCodec(new DummyCodec<Msg>()));
+        Assert.Same(codec, msg.Codec);
+    }
+
+    [Fact]
+    public void Register_FailingConfigureAction_RegistersNothing()
+    {
+        var registry = new LogPayloadTypeRegistry(CreateSchema(), allowImplicitTypes: false);
+        Assert.Throws<FormatException>(() => registry.Register<Msg>("msg", type => throw new FormatException()));
+        Assert.Throws<ArgumentException>(() => registry.Register<Msg>("msg", type => type.Flag("unknown")));
+        Assert.Throws<ArgumentNullException>(() => registry.Register<Msg>("msg", type => type.UseCodec(null)));
+        Assert.Throws<ArgumentException>(() => registry.Register<Msg>(" "));
+        Assert.Empty(registry.Types);
+        Assert.Equal(0, registry.TypeMap.Count);
+
+        registry.Register<Msg>("msg", type => type.Flag("error", m => m.IsError));
+        Assert.True(registry.TryGet<Msg>(out _));
+    }
+
+    [Fact]
+    public void UseCodec_WithDelegates()
+    {
+        var registry = new LogPayloadTypeRegistry(CreateSchema()).Register<string>("text", type => type.UseCodec(
+            encode: (s, stream) => { var b = System.Text.Encoding.UTF8.GetBytes(s); stream.Write(b, 0, b.Length); },
+            decode: data => data.ToString()));
+        var codec = registry.Get<string>().Codec;
+        var stream = new MemoryStream();
+        codec.Encode("hi", stream);
+        Assert.Equal("hi", System.Text.Encoding.UTF8.GetString(stream.ToArray()));
+        Assert.True(codec.TryDecode(new ArraySegment<byte>(stream.ToArray()), out var decoded));
+        Assert.Equal("hi", decoded);
+    }
+
+    [Fact]
+    public void UseSelectiveCodec_DeclaresTheMembers()
+    {
+        var type = new LogPayloadType<Msg>().UseSelectiveCodec(() => new Msg { User = "factory" }, members => members.Member(1, m => m.Level, (m, value) => m.Level = value));
+        Assert.IsType<SelectiveLogEntryCodec<Msg>>(type.Codec);
+        var stream = new MemoryStream();
+        type.Codec.Encode(new Msg { Level = 3, User = "not stored" }, stream);
+        Assert.True(type.Codec.TryDecode(new ArraySegment<byte>(stream.ToArray()), out var decoded));
+        Assert.Equal(3, decoded.Level);
+        Assert.Equal("factory", decoded.User);
+
+        // Structs don't need a factory.
+        Assert.IsType<SelectiveLogEntryCodec<int>>(new LogPayloadType<int>().UseSelectiveCodec(null, _ => { }).Codec);
+        Assert.Throws<ArgumentNullException>(() => type.UseSelectiveCodec(null, _ => { }));
+        Assert.Throws<ArgumentNullException>(() => type.UseSelectiveCodec(() => new Msg(), null));
+        new LogPayloadTypeRegistry(CreateSchema()).Register(type);
+        Assert.Throws<InvalidOperationException>(() => type.UseSelectiveCodec(() => new Msg(), _ => { }));
+    }
+
+    [Fact]
     public void Register_RejectsDuplicatesAndFreezes()
     {
         var registry = new LogPayloadTypeRegistry(CreateSchema());

@@ -13,7 +13,7 @@ namespace FeatureLoom.LogStorage;
 /// (the task returned by <see cref="PostAsync{M}(M)"/> then does not fault); without one, <see cref="PostAsync{M}(M)"/> faults. Messages of other types are ignored.
 /// Write errors of fire-and-forget posts are passed to the optional error handler; without one they are not observed.
 /// </remarks>
-/// <typeparam name="T">Prepared payload type of the log.</typeparam>
+/// <typeparam name="T">Type of the messages to append, e.g. a base type or object; each message is stored as its actual type.</typeparam>
 public sealed class LogWriterSink<T> : IMessageSink<T>, ILogAppendCallback
 {
     private readonly LogWriter writer;

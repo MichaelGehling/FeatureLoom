@@ -23,7 +23,7 @@ public sealed partial class LogReader
     /// To follow the log, wait with <see cref="WaitForEntriesAsync"/> for the continuation after a batch without <see cref="LogBatch{T}.HasMore"/>,
     /// then read the next batch.
     /// </remarks>
-    public Task<LogBatch<T>> ReadBatchAsync<T>(LogQuery query, LogEntryId? continuation = null, CancellationToken cancellationToken = default)
+    public Task<LogBatch<T>> ReadBatchAsync<T>(LogQuery query = null, LogEntryId? continuation = null, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
         int batchSize = GetBatchSize(query);

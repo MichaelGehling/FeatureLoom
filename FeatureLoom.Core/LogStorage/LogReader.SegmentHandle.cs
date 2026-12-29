@@ -238,10 +238,14 @@ public sealed partial class LogReader
             }
         }
 
-        /// <summary>Point read of one entry; false if it doesn't exist, is deleted, damaged or has another payload type.</summary>
-        public bool TryRead<T>(uint entryIndex, LogPayloadType<T> payloadType, ushort expectedTypeId, out LogEntry<T> entry)
+        /// <summary>
+        /// Point read of one entry; false if it doesn't exist, is deleted, damaged or of a type that isn't selected. Only in the last case
+        /// <paramref name="otherTypeId"/> is set.
+        /// </summary>
+        public bool TryRead<T>(uint entryIndex, TypeSelection<T> types, out LogEntry<T> entry, out ushort? otherTypeId)
         {
             entry = default;
+            otherTypeId = null;
             if (openedEmpty) return false;
             var schema = header.Schema;
             int recordSize = schema.RecordSize;
@@ -259,7 +263,11 @@ public sealed partial class LogReader
             ulong flags = LogIndexRecordCodec.ReadFlags(schema, recordBuffer, 0);
             if ((flags & LogReservedFlags.Deleted) != 0) return false;
             ushort typeId = LogIndexRecordCodec.ReadTypeId(schema, recordBuffer, 0);
-            if (typeId != expectedTypeId) return false;
+            if (!types.Contains(typeId))
+            {
+                otherTypeId = typeId;
+                return false;
+            }
 
             long position = (long)LogIndexRecordCodec.ReadPosition(schema, recordBuffer, 0);
             // Records are contiguous: the next indexed position (or the file end) bounds this record.
@@ -274,7 +282,7 @@ public sealed partial class LogReader
             LogRecord record = default;
             if (LogRecordFramer.TryRead(schema, payloadBuffer, 0, (int)length, ref record) != LogRecordReadStatus.Ok) return false;
             // Decoding happens before the thread-local buffer can be reused, since this thread does not yield.
-            if (!payloadType.Codec.TryDecode(record.Payload, out T payload)) return false;
+            if (!types.TryDecode(typeId, record.Payload, out T payload)) return false;
 
             var timestamp = header.FromTimeOffset(LogIndexRecordCodec.ReadTimeOffset(recordBuffer, 0));
             entry = new LogEntry<T>(new LogEntryInfo(new LogEntryId(header.SegmentSequence, entryIndex), timestamp, flags, typeId), payload);

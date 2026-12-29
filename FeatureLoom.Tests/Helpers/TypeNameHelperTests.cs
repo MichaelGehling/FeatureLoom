@@ -26,6 +26,8 @@ namespace FeatureLoom.Helpers
                 new object[] { typeof(int[][,]) },
                 new object[] { typeof(int[,][]) },
                 new object[] { typeof(List<int[,]>) },
+                new object[] { typeof(Dictionary<string, Dictionary<int, string>>) },
+                new object[] { typeof(Dictionary<Dictionary<int, string[,]>, Dictionary<int, List<string>>>[]) },
             };
 
         [Theory]

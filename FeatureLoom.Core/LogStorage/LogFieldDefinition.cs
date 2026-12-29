@@ -39,10 +39,22 @@ public sealed class LogFieldDefinition
     /// <summary>Storage kind of the field.</summary>
     public LogFieldKind Kind { get; }
 
-    /// <summary>Size of the field in the index record in bytes (1-8).</summary>
+    /// <summary>Number of bytes (1-8) the field takes in the index record of every entry; not the length of a source text.</summary>
+    /// <remarks>
+    /// <list type="bullet">
+    /// <item><see cref="LogFieldKind.Raw"/>, <see cref="LogFieldKind.Ascending"/>, <see cref="LogFieldKind.Descending"/>: limits the largest value
+    /// (see <see cref="MaxValue"/>); appending a larger one fails.</item>
+    /// <item><see cref="LogFieldKind.Handle"/>: limits the number of distinct source values with an own handle (254 with 1 byte, 65,534 with
+    /// 2 bytes). Further values are still found, but slower; in key fields (<see cref="LogKeyStatePolicy.KeyFields"/>) they are rejected.</item>
+    /// <item><see cref="LogFieldKind.Hash"/>: size of the stored hash. A smaller one causes more collisions, which only cost query time.</item>
+    /// </list>
+    /// </remarks>
     public int Size { get; }
 
     /// <summary>Creates a field definition.</summary>
+    /// <param name="name">Unique field name within the schema.</param>
+    /// <param name="kind">What is stored in the index and how it can be searched.</param>
+    /// <param name="size">Bytes per index record (1-8); what it limits depends on the kind, see <see cref="Size"/>.</param>
     /// <exception cref="ArgumentException">Name is empty or size is out of range.</exception>
     public LogFieldDefinition(string name, LogFieldKind kind, int size)
     {

@@ -18,7 +18,7 @@ public sealed partial class LogReader
 
     /// <summary>
     /// Returns the latest entry of each key (see <see cref="LogStorageOptions.KeyState"/>) at time <paramref name="at"/>, i.e. the newest
-    /// undeleted entry of the key with a timestamp at or before <paramref name="at"/>, if it has payload type <typeparamref name="T"/>
+    /// undeleted entry of the key with a timestamp at or before <paramref name="at"/>, if it is of type <typeparamref name="T"/>
     /// and matches the query filters. Results are ordered by id (<see cref="LogQuery.Reverse"/> and <see cref="LogQuery.Limit"/> apply).
     /// </summary>
     /// <remarks>
@@ -34,12 +34,12 @@ public sealed partial class LogReader
     /// <item><see cref="LogQuery.From"/>, <see cref="LogQuery.To"/>, <see cref="LogQuery.FromId"/> and <see cref="LogQuery.ToId"/> must not be set.</item>
     /// </list>
     /// </remarks>
-    /// <param name="query">Filters (no time or id bounds).</param>
+    /// <param name="query">Filters (no time or id bounds); null for all keys.</param>
     /// <param name="at">Reference time (inclusive); null means now (all entries).</param>
     /// <param name="cancellationToken">Cancels the query.</param>
     /// <exception cref="InvalidOperationException">The log has no key state (<see cref="LogStorageOptions.KeyState"/> not set).</exception>
     /// <exception cref="ArgumentException">The query has time or id bounds.</exception>
-    public Task<IReadOnlyList<LogEntry<T>>> QueryLatestAsync<T>(LogQuery query, DateTime? at = null, CancellationToken cancellationToken = default)
+    public Task<IReadOnlyList<LogEntry<T>>> QueryLatestAsync<T>(LogQuery query = null, DateTime? at = null, CancellationToken cancellationToken = default)
     {
         query ??= new LogQuery();
         CheckLatestQuery(query);
@@ -50,12 +50,12 @@ public sealed partial class LogReader
     }
 
     /// <summary>Like <see cref="QueryLatestAsync{T}"/>, but returns the index metadata of the latest entries of all payload types.</summary>
-    /// <param name="query">Filters (no time or id bounds).</param>
+    /// <param name="query">Filters (no time or id bounds); null for all keys.</param>
     /// <param name="at">Reference time (inclusive); null means now (all entries).</param>
     /// <param name="cancellationToken">Cancels the query.</param>
     /// <exception cref="InvalidOperationException">The log has no key state (<see cref="LogStorageOptions.KeyState"/> not set).</exception>
     /// <exception cref="ArgumentException">The query has time or id bounds.</exception>
-    public Task<IReadOnlyList<LogEntryInfo>> QueryLatestInfoAsync(LogQuery query, DateTime? at = null, CancellationToken cancellationToken = default)
+    public Task<IReadOnlyList<LogEntryInfo>> QueryLatestInfoAsync(LogQuery query = null, DateTime? at = null, CancellationToken cancellationToken = default)
     {
         query ??= new LogQuery();
         CheckLatestQuery(query);
@@ -74,11 +74,11 @@ public sealed partial class LogReader
     /// </summary>
     /// <remarks>Without <see cref="LogQuery.From"/> the series starts with the first entry and has no initial state. Dropped and expired
     /// keys are not part of the initial state; drop entries of the period are returned (<see cref="LogEntryInfo.IsKeyDropped"/>).</remarks>
-    /// <param name="query">Period and filters (no id bounds).</param>
+    /// <param name="query">Period and filters (no id bounds); null for the whole log.</param>
     /// <param name="cancellationToken">Cancels the query.</param>
     /// <exception cref="InvalidOperationException">The log has no key state (<see cref="LogStorageOptions.KeyState"/> not set).</exception>
     /// <exception cref="ArgumentException">The query has id bounds.</exception>
-    public async Task<IReadOnlyList<LogEntry<T>>> QuerySeriesAsync<T>(LogQuery query, CancellationToken cancellationToken = default)
+    public async Task<IReadOnlyList<LogEntry<T>>> QuerySeriesAsync<T>(LogQuery query = null, CancellationToken cancellationToken = default)
     {
         query ??= new LogQuery();
         if (query.FromId.HasValue || query.ToId.HasValue) throw new ArgumentException("Series queries don't support id bounds.", nameof(query));
@@ -141,9 +141,9 @@ public sealed partial class LogReader
     {
         CheckNotDisposed();
         var state = LoadKeyState();
-        if (!TryResolveType(out LogPayloadType<T> payloadType, out ushort typeId)) return;
-        if (query.TypeIds != null && !Contains(query.TypeIds, typeId)) return;
-        RunLatestQuery(query, atTicks, typeId, state, new EntryCollector<T>(payloadType, result), cancellationToken);
+        var types = SelectTypes<T>();
+        if (!types.TryRestrict(ref query, out ushort? typeId)) return;
+        RunLatestQuery(query, atTicks, typeId, state, new EntryCollector<T>(types, result), cancellationToken);
     }
 
     private void RunLatestQuery(LogQuery query, long atTicks, ushort? typeId, LogKeyStateFile state, LatestCollector collector, CancellationToken cancellationToken)
@@ -244,12 +244,12 @@ public sealed partial class LogReader
 
     private sealed class EntryCollector<T> : LatestCollector
     {
-        private readonly LogPayloadType<T> payloadType;
+        private readonly TypeSelection<T> types;
         private readonly List<LogEntry<T>> result;
 
-        public EntryCollector(LogPayloadType<T> payloadType, List<LogEntry<T>> result)
+        public EntryCollector(TypeSelection<T> types, List<LogEntry<T>> result)
         {
-            this.payloadType = payloadType;
+            this.types = types;
             this.result = result;
         }
 
@@ -258,13 +258,14 @@ public sealed partial class LogReader
         public override void Add(IndexCursor cursor)
         {
             var record = new LogRecord();
+            var info = cursor.GetInfo();
             // Entries that can't be decoded are skipped (as by QueryAsync).
-            if (cursor.TryReadRecord(ref record) && payloadType.Codec.TryDecode(record.Payload, out T payload)) result.Add(new LogEntry<T>(cursor.GetInfo(), payload));
+            if (cursor.TryReadRecord(ref record) && types.TryDecode(info.TypeId, record.Payload, out T payload)) result.Add(new LogEntry<T>(info, payload));
         }
 
         public override void Add(LogEntryInfo info, ByteSegment payload)
         {
-            if (payloadType.Codec.TryDecode(payload, out T value)) result.Add(new LogEntry<T>(info, value));
+            if (types.TryDecode(info.TypeId, payload, out T value)) result.Add(new LogEntry<T>(info, value));
         }
     }
 

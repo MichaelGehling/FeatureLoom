@@ -28,7 +28,7 @@ public sealed partial class LogReader
     /// <returns>Values with their counts, most frequent first; equal counts are ordered by value (ordinal for sources).</returns>
     /// <exception cref="ArgumentOutOfRangeException">The schema has no field with this index.</exception>
     /// <exception cref="InvalidOperationException">A segment stores the field with a kind that can't be combined with the current one (source values vs. raw values).</exception>
-    public Task<IReadOnlyList<LogFieldCount>> CountByFieldAsync(int fieldIndex, LogQuery query, CancellationToken cancellationToken = default)
+    public Task<IReadOnlyList<LogFieldCount>> CountByFieldAsync(int fieldIndex, LogQuery query = null, CancellationToken cancellationToken = default)
     {
         if (fieldIndex < 0 || fieldIndex >= Schema.Fields.Count) throw new ArgumentOutOfRangeException(nameof(fieldIndex));
         var field = Schema.Fields[fieldIndex];
@@ -52,7 +52,7 @@ public sealed partial class LogReader
     /// <param name="cancellationToken">Cancels the call.</param>
     /// <returns>The buckets in ascending order. Buckets without entries are omitted.</returns>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="bucketSize"/> is not positive.</exception>
-    public Task<IReadOnlyList<LogTimeCount>> CountByTimeAsync(TimeSpan bucketSize, LogQuery query, CancellationToken cancellationToken = default)
+    public Task<IReadOnlyList<LogTimeCount>> CountByTimeAsync(TimeSpan bucketSize, LogQuery query = null, CancellationToken cancellationToken = default)
     {
         if (bucketSize <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(bucketSize), "The bucket size must be positive.");
         var counter = new Counter<long>(null);

@@ -16,6 +16,9 @@ namespace FeatureLoom.LogStorage;
 /// </summary>
 /// <remarks>
 /// <list type="bullet">
+/// <item>The options are copied when the writer is created. Afterwards, policies can only be changed with <see cref="ChangeRotation"/>,
+/// <see cref="ChangeFlush"/>, <see cref="ChangeRetention"/> and <see cref="ChangeMaintenance"/>. Options that contradict an existing log are
+/// rejected, unless <see cref="LogStorageOptions.UpdateExistingLog"/> is set.</item>
 /// <item>On open, the current schema is persisted as <c>schema.def</c>; if the active segment was written with a different
 /// schema, a new segment is started (the schema only changes at rollover).</item>
 /// <item>Append order: resolve payload type, append new type ids to <c>types.map</c>, write the segment record,
@@ -59,8 +62,11 @@ namespace FeatureLoom.LogStorage;
 public sealed partial class LogWriter : ILogWriter
 {
     private readonly MicroLock writeLock = new MicroLock();
+    // Own copy, see LogWriter.Options.cs.
     private readonly LogStorageOptions options;
     private readonly string directory;
+    // Current directory when the log was opened; relative archive paths refer to it.
+    private readonly string baseDirectory;
     private readonly LogIndexSchema schema;
     private readonly Guid logId;
     private readonly LogEntryMetadata metadata;
@@ -88,42 +94,87 @@ public sealed partial class LogWriter : ILogWriter
     private DateTime segmentCreatedUtc;
     private bool disposed;
 
-    /// <summary>Opens or creates the log described by <paramref name="options"/>.</summary>
-    /// <param name="options">Log configuration; its schema must be the schema of <paramref name="payloadTypes"/>.</param>
+    /// <summary>
+    /// Opens or creates the log in <paramref name="directory"/>. An existing log keeps its schema and key state if they aren't configured. Payload
+    /// types with flags, fields or an own codec can be registered in the options or later in <see cref="PayloadTypes"/>; other types are stored as JSON.
+    /// </summary>
+    /// <param name="directory">Folder of the log, absolute or relative to the current directory; created if missing.</param>
+    /// <param name="configure">Changes the default options, e.g. <c>options => options.Retention.MaxAge = TimeSpan.FromDays(30)</c>. Optional.</param>
+    /// <exception cref="ArgumentException">
+    /// The directory or the options are invalid, or the options contradict the existing log (see <see cref="LogStorageOptions.UpdateExistingLog"/>).
+    /// </exception>
+    /// <exception cref="InvalidOperationException">Another writer (of this or another process) has the log open; see <see cref="WriterLockFileName"/>.</exception>
+    public LogWriter(string directory, Action<LogStorageOptions> configure = null) : this(BuildOptions(directory, configure))
+    {
+    }
+
+    private static LogStorageOptions BuildOptions(string directory, Action<LogStorageOptions> configure)
+    {
+        var options = new LogStorageOptions { Directory = directory };
+        configure?.Invoke(options);
+        return options;
+    }
+
+    /// <summary>Opens or creates the log described by <paramref name="options"/>, with its <see cref="LogStorageOptions.PayloadTypes"/>.</summary>
+    /// <param name="options">Log configuration; copied, so later changes have no effect. Use separate options for each log.</param>
+    /// <exception cref="ArgumentException">
+    /// The options are invalid or contradict the existing log (see <see cref="LogStorageOptions.UpdateExistingLog"/>), the payload types don't fit
+    /// the schema, or the archive folder holds another log.
+    /// </exception>
+    /// <exception cref="InvalidOperationException">Another writer (of this or another process) has the log open; see <see cref="WriterLockFileName"/>.</exception>
+    public LogWriter(LogStorageOptions options) : this(options, (options ?? throw new ArgumentNullException(nameof(options))).PayloadTypes)
+    {
+    }
+
+    /// <summary>Opens or creates the log described by <paramref name="options"/> with other payload types than those of the options.</summary>
+    /// <param name="options">Log configuration; copied. If its schema is set, it must equal the schema of <paramref name="payloadTypes"/>.</param>
     /// <param name="payloadTypes">
-    /// Payload types of the log. Its type map must contain all entries of the persisted <c>types.map</c>
-    /// (create it with <see cref="LogPayloadTypeMap.Load"/>).
+    /// Payload types of the log, used instead of <see cref="LogStorageOptions.PayloadTypes"/>. Use a separate registry for each log: the
+    /// writer takes over the type ids stored in the log.
     /// </param>
-    /// <exception cref="ArgumentException">Options and payload types don't match or the type map is inconsistent with the log folder.</exception>
+    /// <exception cref="ArgumentException">
+    /// The options are invalid or contradict the existing log (see <see cref="LogStorageOptions.UpdateExistingLog"/>), the payload types don't fit
+    /// the schema or are used by another log with other type ids, or the archive folder holds another log.
+    /// </exception>
     /// <exception cref="InvalidOperationException">Another writer (of this or another process) has the log open; see <see cref="WriterLockFileName"/>.</exception>
     public LogWriter(LogStorageOptions options, LogPayloadTypeRegistry payloadTypes)
     {
-        this.options = options ?? throw new ArgumentNullException(nameof(options));
+        // The parameter is replaced as well, so nothing below uses the caller's object.
+        this.options = options = (options ?? throw new ArgumentNullException(nameof(options))).Copy();
         PayloadTypes = payloadTypes ?? throw new ArgumentNullException(nameof(payloadTypes));
         if (string.IsNullOrWhiteSpace(options.Directory)) throw new ArgumentException("Directory must be set.", nameof(options));
-        if (options.Schema == null) throw new ArgumentException("Schema must be set.", nameof(options));
-        if (options.Schema != payloadTypes.Schema) throw new ArgumentException("The payload types must be registered for the schema of the options.", nameof(payloadTypes));
+        if (options.ExplicitSchema != null && !payloadTypes.IsSchemaPreliminary && !LogIndexSchemaCodec.AreEqual(options.ExplicitSchema, payloadTypes.Schema))
+            throw new ArgumentException("The payload types must be registered for the schema of the options.", nameof(payloadTypes));
 
-        schema = options.Schema;
-        sourceCache = LogRecordFramer.CreateSourceCache(schema);
+        // Resolved once, so a later change of the current directory has no effect.
+        directory = Path.GetFullPath(options.Directory);
+        baseDirectory = System.IO.Directory.GetCurrentDirectory();
         ValidateZoneMapBlockSize(options.ZoneMapBlockSize);
-        ValidateMaintenanceOptions();
-        InitKeyState();
-
-        directory = options.Directory;
-        metadata = new LogEntryMetadata(schema);
-        fieldValues = new ulong[schema.Fields.Count];
-        indexBuffer = new byte[schema.RecordSize];
-        InitMonotonicFields();
-        InitHandleFields();
+        ValidateMaintenance(options.Maintenance, nameof(options));
+        ValidateRetention(options.Retention, nameof(options));
 
         System.IO.Directory.CreateDirectory(directory);
         writerLock = AcquireWriterLock(directory);
         segmentListChanges = LogSegmentListChanges.Get(directory);
         try
         {
-            VerifyTypeMap();
             logId = LogSchemaFile.TryLoad(directory, out var storedSchema, out var storedId) ? storedId : Guid.NewGuid();
+            CheckSchemaMatchesLog(options.ExplicitSchema ?? (payloadTypes.IsSchemaPreliminary ? null : payloadTypes.Schema), storedSchema);
+            CheckArchiveBelongsToLog(options.Retention, nameof(options));
+            ResolveKeyState();
+            var persistedTypes = LogPayloadTypeMap.Load(directory);
+            persistedTypeCount = persistedTypes.Count;
+            payloadTypes.AttachToLog(options.ExplicitSchema ?? storedSchema ?? payloadTypes.Schema, persistedTypes);
+
+            schema = payloadTypes.Schema;
+            sourceCache = LogRecordFramer.CreateSourceCache(schema);
+            metadata = new LogEntryMetadata(schema);
+            fieldValues = new ulong[schema.Fields.Count];
+            indexBuffer = new byte[schema.RecordSize];
+            InitKeyState();
+            InitMonotonicFields();
+            InitHandleFields();
+
             if (storedSchema == null || !LogIndexSchemaCodec.AreEqual(storedSchema, schema)) LogSchemaFile.Write(directory, schema, logId);
 
             OpenActiveSegment(storedSchema);
@@ -143,7 +194,7 @@ public sealed partial class LogWriter : ILogWriter
         StartMaintenance();
     }
 
-    /// <summary>File in the log folder that the active writer holds open exclusively, see <see cref="LogWriter(LogStorageOptions, LogPayloadTypeRegistry)"/>.</summary>
+    /// <summary>File in the log folder that the active writer holds open exclusively, see <see cref="LogWriter(LogStorageOptions)"/>.</summary>
     public const string WriterLockFileName = "writer.lock";
 
     // Held open with FileShare.None for the writer's lifetime. The OS releases it when the process ends, even after a crash,
@@ -168,7 +219,7 @@ public sealed partial class LogWriter : ILogWriter
     /// <inheritdoc/>
     public LogPayloadTypeRegistry PayloadTypes { get; }
 
-    /// <summary>Folder of the log.</summary>
+    /// <summary>Folder of the log (absolute path).</summary>
     public string Directory => directory;
 
     /// <summary>Id of the log, persisted in <c>schema.def</c> and every index header.</summary>
@@ -186,7 +237,7 @@ public sealed partial class LogWriter : ILogWriter
         using (writeLock.Lock())
         {
             CheckNotDisposed();
-            return AppendLocked(payload, true);
+            return AppendAsActualType(payload, true, DateTime.UtcNow);
         }
     }
 
@@ -212,9 +263,9 @@ public sealed partial class LogWriter : ILogWriter
             CheckNotDisposed();
             try
             {
-                var payloadType = ResolvePayloadType<T>();
+                LogPayloadType<T> payloadType = null;
                 DateTime now = DateTime.UtcNow;
-                foreach (var payload in payloads) ids.Add(AppendLocked(payload, false, payloadType, now));
+                foreach (var payload in payloads) ids.Add(AppendAsActualType(payload, false, ref payloadType, now));
             }
             finally
             {
@@ -237,7 +288,24 @@ public sealed partial class LogWriter : ILogWriter
         return EnqueueAppendMany(payloads, cancellationToken);
     }
 
-    private LogEntryId AppendLocked<T>(T payload, bool flush) => AppendLocked(payload, flush, ResolvePayloadType<T>(), DateTime.UtcNow);
+    /// <summary>Appends the payload with the definition of its actual type (see <see cref="LogPayloadTypeRegistry.GetOrRegisterActual{T}"/>).</summary>
+    /// <param name="payload">Payload to append.</param>
+    /// <param name="flush">Flushes the streams after writing.</param>
+    /// <param name="declaredType">Definition of <typeparamref name="T"/>; resolved when it is needed first, batch callers keep it for all entries.</param>
+    /// <param name="now">See <see cref="AppendLocked{T}"/>.</param>
+    /// <param name="reservedFlags">See <see cref="AppendLocked{T}"/>.</param>
+    private LogEntryId AppendAsActualType<T>(T payload, bool flush, ref LogPayloadType<T> declaredType, DateTime now, ulong reservedFlags = 0)
+    {
+        if (DeclaredType<T>.IsFinal || payload == null || payload.GetType() == typeof(T))
+            return AppendLocked(payload, flush, declaredType ??= ResolvePayloadType<T>(), now, reservedFlags);
+        return ResolveActualPayloadType<T>(payload.GetType()).AppendTo(this, payload, flush, now, reservedFlags);
+    }
+
+    private LogEntryId AppendAsActualType<T>(T payload, bool flush, DateTime now, ulong reservedFlags = 0)
+    {
+        LogPayloadType<T> declaredType = null;
+        return AppendAsActualType(payload, flush, ref declaredType, now, reservedFlags);
+    }
 
     // Single-entry cache of the last used payload type: consecutive appends of the same type skip the registry lookup.
     // Registered types are never removed, so a cached type stays valid. Only accessed under writeLock.
@@ -249,15 +317,41 @@ public sealed partial class LogWriter : ILogWriter
     {
         if (lastPayloadType is LogPayloadType<T> cached) return cached;
         var payloadType = PayloadTypes.GetOrRegister<T>();
-        // A new type id must be persisted before the first entry referencing it.
-        if (PayloadTypes.TypeMap.IsDirty) PayloadTypes.TypeMap.Write(directory);
-        lastPayloadType = payloadType;
+        RememberPayloadType(payloadType);
         return payloadType;
+    }
+
+    private LogPayloadType ResolveActualPayloadType<T>(Type actualType)
+    {
+        // An implicit type may be replaced by the declared one, so only explicit types are taken from the cache.
+        var cached = lastPayloadType;
+        if (cached != null && !cached.IsImplicit && cached.PayloadType == actualType) return cached;
+        var payloadType = PayloadTypes.GetOrRegisterActual<T>(actualType);
+        RememberPayloadType(payloadType);
+        return payloadType;
+    }
+
+    private void RememberPayloadType(LogPayloadType payloadType)
+    {
+        // A new type id must be persisted before the first entry referencing it.
+        if (PayloadTypes.TypeMap.Count != persistedTypeCount) WriteTypeMap();
+        lastPayloadType = payloadType;
+    }
+
+    // Entries of types.map. Not taken from TypeMap.IsDirty, which another log using the same registry may have reset.
+    private int persistedTypeCount;
+
+    private void WriteTypeMap()
+    {
+        // Read before writing: a type registered meanwhile is written the next time.
+        int count = PayloadTypes.TypeMap.Count;
+        PayloadTypes.TypeMap.Write(directory);
+        persistedTypeCount = count;
     }
 
     /// <param name="now">Wall-clock time; batch callers pass one value for all entries (fallback timestamp and age-based rollover).</param>
     /// <param name="reservedFlags">Reserved flags to set; only <see cref="LogReservedFlags.KeyDropped"/>, which requires a keyed entry.</param>
-    private LogEntryId AppendLocked<T>(T payload, bool flush, LogPayloadType<T> payloadType, DateTime now, ulong reservedFlags = 0)
+    internal LogEntryId AppendLocked<T>(T payload, bool flush, LogPayloadType<T> payloadType, DateTime now, ulong reservedFlags = 0)
     {
         metadata.Clear();
         payloadType.Extract(payload, now, metadata);
@@ -440,16 +534,6 @@ public sealed partial class LogWriter : ILogWriter
         return false;
     }
 
-    private void VerifyTypeMap()
-    {
-        var persisted = LogPayloadTypeMap.Load(directory);
-        foreach (var entry in persisted.Entries)
-        {
-            if (!PayloadTypes.TypeMap.TryGetId(entry.Key, out ushort id) || id != entry.Value)
-                throw new ArgumentException($"The type map of the payload types does not match '{LogPayloadTypeMap.FileName}' (type '{entry.Key}'). Create it with {nameof(LogPayloadTypeMap)}.{nameof(LogPayloadTypeMap.Load)}.");
-        }
-    }
-
     private string FindLastIndexFile(out uint lastSequence)
     {
         lastSequence = 0;
@@ -534,13 +618,16 @@ public sealed partial class LogWriter : ILogWriter
         RecoverZoneMap(lastIndexFile, unchangedEntries);
         RestoreMonotonicValues();
         RestoreActiveKeys(lastIndexFile);
+        StartNewSegmentIfSettingsChanged();
+    }
 
-        if (!LogIndexSchemaCodec.AreEqual(activeHeader.Schema, schema) || activeHeader.SecureDelete != options.Maintenance.SecureDelete)
-        {
-            // The only way to close an empty segment: readers then require the type map (see LogReader.HasEntries), so it must exist.
-            if (entryCount == 0 && !File.Exists(Path.Combine(directory, LogPayloadTypeMap.FileName))) PayloadTypes.TypeMap.Write(directory);
-            StartNewSegment(DateTime.UtcNow);
-        }
+    // Schema and secure delete are settings of a segment.
+    private void StartNewSegmentIfSettingsChanged()
+    {
+        if (LogIndexSchemaCodec.AreEqual(activeHeader.Schema, schema) && activeHeader.SecureDelete == options.Maintenance.SecureDelete) return;
+        // The only way to close an empty segment: readers then require the type map (see LogReader.HasEntries), so it must exist.
+        if (entryCount == 0 && !File.Exists(Path.Combine(directory, LogPayloadTypeMap.FileName))) WriteTypeMap();
+        StartNewSegment(DateTime.UtcNow);
     }
 
     /// <summary>

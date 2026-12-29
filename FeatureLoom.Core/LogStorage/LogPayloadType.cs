@@ -2,8 +2,10 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Threading;
 using FeatureLoom.Collections;
 using FeatureLoom.Helpers;
+using FeatureLoom.Serialization;
 
 namespace FeatureLoom.LogStorage;
 
@@ -31,10 +33,33 @@ public abstract class LogPayloadType
     public abstract Type PayloadType { get; }
 
     internal abstract void Validate(LogIndexSchema schema);
+
+    /// <summary>Registered on first use with default settings, not by the user.</summary>
+    internal bool IsImplicit { get; set; }
+
+    // 0: not determined yet, 1: yes, 2: no.
+    private int canBeFoundByName;
+
+    /// <summary>See <see cref="LogActualTypes.CanBeFoundByName"/>.</summary>
+    internal bool CanBeFoundByName
+    {
+        get
+        {
+            if (canBeFoundByName == 0) canBeFoundByName = LogActualTypes.CanBeFoundByName(PayloadType) ? 1 : 2;
+            return canBeFoundByName == 1;
+        }
+    }
+
+    /// <summary>Appends a payload whose type is only known at runtime. Must be called under the write lock of <paramref name="writer"/>.</summary>
+    internal abstract LogEntryId AppendTo(LogWriter writer, object payload, bool flush, DateTime now, ulong reservedFlags);
+
+    /// <summary>Decodes a payload for a caller that only knows a base type.</summary>
+    internal abstract bool TryDecodeObject(ByteSegment data, out object payload);
 }
 
 /// <summary>
-/// Prepared payload type: codec plus functions that derive timestamp, flags and custom field values from a payload.
+/// Defines how objects of type <typeparamref name="T"/> are stored in a log: the codec for the object itself, plus functions that derive the
+/// timestamp and the values of the flags and fields declared by name in the <see cref="LogIndexSchema"/> of the log.
 /// Fields without a configured function get the value 0 (or null source).
 /// Configure all functions before registering; the definition is frozen on registration.
 /// </summary>
@@ -73,11 +98,39 @@ public sealed class LogPayloadType<T> : LogPayloadType
     {
     }
 
-    /// <summary>Codec of the payload type.</summary>
-    public ILogEntryCodec<T> Codec { get; }
+    /// <summary>Codec of the payload type. Set it with <see cref="UseCodec(ILogEntryCodec{T})"/>.</summary>
+    public ILogEntryCodec<T> Codec { get; private set; }
 
     /// <inheritdoc/>
     public override Type PayloadType => typeof(T);
+
+    /// <summary>Sets the codec used to encode/decode payloads. If not set, <see cref="JsonLogEntryCodec{T}"/> is used.</summary>
+    public LogPayloadType<T> UseCodec(ILogEntryCodec<T> codec)
+    {
+        CheckNotFrozen();
+        Codec = codec ?? throw new ArgumentNullException(nameof(codec));
+        return this;
+    }
+
+    /// <summary>Sets a codec built from delegates.</summary>
+    /// <param name="encode">Writes the encoded payload to the stream.</param>
+    /// <param name="decode">Decodes a payload from the stored bytes; throwing signals invalid data.</param>
+    public LogPayloadType<T> UseCodec(Action<T, Stream> encode, Func<ByteSegment, T> decode) => UseCodec(new DelegateLogEntryCodec<T>(encode, decode));
+
+    /// <summary>Stores only the declared members in a compact binary form, see <see cref="SelectiveLogEntryCodec{T}"/>.</summary>
+    /// <param name="factory">Creates the object the members are restored into. Can be null for structs.</param>
+    /// <param name="declareMembers">
+    /// Declares the members, e.g. <c>members => members.Member(1, m => m.Value, (m, value) => m.Value = value)</c>. See
+    /// <see cref="SelectiveSerializer{T}"/> for the rules on changing them later.
+    /// </param>
+    public LogPayloadType<T> UseSelectiveCodec(Func<T> factory, Action<SelectiveSerializer<T>> declareMembers)
+    {
+        CheckNotFrozen();
+        if (declareMembers == null) throw new ArgumentNullException(nameof(declareMembers));
+        var serializer = new SelectiveSerializer<T>(factory);
+        declareMembers(serializer);
+        return UseCodec(new SelectiveLogEntryCodec<T>(serializer));
+    }
 
     /// <summary>Derives the timestamp from the payload. If not set, the write time (UTC now) is used.</summary>
     public LogPayloadType<T> Timestamp(Func<T, DateTime> getter)
@@ -152,6 +205,16 @@ public sealed class LogPayloadType<T> : LogPayloadType
         }
     }
 
+    internal override LogEntryId AppendTo(LogWriter writer, object payload, bool flush, DateTime now, ulong reservedFlags) =>
+        writer.AppendLocked((T)payload, flush, this, now, reservedFlags);
+
+    internal override bool TryDecodeObject(ByteSegment data, out object payload)
+    {
+        bool success = Codec.TryDecode(data, out T value);
+        payload = success ? value : null;
+        return success;
+    }
+
     internal override void Validate(LogIndexSchema schema)
     {
         int fieldCount = schema.Fields.Count;
@@ -219,7 +282,7 @@ public sealed class LogPayloadTypeRegistry
 
     /// <summary>Creates an empty registry for <paramref name="schema"/>.</summary>
     /// <param name="schema">Schema the types are validated against.</param>
-    /// <param name="typeMap">Persisted name-to-id map of the log; a new empty map if null.</param>
+    /// <param name="typeMap">Initial name-to-id map; a new empty map if null. Not required: a <see cref="LogWriter"/> takes over the ids stored in its log.</param>
     /// <param name="allowImplicitTypes">If true, unregistered types are registered implicitly on first use (see <see cref="GetOrRegister{T}"/>).</param>
     public LogPayloadTypeRegistry(LogIndexSchema schema, LogPayloadTypeMap typeMap = null, bool allowImplicitTypes = true)
     {
@@ -228,19 +291,51 @@ public sealed class LogPayloadTypeRegistry
         AllowImplicitTypes = allowImplicitTypes;
     }
 
+    /// <summary>Creates a registry whose schema was not chosen by the user and is replaced by the stored one of an existing log.</summary>
+    internal static LogPayloadTypeRegistry CreateWithPreliminarySchema(LogIndexSchema schema) => new LogPayloadTypeRegistry(schema) { isSchemaPreliminary = true };
+
+    private volatile bool isSchemaPreliminary;
+    // Set once a writer uses the type ids: they are in its log then and must not change anymore.
+    private bool areTypeIdsFixed;
+
+    /// <summary>True until the schema is set by <see cref="AdoptSchema"/> or <see cref="AttachToLog"/>.</summary>
+    internal bool IsSchemaPreliminary => isSchemaPreliminary;
+
     /// <summary>If true, unregistered types are registered on first use with default settings.</summary>
     public bool AllowImplicitTypes { get; }
 
     /// <summary>Schema the types are validated against.</summary>
-    public LogIndexSchema Schema { get; }
+    public LogIndexSchema Schema { get; private set; }
 
-    /// <summary>Name-to-id map of the log. Must be persisted if <see cref="LogPayloadTypeMap.IsDirty"/>.</summary>
-    public LogPayloadTypeMap TypeMap { get; }
+    /// <summary>
+    /// Name-to-id map of the log. The ids of a new registry are provisional until a <see cref="LogWriter"/> is created with it, which takes
+    /// over the ids stored in the log.
+    /// </summary>
+    public LogPayloadTypeMap TypeMap { get; private set; }
 
     /// <summary>Registered payload types.</summary>
     public IEnumerable<LogPayloadType> Types => byId.Values;
 
-    /// <summary>Validates, freezes and registers a payload type and assigns its type id.</summary>
+    /// <summary>
+    /// Defines and registers the payload type for <typeparamref name="T"/>, e.g.
+    /// <c>Register&lt;MachineEvent&gt;("MachineEvent", type => type.Timestamp(e => e.Time))</c>.
+    /// </summary>
+    /// <param name="name">
+    /// Stable name persisted in the log. Defaults to the simplified type name of <typeparamref name="T"/>; set it explicitly to keep
+    /// existing logs readable after renaming the CLR type.
+    /// </param>
+    /// <param name="configure">
+    /// Sets the codec, timestamp, flags and fields. Optional; the definition can't be changed afterwards. If it throws, nothing is registered.
+    /// </param>
+    /// <exception cref="ArgumentException">The type conflicts with the schema or an already registered type, or no type id is left.</exception>
+    public LogPayloadTypeRegistry Register<T>(string name = null, Action<LogPayloadType<T>> configure = null)
+    {
+        var payloadType = new LogPayloadType<T>(name: name);
+        configure?.Invoke(payloadType);
+        return Register(payloadType);
+    }
+
+    /// <summary>Validates, freezes and registers a payload type created before and assigns its type id.</summary>
     /// <exception cref="ArgumentException">The type conflicts with the schema or an already registered type, or no type id is left.</exception>
     public LogPayloadTypeRegistry Register<T>(LogPayloadType<T> payloadType)
     {
@@ -265,10 +360,42 @@ public sealed class LogPayloadTypeRegistry
         using (registerLock.Lock())
         {
             if (TryGet<T>(out payloadType)) return payloadType;
-            payloadType = new LogPayloadType<T>();
+            payloadType = new LogPayloadType<T> { IsImplicit = true };
             RegisterLocked(payloadType);
             return payloadType;
         }
+    }
+
+    /// <summary>
+    /// Gets the definition a payload of type <paramref name="actualType"/> is stored with if it is appended as <typeparamref name="T"/>:
+    /// the one of the actual type (registered implicitly if necessary), unless only <typeparamref name="T"/> was registered explicitly
+    /// or the actual type can't be found by its name when reading. Doesn't depend on the types appended before.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">Neither type is prepared and implicit types are not allowed.</exception>
+    internal LogPayloadType GetOrRegisterActual<T>(Type actualType)
+    {
+        if (byClrType.TryGetValue(actualType, out var actual) && !actual.IsImplicit) return actual;
+        if (byClrType.TryGetValue(typeof(T), out var declared) && !declared.IsImplicit) return declared;
+        if (!AllowImplicitTypes) throw new InvalidOperationException($"Type {actualType} is not a prepared payload type of this log.");
+        if (actual != null) return actual.CanBeFoundByName ? actual : GetOrRegister<T>();
+        return LogActualTypes.CanBeFoundByName(actualType) ? LogPayloadTypeFactory.For(actualType).GetOrRegister(this) : GetOrRegister<T>();
+    }
+
+    /// <summary>Fails if payloads declared as <typeparamref name="T"/> can never be appended.</summary>
+    /// <exception cref="InvalidOperationException">Implicit types are not allowed and no registered type fits.</exception>
+    internal void CheckAppendable<T>()
+    {
+        if (DeclaredType<T>.IsFinal)
+        {
+            GetOrRegister<T>();
+            return;
+        }
+        if (AllowImplicitTypes) return;
+        foreach (var type in Types)
+        {
+            if (typeof(T).IsAssignableFrom(type.PayloadType)) return;
+        }
+        throw new InvalidOperationException($"Type {typeof(T)} is not a prepared payload type of this log.");
     }
 
     private void RegisterLocked<T>(LogPayloadType<T> payloadType)
@@ -278,13 +405,14 @@ public sealed class LogPayloadTypeRegistry
 
         payloadType.Validate(Schema);
         if (!TypeMap.TryGetId(payloadType.Name, out ushort typeId) && !TypeMap.TryAdd(payloadType.Name, Schema.MaxTypeId, out typeId))
-            throw new ArgumentException($"No type id left for payload type '{payloadType.Name}' (type id size {Schema.TypeIdSize} B).", nameof(payloadType));
+            throw CreateNoTypeIdLeftException(payloadType.Name);
         if (typeId > Schema.MaxTypeId) throw new ArgumentException($"Type id {typeId} of payload type '{payloadType.Name}' exceeds the schema's type id size ({Schema.TypeIdSize} B).", nameof(payloadType));
         payloadType.TypeId = typeId;
 
         byClrType = new Dictionary<Type, LogPayloadType>(byClrType) { { typeof(T), payloadType } };
         byId = new Dictionary<ushort, LogPayloadType>(byId) { { typeId, payloadType } };
-        byName = new Dictionary<string, LogPayloadType>(byName, StringComparer.Ordinal) { { payloadType.Name, payloadType } };
+        // Last: it is the RegistrationVersion.
+        Volatile.Write(ref byName, new Dictionary<string, LogPayloadType>(byName, StringComparer.Ordinal) { { payloadType.Name, payloadType } });
     }
 
     /// <summary>Gets the prepared payload type for <typeparamref name="T"/>. Exact type match; base types are not considered.</summary>
@@ -309,6 +437,76 @@ public sealed class LogPayloadTypeRegistry
 
     /// <summary>Gets a payload type by its name.</summary>
     public bool TryGet(string name, out LogPayloadType payloadType) => byName.TryGetValue(name, out payloadType);
+
+    internal bool Contains(Type payloadType) => byClrType.ContainsKey(payloadType);
+
+    /// <summary>Changes with every registration. Read it before looking up types to detect later changes.</summary>
+    internal object RegistrationVersion => Volatile.Read(ref byName);
+
+    /// <summary>Replaces a preliminary schema by the one of the log; no effect if the schema is not preliminary.</summary>
+    /// <exception cref="ArgumentException">A registered type doesn't fit the schema.</exception>
+    internal void AdoptSchema(LogIndexSchema schema)
+    {
+        using (registerLock.Lock()) AdoptSchemaLocked(schema);
+    }
+
+    private void AdoptSchemaLocked(LogIndexSchema schema)
+    {
+        if (!isSchemaPreliminary) return;
+        foreach (var type in byId.Values) type.Validate(schema);
+        Schema = schema;
+        isSchemaPreliminary = false;
+    }
+
+    /// <summary>
+    /// Prepares the registry for the writer of a log: replaces a preliminary schema by <paramref name="schema"/> and takes over the ids
+    /// persisted in the log. Types registered before get the log's ids, or new ones if the log doesn't know them. This is only possible for
+    /// the first writer; afterwards the ids are fixed and a contradicting log is rejected.
+    /// </summary>
+    /// <exception cref="ArgumentException">The types don't fit the schema or the persisted ids.</exception>
+    internal void AttachToLog(LogIndexSchema schema, LogPayloadTypeMap persisted)
+    {
+        using (registerLock.Lock())
+        {
+            AdoptSchemaLocked(schema);
+            if (!TypeMap.TryImportAll(persisted))
+            {
+                if (areTypeIdsFixed)
+                    throw new ArgumentException($"The payload types are already used by another log with other type ids than '{LogPayloadTypeMap.FileName}'. Use a separate {nameof(LogPayloadTypeRegistry)} for each log.");
+                ReassignTypeIds(persisted);
+            }
+            foreach (var type in byId.Values)
+            {
+                if (type.TypeId > Schema.MaxTypeId) throw CreateNoTypeIdLeftException(type.Name);
+            }
+            areTypeIdsFixed = true;
+        }
+    }
+
+    private void ReassignTypeIds(LogPayloadTypeMap persisted)
+    {
+        var map = new LogPayloadTypeMap();
+        map.TryImportAll(persisted);
+        var types = new List<LogPayloadType>(byId.Values);
+        types.Sort((a, b) => a.TypeId.CompareTo(b.TypeId));
+        foreach (var type in types)
+        {
+            if (!map.TryGetId(type.Name, out _) && !map.TryAdd(type.Name, Schema.MaxTypeId, out _)) throw CreateNoTypeIdLeftException(type.Name);
+        }
+
+        var newById = new Dictionary<ushort, LogPayloadType>();
+        foreach (var type in types)
+        {
+            map.TryGetId(type.Name, out ushort typeId);
+            type.TypeId = typeId;
+            newById.Add(typeId, type);
+        }
+        TypeMap = map;
+        byId = newById;
+    }
+
+    private ArgumentException CreateNoTypeIdLeftException(string name) =>
+        new ArgumentException($"No type id left for payload type '{name}': the schema of the log allows {Schema.MaxTypeId + 1} payload type(s) (type id size {Schema.TypeIdSize} B).");
 
     /// <summary>
     /// Adds the entries of the log's persisted map (loaded by a reader) that are unknown to <see cref="TypeMap"/>, so types registered

@@ -51,7 +51,7 @@ public sealed partial class LogWriter
 	/// The outcome is reported to <paramref name="callback"/> (if given) after the entry's batch was written.
 	/// Without a callback, write errors are not observed. Value type payloads are not boxed.
 	/// </remarks>
-	/// <typeparam name="T">Prepared payload type.</typeparam>
+	/// <typeparam name="T">Declared type; the payload is stored as its actual type (see <see cref="ILogWriter"/>).</typeparam>
 	/// <param name="payload">Payload to append.</param>
 	/// <param name="callback">Optional outcome receiver.</param>
 	/// <param name="state">Optional state passed to <paramref name="callback"/>.</param>
@@ -172,13 +172,15 @@ public sealed partial class LogWriter
 	{
 		while (true)
 		{
-			TimeSpan delay = options.Flush.MaxBufferDelay;
-			if (delay > TimeSpan.Zero)
+			if (options.Flush.MaxBufferDelay > TimeSpan.Zero)
 			{
+				TimeSpan delay;
 				Task fullTask = null;
 				using (queueLock.Lock())
 				{
-					if (!queueClosed && queuedEntries < options.Flush.MaxBufferedEntries)
+					// Read under the lock: ChangeFlush ends the wait for a former delay.
+					delay = options.Flush.MaxBufferDelay;
+					if (delay > TimeSpan.Zero && !queueClosed && queuedEntries < options.Flush.MaxBufferedEntries)
 					{
 						batchFullSignal = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
 						fullTask = batchFullSignal.Task;
@@ -347,7 +349,7 @@ public sealed partial class LogWriter
 		public override LogEntryId Write(LogWriter writer, object payload)
 		{
 			T value = typeof(T).IsValueType ? ((ValueWrapper<T>)payload).UnwrapAndDispose() : (T)payload;
-			return writer.AppendLocked(value, false, writer.ResolvePayloadType<T>(), writer.batchNow);
+			return writer.AppendAsActualType(value, false, writer.batchNow);
 		}
 
 		public override void Release(object payload)
@@ -428,9 +430,9 @@ public sealed partial class LogWriter
 
 		public void Write(LogWriter writer)
 		{
-			var payloadType = writer.ResolvePayloadType<T>();
-			if (payloads == null) Ids.Add(writer.AppendLocked(single, false, payloadType, writer.batchNow));
-			else for (int i = 0; i < payloads.Count; i++) Ids.Add(writer.AppendLocked(payloads[i], false, payloadType, writer.batchNow));
+			LogPayloadType<T> payloadType = null;
+			if (payloads == null) Ids.Add(writer.AppendAsActualType(single, false, ref payloadType, writer.batchNow));
+			else for (int i = 0; i < payloads.Count; i++) Ids.Add(writer.AppendAsActualType(payloads[i], false, ref payloadType, writer.batchNow));
 		}
 
 		/// <summary>Drops payload references and returns the pooled snapshot (called once by the queue).</summary>

@@ -306,7 +306,7 @@ public partial class LogReaderTests
         var oldSchema = CreateSchema();
         var newSchema = CreateSchema(withAudit: true);
         var records = await WriteSummarySample(oldSchema, segments: 3);
-        using (var writer = CreateZoneMapWriter(newSchema, 64))
+        using (var writer = CreateZoneMapWriter(newSchema, 64, true))
         {
             for (int i = 3 * SummarySegmentSize; i < 6 * SummarySegmentSize; i++)
             {
@@ -335,7 +335,7 @@ public partial class LogReaderTests
         int next = 0;
         foreach (var schema in new[] { plain, audited, plain, plain, audited })
         {
-            using var writer = CreateZoneMapWriter(schema, 64);
+            using var writer = CreateZoneMapWriter(schema, 64, true);
             for (int segment = 0; segment < 2; segment++)
             {
                 await writer.RolloverAsync();

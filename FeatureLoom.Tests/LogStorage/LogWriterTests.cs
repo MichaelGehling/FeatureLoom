@@ -128,7 +128,7 @@ public class LogWriterTests : LogStorageTestBase
             flagNames: new[] { "error", "audit" },
             fields: new[] { new LogFieldDefinition("level", LogFieldKind.Raw, 1), new LogFieldDefinition("user", LogFieldKind.Hash, 4) },
             typeIdSize: 1);
-        using (var writer = CreateWriter(changed))
+        using (var writer = CreateWriter(changed, o => o.UpdateExistingLog = true))
         {
             var id = writer.Append(new Msg());
             Assert.Equal(firstSequence + 1, id.SegmentSequence);
@@ -176,7 +176,7 @@ public class LogWriterTests : LogStorageTestBase
             flagNames: new[] { "error", "audit" },
             fields: new[] { new LogFieldDefinition("level", LogFieldKind.Raw, 1), new LogFieldDefinition("user", LogFieldKind.Hash, 4) },
             typeIdSize: 1);
-        using (CreateWriter(changed)) { }
+        using (CreateWriter(changed, o => o.UpdateExistingLog = true)) { }
         // The empty first segment was closed; readers require the type map as soon as a closed segment exists.
         Assert.Equal(2, IndexFiles().Length);
         var registry = new LogPayloadTypeRegistry(changed, LogPayloadTypeMap.Load(directory));
@@ -264,6 +264,15 @@ public class LogWriterTests : LogStorageTestBase
             Assert.True(new FileInfo(segmentFile).Length < segmentLength - 200);
             Assert.Equal(1u, writer.Append(new Msg()).EntryIndex);
         }
+    }
+
+    [Fact]
+    public void Append_ValueLargerThanFieldSize_ThrowsAndWritesNothing()
+    {
+        using var writer = CreateWriter();
+        Assert.Equal(0u, writer.Append(new Msg { Level = 255 }).EntryIndex);
+        Assert.Throws<ArgumentException>(() => writer.Append(new Msg { Level = 256 }));
+        Assert.Equal(1u, writer.Append(new Msg { Level = 1 }).EntryIndex);
     }
 
     [Fact]

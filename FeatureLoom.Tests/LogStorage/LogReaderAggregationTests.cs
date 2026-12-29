@@ -40,10 +40,11 @@ public class LogReaderAggregationTests : LogStorageTestBase
         return registry;
     }
 
-    private LogWriter CreateWriter(LogIndexSchema schema) => new LogWriter(new LogStorageOptions
+    private LogWriter CreateWriter(LogIndexSchema schema, bool updateLog = false) => new LogWriter(new LogStorageOptions
     {
         Directory = directory,
         Schema = schema,
+        UpdateExistingLog = updateLog,
         Flush = new LogFlushPolicy { FlushToDisk = false },
         Maintenance = { AutoRun = false }
     }, CreateRegistry(schema));
@@ -132,9 +133,9 @@ public class LogReaderAggregationTests : LogStorageTestBase
         var third = CreateMessages(300, 300, 100);
         var fourth = CreateMessages(100, 300, 400);
         using (var writer = CreateWriter(withoutPath)) writer.AppendMany(first);
-        using (var writer = CreateWriter(CreateSchema(LogFieldKind.Hash, 4))) writer.AppendMany(second);
-        using (var writer = CreateWriter(CreateSchema(LogFieldKind.Handle, 1))) writer.AppendMany(third);
-        using (var writer = CreateWriter(CreateSchema(LogFieldKind.Handle, 2))) writer.AppendMany(fourth);
+        using (var writer = CreateWriter(CreateSchema(LogFieldKind.Hash, 4), true)) writer.AppendMany(second);
+        using (var writer = CreateWriter(CreateSchema(LogFieldKind.Handle, 1), true)) writer.AppendMany(third);
+        using (var writer = CreateWriter(CreateSchema(LogFieldKind.Handle, 2), true)) writer.AppendMany(fourth);
 
         using var reader = CreateReader(CreateSchema());
         // Segments without the field are skipped and don't count towards the limit; Hash and Handle segments are combined.

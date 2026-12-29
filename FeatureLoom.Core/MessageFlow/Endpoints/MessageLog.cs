@@ -52,12 +52,12 @@ public sealed class MessageLog<T> : IMessageSink<T>, ILogBuffer<T>
     /// <param name="onStorageError">Optional handler for write errors; without one, write errors are not observed.</param>
     /// <exception cref="ArgumentOutOfRangeException">Thrown when <paramref name="bufferSize"/> is less than or equal to zero.</exception>
     /// <exception cref="ArgumentNullException"><paramref name="storage"/> is null.</exception>
-    /// <exception cref="InvalidOperationException"><typeparamref name="T"/> is not a payload type of the log and implicit types are not allowed.</exception>
+    /// <exception cref="InvalidOperationException">The log has no payload type for <typeparamref name="T"/> or a derived type and implicit types are not allowed.</exception>
     public MessageLog(int bufferSize, LogWriter storage, Action<Exception> onStorageError = null) : this(bufferSize)
     {
         this.storage = storage ?? throw new ArgumentNullException(nameof(storage));
         // Fails early instead of on the first message.
-        storage.PayloadTypes.GetOrRegister<T>();
+        storage.PayloadTypes.CheckAppendable<T>();
         if (onStorageError != null) storageCallback = new StorageErrorCallback(onStorageError);
     }
 

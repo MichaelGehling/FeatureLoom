@@ -62,7 +62,7 @@ internal sealed class LogKeyConfig : IEquatable<LogKeyConfig>
 
     public static LogKeyConfig FromPolicy(LogKeyStatePolicy policy)
     {
-        if (policy == null) return null;
+        if (policy == null || !policy.Enabled) return null;
         var fields = new string[policy.KeyFields?.Count ?? 0];
         for (int i = 0; i < fields.Length; i++) fields[i] = policy.KeyFields[i];
         return new LogKeyConfig(fields, policy.IncludeTypeInKey);

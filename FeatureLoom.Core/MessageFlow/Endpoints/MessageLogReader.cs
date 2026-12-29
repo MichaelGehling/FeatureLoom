@@ -87,10 +87,10 @@ public sealed class MessageLogReader<T> : IMessageSource<T>
     }
 
     /// <summary>
-    /// Creates a new <see cref="MessageLogReader{T}"/> that reads the entries of payload type <typeparamref name="T"/> from a LogStorage log.
+    /// Creates a new <see cref="MessageLogReader{T}"/> that reads the entries of type <typeparamref name="T"/> (including derived types) from a LogStorage log.
     /// </summary>
     /// <remarks>
-    /// Entries of other payload types and deleted entries are skipped. The reader does not own <paramref name="storage"/>:
+    /// Entries of other types and deleted entries are skipped. The reader does not own <paramref name="storage"/>:
     /// dispose it after the reader loop has completed.
     /// </remarks>
     /// <param name="storage">Reader of the log.</param>

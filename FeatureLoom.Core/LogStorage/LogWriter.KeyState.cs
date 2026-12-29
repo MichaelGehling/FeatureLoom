@@ -61,7 +61,7 @@ public sealed partial class LogWriter
         {
             CheckNotDisposed();
             if (keyConfig == null) throw new InvalidOperationException($"The log has no key state (see {nameof(LogStorageOptions)}.{nameof(LogStorageOptions.KeyState)}).");
-            return AppendLocked(payload, true, ResolvePayloadType<T>(), DateTime.UtcNow, LogReservedFlags.KeyDropped);
+            return AppendAsActualType(payload, true, DateTime.UtcNow, LogReservedFlags.KeyDropped);
         }
     }
 
@@ -122,15 +122,13 @@ public sealed partial class LogWriter
     }
 
     /// <summary>
-    /// On open: completes or discards interrupted file replacements, creates <c>keys.state</c> (empty) if it is missing or has another
-    /// key configuration (rebuilt by the maintenance), or deletes the state files if the key state is disabled.
+    /// On open, after <see cref="ResolveKeyState"/>: creates <c>keys.state</c> (empty) if it is missing or has another key configuration
+    /// (rebuilt by the maintenance), or deletes the state files if the key state is disabled.
     /// </summary>
     private void OpenKeyState()
     {
         string statePath = KeyStatePath;
         string retiredPath = RetiredValuesPath;
-        RecoverKeyStateTemp(statePath, data => LogKeyStateFile.TryParse(data) != null);
-        RecoverKeyStateTemp(retiredPath, data => LogRetiredValuesFile.TryParse(data) != null);
         foreach (var tempFile in System.IO.Directory.GetFiles(directory, LogSegmentFiles.Prefix + ".*" + LogSegmentFiles.KeyFileExtension + LogCompressedSegment.TempExtension))
         {
             AtomicFile.TryDelete(tempFile);

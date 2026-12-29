@@ -47,8 +47,19 @@ public sealed partial class LogReader : ILogReader
     // Signals segments created by writers of this process.
     private readonly LogSegmentListChanges.Counter segmentListChanges;
 
+    private readonly LogPayloadTypeRegistry payloadTypes;
+
+    /// <summary>
+    /// Opens the log in <paramref name="directory"/> for reading, with the schema stored in the log. Also works on read-only archives.
+    /// Payload types stored with an own codec or name must be registered in <see cref="PayloadTypes"/>; other types are read as JSON.
+    /// </summary>
+    /// <param name="directory">Folder of the log, absolute or relative to the current directory. It may be created later.</param>
+    public LogReader(string directory) : this(directory, LogPayloadTypeRegistry.CreateWithPreliminarySchema(LogStorageOptions.DefaultSchema))
+    {
+    }
+
     /// <summary>Opens the log in <paramref name="directory"/> for reading. Also works on read-only archives.</summary>
-    /// <param name="directory">Folder of the log.</param>
+    /// <param name="directory">Folder of the log, absolute or relative to the current directory.</param>
     /// <param name="payloadTypes">
     /// Prepared payload types used to decode payloads. Type ids are resolved by name from the log's type map, so ids the registry
     /// assigned itself don't matter; persisted ids it doesn't know yet are imported, so types it registers later get the log's ids.
@@ -56,35 +67,47 @@ public sealed partial class LogReader : ILogReader
     public LogReader(string directory, LogPayloadTypeRegistry payloadTypes)
     {
         if (string.IsNullOrWhiteSpace(directory)) throw new ArgumentException("Directory must be set.", nameof(directory));
-        Directory = directory;
-        PayloadTypes = payloadTypes ?? throw new ArgumentNullException(nameof(payloadTypes));
-        segmentListChanges = LogSegmentListChanges.Get(directory);
+        this.payloadTypes = payloadTypes ?? throw new ArgumentNullException(nameof(payloadTypes));
+        Directory = Path.GetFullPath(directory);
+        segmentListChanges = LogSegmentListChanges.Get(Directory);
     }
 
-    /// <summary>Folder of the log.</summary>
+    /// <summary>Folder of the log (absolute path).</summary>
     public string Directory { get; }
 
     /// <inheritdoc/>
     public LogIndexSchema Schema => PayloadTypes.Schema;
 
     /// <inheritdoc/>
-    public LogPayloadTypeRegistry PayloadTypes { get; }
+    public LogPayloadTypeRegistry PayloadTypes
+    {
+        get
+        {
+            // The log may be created after the reader, so its schema is looked up until it exists.
+            if (payloadTypes.IsSchemaPreliminary && LogSchemaFile.TryLoad(Directory, out var schema, out _)) payloadTypes.AdoptSchema(schema);
+            return payloadTypes;
+        }
+    }
 
     /// <inheritdoc/>
-    /// <remarks>Deleted entries and entries of another payload type are not found.</remarks>
+    /// <remarks>Deleted entries and entries that aren't of type <typeparamref name="T"/> are not found.</remarks>
     public Task<(bool found, LogEntry<T> entry)> TryReadAsync<T>(LogEntryId id, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
         CheckNotDisposed();
-        if (!TryResolveType(out LogPayloadType<T> payloadType, out ushort typeId)) return NotFound<T>.Task;
+        var types = SelectTypes<T>(refresh: false);
+        if (DeclaredType<T>.IsFinal && types.Ids.Length == 0) return NotFound<T>.Task;
         // A segment list change signaled by a writer of this process (e.g. retention) retires cached handles of removed segments.
         if (segmentListChanges.Version != Volatile.Read(ref segmentListChangeVersion)) GetSegmentList();
         var handle = AcquireHandle(id.SegmentSequence);
         if (handle == null) return NotFound<T>.Task;
         try
         {
-            if (!handle.TryRead(id.EntryIndex, payloadType, typeId, out var entry)) return NotFound<T>.Task;
-            return Task.FromResult((true, entry));
+            bool found = handle.TryRead(id.EntryIndex, types, out var entry, out ushort? otherTypeId);
+            // The type may have been added to the log since the types were selected.
+            if (otherTypeId.HasValue && !DeclaredType<T>.IsFinal && !types.IsKnown(otherTypeId.Value))
+                found = handle.TryRead(id.EntryIndex, SelectTypes<T>(), out entry, out _);
+            return found ? Task.FromResult((true, entry)) : NotFound<T>.Task;
         }
         finally
         {
@@ -93,7 +116,7 @@ public sealed partial class LogReader : ILogReader
     }
 
     /// <inheritdoc/>
-    public Task<IReadOnlyList<LogEntry<T>>> QueryAsync<T>(LogQuery query, CancellationToken cancellationToken = default)
+    public Task<IReadOnlyList<LogEntry<T>>> QueryAsync<T>(LogQuery query = null, CancellationToken cancellationToken = default)
     {
         var result = new List<LogEntry<T>>();
         foreach (var entry in Query<T>(query, cancellationToken)) result.Add(entry);
@@ -101,7 +124,7 @@ public sealed partial class LogReader : ILogReader
     }
 
     /// <inheritdoc/>
-    public Task<IReadOnlyList<LogEntryInfo>> QueryInfoAsync(LogQuery query, CancellationToken cancellationToken = default)
+    public Task<IReadOnlyList<LogEntryInfo>> QueryInfoAsync(LogQuery query = null, CancellationToken cancellationToken = default)
     {
         var result = new List<LogEntryInfo>();
         foreach (var cursor in Scan(query, null, cancellationToken)) result.Add(cursor.GetInfo());
@@ -109,7 +132,7 @@ public sealed partial class LogReader : ILogReader
     }
 
     /// <inheritdoc/>
-    public Task<long> CountAsync(LogQuery query, CancellationToken cancellationToken = default)
+    public Task<long> CountAsync(LogQuery query = null, CancellationToken cancellationToken = default)
     {
         long count = 0;
         foreach (var _ in Scan(query, null, cancellationToken)) count++;
@@ -205,7 +228,7 @@ public sealed partial class LogReader : ILogReader
 #if NETSTANDARD2_1_OR_GREATER || NET
 #pragma warning disable CS1998 // File access is synchronous for now; the async signature keeps the contract stable.
     /// <inheritdoc/>
-    public async IAsyncEnumerable<LogEntry<T>> QueryStreamAsync<T>(LogQuery query, [EnumeratorCancellation] CancellationToken cancellationToken = default)
+    public async IAsyncEnumerable<LogEntry<T>> QueryStreamAsync<T>(LogQuery query = null, [EnumeratorCancellation] CancellationToken cancellationToken = default)
 #pragma warning restore CS1998
     {
         foreach (var entry in Query<T>(query, cancellationToken)) yield return entry;
@@ -218,22 +241,24 @@ public sealed partial class LogReader : ILogReader
         disposed = true;
         DisposeHandles();
         DisposeHandleTable();
+        DisposeTypeMapFile();
     }
 
     private IEnumerable<LogEntry<T>> Query<T>(LogQuery query, CancellationToken cancellationToken)
     {
         CheckNotDisposed();
-        if (!TryResolveType(out LogPayloadType<T> payloadType, out ushort typeId)) yield break;
-        if (query?.TypeIds != null && !Contains(query.TypeIds, typeId)) yield break;
+        var types = SelectTypes<T>();
+        if (!types.TryRestrict(ref query, out ushort? typeId)) yield break;
 
         foreach (var cursor in Scan(query, typeId, cancellationToken))
         {
             var record = new LogRecord();
             // Entries that can't be decoded (e.g. torn tail being written) are skipped.
             // The payload refers to the cursor's buffer, so it is decoded before the scan continues.
-            if (cursor.TryReadRecord(ref record) && payloadType.Codec.TryDecode(record.Payload, out T payload))
+            var info = cursor.GetInfo();
+            if (cursor.TryReadRecord(ref record) && types.TryDecode(info.TypeId, record.Payload, out T payload))
             {
-                yield return new LogEntry<T>(cursor.GetInfo(), payload);
+                yield return new LogEntry<T>(info, payload);
             }
             else cursor.IsDiscarded = true;
         }
@@ -281,6 +306,41 @@ public sealed partial class LogReader : ILogReader
 
     private static readonly PersistedTypeMap NoTypeMap = new PersistedTypeMap(new LogPayloadTypeMap(), 0);
     private const int TypeMapLoadAttempts = 10;
+
+    // Only used to check for new types: the length of an open file is known much faster than that of a path.
+    private LogReadFile typeMapFile;
+
+    /// <summary>Current type map of the log. Loads it again if types were added; otherwise only checks the length of the open file.</summary>
+    private PersistedTypeMap GetPersistedTypes()
+    {
+        var current = Volatile.Read(ref persistedTypes);
+        // The map file is append-only and never replaced, so an open handle always refers to the current one.
+        if (current == null || current.FileLength == 0) return RefreshPersistedTypes(current);
+        try
+        {
+            var file = Volatile.Read(ref typeMapFile);
+            if (file == null)
+            {
+                file = new LogReadFile(Path.Combine(Directory, LogPayloadTypeMap.FileName));
+                var existing = Interlocked.CompareExchange(ref typeMapFile, file, null);
+                if (existing != null)
+                {
+                    file.Dispose();
+                    file = existing;
+                }
+                // Disposed meanwhile: nobody else would close the file.
+                else if (Volatile.Read(ref disposed)) DisposeTypeMapFile();
+            }
+            if (file.GetLength() == current.FileLength) return current;
+        }
+        catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is ObjectDisposedException)
+        {
+            // Handled by the reload, which retries.
+        }
+        return RefreshPersistedTypes(current);
+    }
+
+    private void DisposeTypeMapFile() => Interlocked.Exchange(ref typeMapFile, null)?.Dispose();
 
     private PersistedTypeMap RefreshPersistedTypes(PersistedTypeMap current)
     {

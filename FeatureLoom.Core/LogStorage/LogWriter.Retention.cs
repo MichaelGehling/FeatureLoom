@@ -73,7 +73,7 @@ public sealed partial class LogWriter
             SetIfEarlier(ref nextDue, policy.FreeDiskSpaceCheckInterval);
         }
 
-        string archive = policy.ArchiveDirectory;
+        string archive = ResolveArchiveDirectory(policy);
         int removed = 0;
         for (int i = 0; i < remove; i++)
         {
@@ -129,7 +129,7 @@ public sealed partial class LogWriter
         long shortfall = min - free.Value;
         long freed = 0;
         for (int i = 0; i < remove; i++) freed += closed[i].Size;
-        string archive = policy.ArchiveDirectory;
+        string archive = ResolveArchiveDirectory(policy);
         long archiveFree = long.MaxValue;
         if (archive != null)
         {
@@ -260,7 +260,7 @@ public sealed partial class LogWriter
         int first = segments.FindIndex(s => s.IndexFile != null);
         // Without retention these files are segments that lost their index and can't be rebuilt (see RepairIndexes).
         if (first <= 0 || !MayHaveLeftovers) return first;
-        string archive = options.Retention?.ArchiveDirectory;
+        string archive = ResolveArchiveDirectory(options.Retention);
         bool archiveExists = archive != null && System.IO.Directory.Exists(archive);
         using (maintenanceLock.Lock())
         {

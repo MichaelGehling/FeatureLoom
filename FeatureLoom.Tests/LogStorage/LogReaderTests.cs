@@ -47,8 +47,8 @@ public partial class LogReaderTests : LogStorageTestBase
         return registry;
     }
 
-    private LogWriter CreateWriter(LogIndexSchema schema) =>
-        new LogWriter(new LogStorageOptions { Directory = directory, Schema = schema }, CreateRegistry(schema));
+    private LogWriter CreateWriter(LogIndexSchema schema, bool updateLog = false) =>
+        new LogWriter(new LogStorageOptions { Directory = directory, Schema = schema, UpdateExistingLog = updateLog }, CreateRegistry(schema));
 
     private LogReader CreateReader(LogIndexSchema schema) => new LogReader(directory, CreateRegistry(schema));
 
@@ -60,6 +60,30 @@ public partial class LogReaderTests : LogStorageTestBase
         writer.Append(new Other { Text = "x" });
         writer.RolloverAsync().Wait();
         writer.Append(new Msg { Time = T0.AddSeconds(2), Level = 2, User = "alice" });
+    }
+
+    [Fact]
+    public async Task QueriesWithoutLogQuery_CoverAllEntries()
+    {
+        var schema = CreateSchema();
+        WriteSample(schema);
+        using var reader = CreateReader(schema);
+        var multi = new MultiLogReader(new ILogReader[] { reader });
+
+        Assert.Equal(3, (await reader.QueryAsync<Msg>()).Count);
+        Assert.Equal(3, (await reader.ReadBatchAsync<Msg>()).Entries.Count);
+        Assert.Equal(4, (await reader.QueryInfoAsync()).Count);
+        Assert.Equal(4, await reader.CountAsync());
+        Assert.Equal(4, (await reader.CountByFieldAsync(0)).Sum(c => c.Count));
+        Assert.Equal(4, (await reader.CountByTimeAsync(TimeSpan.FromHours(1))).Sum(c => c.Count));
+        Assert.Equal(3, (await multi.QueryAsync<Msg>()).Count);
+        Assert.Equal(3, (await multi.ReadBatchAsync<Msg>()).Entries.Count);
+#if !CORE_NETSTANDARD2_0
+        int streamed = 0;
+        await foreach (var _ in reader.QueryStreamAsync<Msg>()) streamed++;
+        await foreach (var _ in multi.QueryStreamAsync<Msg>()) streamed++;
+        Assert.Equal(6, streamed);
+#endif
     }
 
     [Theory]
@@ -228,7 +252,7 @@ public partial class LogReaderTests : LogStorageTestBase
     {
         WriteSample(CreateSchema());
         var newSchema = CreateSchema(withAudit: true);
-        using (var writer = CreateWriter(newSchema)) writer.Append(new Msg { Level = 9 });
+        using (var writer = CreateWriter(newSchema, true)) writer.Append(new Msg { Level = 9 });
 
         using var reader = CreateReader(newSchema);
         Assert.True(newSchema.TryGetFlagMask("error", out ulong error));

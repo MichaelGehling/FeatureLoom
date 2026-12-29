@@ -30,7 +30,7 @@ public sealed class MultiLogReader
 	private const int MinBatchSizePerLog = 16;
 
 	/// <summary>
-	/// Reads the next batch of entries of payload type <typeparamref name="T"/> from all logs, merged by timestamp.
+	/// Reads the next batch of entries of type <typeparamref name="T"/> from all logs, merged by timestamp.
 	/// Start without <paramref name="continuation"/>, then pass <see cref="MultiLogBatch{T}.Continuation"/> of the previous batch
 	/// together with the same query.
 	/// </summary>
@@ -39,11 +39,11 @@ public sealed class MultiLogReader
 	/// than those already returned are not lost, but appear in a later batch, so the order is only guaranteed within a batch then.
 	/// Every batch starts new reads in all logs: with many logs, use large batches (or a stream where available).
 	/// </remarks>
-	/// <param name="query">Filter criteria; not modified. <see cref="LogQuery.Limit"/> is the maximum batch size (default: 1000).</param>
+	/// <param name="query">Filter criteria; not modified; null for all entries. <see cref="LogQuery.Limit"/> is the maximum batch size (default: 1000).</param>
 	/// <param name="continuation">Positions returned by the previous batch; null for the first one.</param>
 	/// <param name="cancellationToken">Cancels the call.</param>
 	/// <exception cref="ArgumentException"><see cref="LogQuery.Limit"/> is not positive, or the number of positions differs from the number of logs.</exception>
-	public async Task<MultiLogBatch<T>> ReadBatchAsync<T>(LogQuery query, IReadOnlyList<LogEntryId> continuation = null, CancellationToken cancellationToken = default)
+	public async Task<MultiLogBatch<T>> ReadBatchAsync<T>(LogQuery query = null, IReadOnlyList<LogEntryId> continuation = null, CancellationToken cancellationToken = default)
 	{
 		int batchSize = LogReader.GetBatchSize(query);
 		if (continuation != null && continuation.Count != readers.Length) throw new ArgumentException("One position per log is required.", nameof(continuation));
@@ -102,8 +102,8 @@ public sealed class MultiLogReader
 		return new MultiLogBatch<T>(merged, positions, hasMore);
 	}
 
-	/// <summary>Queries all logs for entries of payload type <typeparamref name="T"/> and merges results by timestamp.</summary>
-	public async Task<IReadOnlyList<LogEntry<T>>> QueryAsync<T>(LogQuery query, CancellationToken cancellationToken = default)
+	/// <summary>Queries all logs for entries of type <typeparamref name="T"/> and merges results by timestamp.</summary>
+	public async Task<IReadOnlyList<LogEntry<T>>> QueryAsync<T>(LogQuery query = null, CancellationToken cancellationToken = default)
 	{
 #if NETSTANDARD2_1_OR_GREATER || NET
 		// Streaming merge: with a limit, each log is only read as far as needed instead of returning up to Limit entries each.
@@ -121,9 +121,9 @@ public sealed class MultiLogReader
 	}
 
 #if NETSTANDARD2_1_OR_GREATER || NET
-	/// <summary>Streams entries of payload type <typeparamref name="T"/> from all logs, merged by timestamp.</summary>
+	/// <summary>Streams entries of type <typeparamref name="T"/> from all logs, merged by timestamp.</summary>
 	/// <remarks>Each log is enumerated lazily; only one pending entry per log is held at a time.</remarks>
-	public async IAsyncEnumerable<LogEntry<T>> QueryStreamAsync<T>(LogQuery query, [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
+	public async IAsyncEnumerable<LogEntry<T>> QueryStreamAsync<T>(LogQuery query = null, [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
 	{
 		bool reverse = query?.Reverse ?? false;
 		long remaining = query?.Limit ?? long.MaxValue;

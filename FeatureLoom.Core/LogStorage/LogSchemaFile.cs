@@ -63,13 +63,15 @@ public static class LogSchemaFile
     public static bool TryLoad(string directory, out LogIndexSchema schema, out Guid logId)
     {
         string path = Path.Combine(directory, FileName);
-        if (!File.Exists(path))
+        // Shared access: a reader must not block the writer replacing the file.
+        var data = FileRetry.Run(() => LogFileIO.TryReadShared(path));
+        if (data == null)
         {
             schema = null;
             logId = default;
             return false;
         }
-        schema = Parse(File.ReadAllBytes(path), out logId);
+        schema = Parse(data, out logId);
         return true;
     }
 

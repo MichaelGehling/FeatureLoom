@@ -151,13 +151,45 @@ public class LogArchivingTests : LogStorageTestBase
     [Fact]
     public async Task ArchiveOfAnotherLog_IsRejected()
     {
-        using (var other = CreateWriter(folder: archive)) Fill(other, 1);
-        using var writer = CreateWriter(Archive(1));
-        Fill(writer, 4);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => writer.RunMaintenanceAsync());
+        // Another log claims the folder while the writer is open: noticed before the first segment is moved.
+        using (var writer = CreateWriter(Archive(1)))
+        {
+            Fill(writer, 4);
+            using (var other = CreateWriter(folder: archive)) Fill(other, 1);
+            await Assert.ThrowsAsync<InvalidOperationException>(() => writer.RunMaintenanceAsync());
+        }
+        Assert.Contains("another log", Assert.Throws<ArgumentException>(() => CreateWriter(Archive(1))).Message);
+        using (var writer = CreateWriter())
+        {
+            Assert.Contains("another log", Assert.Throws<ArgumentException>(() => writer.ChangeRetention(Archive(1))).Message);
+            Assert.Equal(0, (await writer.RunMaintenanceAsync()).RemovedSegments);
+        }
         Assert.Equal(new uint[] { 1, 2, 3, 4 }, FileSequences(directory));
         Assert.Equal(new uint[] { 1 }, FileSequences(archive));
         Assert.Equal(Texts(1, 1), await QueryTexts(archive));
+    }
+
+    [Fact]
+    public async Task UnreadableArchive_DoesNotPreventOpening()
+    {
+        Directory.CreateDirectory(archive);
+        File.WriteAllBytes(Path.Combine(archive, LogSchemaFile.FileName), new byte[] { 1, 2, 3 });
+        using var writer = CreateWriter(Archive(1));
+        Fill(writer, 3);
+        await Assert.ThrowsAsync<InvalidDataException>(() => writer.RunMaintenanceAsync());
+        Assert.Equal(new uint[] { 1, 2, 3 }, FileSequences(directory));
+    }
+
+    [Fact]
+    public async Task ChangeRetention_ArchivesToTheNewFolder()
+    {
+        using var writer = CreateWriter();
+        Fill(writer, 3);
+        Assert.Equal(0, (await writer.RunMaintenanceAsync()).RemovedSegments);
+        writer.ChangeRetention(Archive(1));
+        Assert.Equal(1, (await writer.RunMaintenanceAsync()).RemovedSegments);
+        Assert.Equal(Texts(1, 1), await QueryTexts(archive));
+        Assert.Equal(Texts(2, 3), await QueryTexts(directory));
     }
 
     [Fact]

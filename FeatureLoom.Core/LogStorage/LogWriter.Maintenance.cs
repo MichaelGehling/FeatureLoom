@@ -18,12 +18,16 @@ public sealed partial class LogWriter
     private readonly CancellationTokenSource maintenanceCts = new CancellationTokenSource();
     // Set on rollover and initially, so the automatic loop checks for due segments.
     private readonly AsyncManualResetEvent maintenanceSignal = new AsyncManualResetEvent(true);
-    // Segments whose automatic compression failed; skipped by the automatic loop (logged once) until the writer is reopened. Guarded by maintenanceLock.
+    // Segments whose automatic compression failed; skipped by the automatic loop (logged once) until the writer is reopened or the policy is changed. Guarded by maintenanceLock.
     private readonly HashSet<uint> failedCompressions = new HashSet<uint>();
     // Closed segments whose index was compressed or found not compressible (already compressed, empty or failed) by this writer, so passes
     // don't reopen their index files. Guarded by maintenanceLock.
     private readonly HashSet<uint> checkedIndexes = new HashSet<uint>();
+    // Set by ChangeMaintenance: the next compression forgets the failures of the former policy.
+    private volatile bool retryFailedCompressions;
+    // Started on open or when a policy change makes it necessary; idle while AutoRun is off. Guarded by maintenanceLoopLock.
     private Task maintenanceLoop;
+    private readonly MicroLock maintenanceLoopLock = new MicroLock();
 
     // Upper bound for the loop's sleep: also limits TimeSpan arithmetic and covers clock changes.
     private static readonly TimeSpan MaxMaintenanceWait = TimeSpan.FromHours(1);
@@ -60,27 +64,8 @@ public sealed partial class LogWriter
         }, cancellationToken);
     }
 
-    private void ValidateMaintenanceOptions()
-    {
-        int blockSize = options.Maintenance.CompressionBlockSize;
-        if (blockSize <= 0 || blockSize > LogCompressedSegment.MaxTargetBlockSize)
-            throw new ArgumentException($"{nameof(LogMaintenancePolicy.CompressionBlockSize)} must be in 1..{LogCompressedSegment.MaxTargetBlockSize}.", nameof(options));
-        if (options.Maintenance.CompressAfter < TimeSpan.Zero)
-            throw new ArgumentException($"{nameof(LogMaintenancePolicy.CompressAfter)} must not be negative.", nameof(options));
-        if (options.Maintenance.RecompactThreshold is double threshold && !(threshold >= 0 && threshold <= 1))
-            throw new ArgumentException($"{nameof(LogMaintenancePolicy.RecompactThreshold)} must be between 0 and 1.", nameof(options));
-        var retention = options.Retention;
-        if (retention == null) return;
-        if (retention.MaxAge < TimeSpan.Zero) throw new ArgumentException($"{nameof(LogRetentionPolicy.MaxAge)} must not be negative.", nameof(options));
-        if (retention.MaxSegmentCount < 0) throw new ArgumentException($"{nameof(LogRetentionPolicy.MaxSegmentCount)} must not be negative.", nameof(options));
-        if (retention.MaxTotalSize < 0) throw new ArgumentException($"{nameof(LogRetentionPolicy.MaxTotalSize)} must not be negative.", nameof(options));
-        if (retention.MinFreeDiskSpace < 0) throw new ArgumentException($"{nameof(LogRetentionPolicy.MinFreeDiskSpace)} must not be negative.", nameof(options));
-        if (retention.FreeDiskSpaceCheckInterval <= TimeSpan.Zero)
-            throw new ArgumentException($"{nameof(LogRetentionPolicy.FreeDiskSpaceCheckInterval)} must be positive.", nameof(options));
-        if (retention.ArchiveDirectory != null &&
-            (string.IsNullOrWhiteSpace(retention.ArchiveDirectory) || IsSameDirectory(retention.ArchiveDirectory, options.Directory)))
-            throw new ArgumentException($"{nameof(LogRetentionPolicy.ArchiveDirectory)} must be a folder other than the log folder.", nameof(options));
-    }
+    private string ResolveArchiveDirectory(LogRetentionPolicy retention) =>
+        retention?.ArchiveDirectory == null ? null : Path.GetFullPath(Path.Combine(baseDirectory, retention.ArchiveDirectory));
 
     // Case-insensitive: rejects more than necessary on case-sensitive file systems, never less.
     private static bool IsSameDirectory(string a, string b) =>
@@ -93,15 +78,21 @@ public sealed partial class LogWriter
     private void StartMaintenance()
     {
         if ((options.Maintenance.CompressAfter == null && !HasRetentionLimits && keyConfig == null) || !options.Maintenance.AutoRun) return;
-        maintenanceLoop = Task.Run(MaintenanceLoopAsync);
+        using (maintenanceLoopLock.Lock())
+        {
+            // Cancelled: a policy change concurrent with Dispose.
+            if (maintenanceLoop == null && !maintenanceCts.IsCancellationRequested) maintenanceLoop = Task.Run(MaintenanceLoopAsync);
+        }
     }
 
     // Cancels running passes and waits for the automatic loop; passes started via RunMaintenanceAsync end when they release maintenanceLock.
     private void StopMaintenance()
     {
         maintenanceCts.Cancel();
+        Task loop;
+        using (maintenanceLoopLock.Lock()) loop = maintenanceLoop;
         // The loop catches all exceptions and uses no captured context, so blocking is safe.
-        maintenanceLoop?.GetAwaiter().GetResult();
+        loop?.GetAwaiter().GetResult();
     }
 
     private async Task MaintenanceLoopAsync()
@@ -111,11 +102,14 @@ public sealed partial class LogWriter
         {
             // Reset before the pass: a rollover during the pass sets it again and the next wait returns immediately.
             maintenanceSignal.Reset();
-            TimeSpan wait;
+            TimeSpan wait = MaxMaintenanceWait;
             try
             {
-                RunMaintenancePass(token, true, out var nextDue);
-                wait = nextDue ?? MaxMaintenanceWait;
+                if (options.Maintenance.AutoRun)
+                {
+                    RunMaintenancePass(token, true, out var nextDue);
+                    wait = nextDue ?? MaxMaintenanceWait;
+                }
             }
             catch (Exception) when (token.IsCancellationRequested)
             {
@@ -239,7 +233,8 @@ public sealed partial class LogWriter
             if (automatic && failedCompressions.Contains(sequence)) return false;
             RecoverCompressedSegment(segmentFile);
             if (!File.Exists(segmentFile)) return false;
-            LogCompressedSegment.CompressSegment(indexFile, options.Maintenance.Compression, options.Maintenance.CompressionBlockSize, token, options.Maintenance.CompactClosedSegments);
+            var policy = options.Maintenance;
+            LogCompressedSegment.CompressSegment(indexFile, policy.Compression, policy.CompressionBlockSize, token, policy.CompactClosedSegments);
             failedCompressions.Remove(sequence);
             return true;
         });
@@ -254,6 +249,12 @@ public sealed partial class LogWriter
         {
             ThrowIfDisposedDuringMaintenance();
             token.ThrowIfCancellationRequested();
+            if (retryFailedCompressions)
+            {
+                retryFailedCompressions = false;
+                failedCompressions.Clear();
+                checkedIndexes.Clear();
+            }
             try
             {
                 return compress();
@@ -261,7 +262,7 @@ public sealed partial class LogWriter
             catch (Exception e) when (automatic && !(e is OperationCanceledException))
             {
                 skipped.Add(sequence);
-                OptLog.ERROR()?.Build($"Compressing log file '{file}' failed; it stays uncompressed until the log is reopened.", e);
+                OptLog.ERROR()?.Build($"Compressing log file '{file}' failed; it stays uncompressed until the log is reopened or the maintenance policy is changed.", e);
                 return false;
             }
         }

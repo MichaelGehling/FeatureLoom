@@ -432,7 +432,7 @@ public class LogIndexRebuildTests : LogStorageTestBase
     {
         var oldSchema = CreateSchema(LogHeaderMode.Full, extraField: true);
         using (var writer = CreateWriter(schema: oldSchema)) await Fill(writer, 2);
-        using (var writer = CreateWriter()) await Fill(writer, 2, 2 * EntriesPerSegment);
+        using (var writer = CreateWriter(configure: o => o.UpdateExistingLog = true)) await Fill(writer, 2, 2 * EntriesPerSegment);
         var files = Enumerable.Range(1, 4).Select(s => IndexFile((uint)s)).ToArray();
         var expected = files.Select(File.ReadAllBytes).ToArray();
 
@@ -457,7 +457,7 @@ public class LogIndexRebuildTests : LogStorageTestBase
         var expected = File.ReadAllBytes(file);
         File.Delete(file);
 
-        using (var writer = CreateWriter()) Assert.Equal(new LogEntryId(2, 0), writer.Append(CreateItem(EntriesPerSegment)));
+        using (var writer = CreateWriter(configure: o => o.UpdateExistingLog = true)) Assert.Equal(new LogEntryId(2, 0), writer.Append(CreateItem(EntriesPerSegment)));
         Assert.Equal(expected, File.ReadAllBytes(file));
         using var reader = CreateReader();
         Assert.Equal(Enumerable.Range(0, EntriesPerSegment + 1), Numbers(reader));

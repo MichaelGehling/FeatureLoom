@@ -56,6 +56,12 @@ public class LogKeyStateTests : LogStorageTestBase
         return new LogWriter(options, CreateRegistry(schema));
     }
 
+    private static void DisableKeyState(LogStorageOptions options)
+    {
+        options.KeyState = new LogKeyStatePolicy { Enabled = false };
+        options.UpdateExistingLog = true;
+    }
+
     private LogReader CreateReader(string dir = null) => new LogReader(dir ?? directory, CreateRegistry(null, dir));
 
     private static DateTime At(int minute) => T0.AddMinutes(minute);
@@ -83,6 +89,21 @@ public class LogKeyStateTests : LogStorageTestBase
     }
 
     private string[] KeyFiles() => Directory.GetFiles(directory, LogSegmentFiles.Prefix + ".*" + LogSegmentFiles.KeyFileExtension);
+
+    [Fact]
+    public async Task QueriesWithoutLogQuery_CoverAllKeys()
+    {
+        using var writer = CreateWriter();
+        Write(writer, "a", 1, 0);
+        Write(writer, "b", 1, 1);
+        Write(writer, "a", 2, 2);
+        using var reader = CreateReader();
+
+        Assert.Equal(new[] { 1, 2 }, (await reader.QueryLatestAsync<Reading>()).Select(e => e.Payload.Value));
+        Assert.Equal(new[] { 1, 1 }, (await reader.QueryLatestAsync<Reading>(at: At(1))).Select(e => e.Payload.Value));
+        Assert.Equal(2, (await reader.QueryLatestInfoAsync()).Count);
+        Assert.Equal(3, (await reader.QuerySeriesAsync<Reading>()).Count);
+    }
 
     [Fact]
     public async Task Latest_ReturnsNewestValuePerKey_AcrossSegmentsAndMerge()
@@ -468,13 +489,13 @@ public class LogKeyStateTests : LogStorageTestBase
             await writer.RolloverAsync();
             await writer.RunMaintenanceAsync();
         }
-        using (var writer = CreateWriter(includeType: false))
+        using (var writer = CreateWriter(includeType: false, configure: o => o.UpdateExistingLog = true))
         {
             await writer.RunMaintenanceAsync();
             using var reader = CreateReader();
             Assert.Single(await reader.QueryLatestInfoAsync(new LogQuery()));
         }
-        using (CreateWriter(keyState: false))
+        using (CreateWriter(configure: DisableKeyState))
         {
             Assert.False(File.Exists(Path.Combine(directory, "keys.state")));
             using var reader = CreateReader();
@@ -612,7 +633,7 @@ public class LogKeyStateTests : LogStorageTestBase
             using var reader = CreateReader();
             Assert.Equal(1, await reader.CountAsync(new LogQuery()));
         }
-        using (var writer = CreateWriter(keyState: false))
+        using (var writer = CreateWriter(configure: DisableKeyState))
         {
             Assert.Throws<InvalidOperationException>(() => Drop(writer, "a", 1));
         }

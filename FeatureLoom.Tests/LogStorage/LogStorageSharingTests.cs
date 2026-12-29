@@ -52,8 +52,9 @@ public class LogStorageSharingTests : LogStorageTestBase
         var dir = Dir();
         using (var writer = CreateWriter(dir)) writer.Append(new A { N = 1 });
 
-        // Not created from the log's map: "b" gets id 0, which the log assigned to A.
+        // Used by another log, where "b" has id 0, which this log assigned to A.
         var conflicting = new LogPayloadTypeRegistry(Schema).Register(new LogPayloadType<B>(name: "b"));
+        CreateWriter(Dir("other"), conflicting).Dispose();
         Assert.Throws<ArgumentException>(() => CreateWriter(dir, conflicting));
 
         using (var writer = CreateWriter(dir)) writer.Append(new A { N = 2 });

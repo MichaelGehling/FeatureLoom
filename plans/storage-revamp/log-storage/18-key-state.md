@@ -9,7 +9,7 @@ retired table after retention removed its segment.
 ## Decisions
 - **No copies per segment** (carry-forward with copies dropped: repeated copies of static keys would multiply the storage).
 - **Key** = payload type id (`IncludeTypeInKey`, default true) + 1..4 `Handle` fields, by name (`LogStorageOptions.KeyState`, `LogKeyStatePolicy`;
-  null disables). Handles are small, fixed-size and stable across segments and schema changes (per-log lookup table).
+  null keeps the key state of an existing log, `Enabled = false` removes it). Handles are small, fixed-size and stable across segments and schema changes (per-log lookup table).
   - Key fields must not overflow: an append whose key field gets the overflow handle (field full) is rejected (`InvalidOperationException`,
 	nothing written; a full field doesn't add new sources to the table, so overflowed values have no unique handle). Use 4-byte fields for keys.
   - An entry has a key only if all key fields are set (handle ≠ 0); entries without key don't affect the key state.
@@ -22,7 +22,7 @@ retired table after retention removed its segment.
 - **State file** `keys.state` (log folder): key config + per key oldest / newest entry id and index timestamp, merged up to a covered segment
   sequence. Written by maintenance (temp file + replace) from the previous state and the newer key files, never on the append path.
   The writer creates it (empty, covered 0) on open, so readers know the key config. A changed key config rebuilds the state; disabling
-  the feature deletes `keys.state` and `keys.retired`.
+  the feature deletes `keys.state` and `keys.retired`. Both require `LogStorageOptions.UpdateExistingLog`.
 - **Active segment in memory only**: the writer updates its per-key map on append (one dictionary update per keyed append) and writes
   only at rollover; on open it rebuilds the map by scanning the active index (key fields are index fields, no payload reads).
 - **Hints, not truth**: entry indexes in key and state files are hints. Readers check the index record (deleted flag, time); if the hint

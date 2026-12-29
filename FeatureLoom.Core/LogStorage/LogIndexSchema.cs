@@ -66,7 +66,8 @@ public static class LogReservedFlags
 }
 
 /// <summary>
-/// Layout of the fixed-size index records of a log. Defined at log creation and stored in every index file header.
+/// Layout of the fixed-size index records of a log: which flags and fields an entry has. Defined at log creation and stored in every index
+/// file header. One per log, shared by all payload types; each <see cref="LogPayloadType{T}"/> defines how its objects fill the flags and fields.
 /// Record layout: [time offset 4 B][position 4|8 B][flags 1|2|4|8 B][type id 0|1|2 B][custom fields in definition order]. No padding.
 /// </summary>
 public sealed class LogIndexSchema

@@ -66,7 +66,8 @@ public sealed partial class LogWriter
 
     private void RecompactSegments(uint active, CancellationToken token, bool automatic, List<uint> recompacted)
     {
-        double threshold = options.Maintenance.RecompactThreshold.Value;
+        // Null if it was disabled since the pass started.
+        if (!(options.Maintenance.RecompactThreshold is double threshold)) return;
         using (maintenanceLock.Lock())
         {
             ThrowIfDisposedDuringMaintenance();

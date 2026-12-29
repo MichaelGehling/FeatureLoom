@@ -37,8 +37,8 @@ public partial class LogReaderTests
         return registry;
     }
 
-    private LogWriter CreateZoneMapWriter(LogIndexSchema schema, int blockSize) =>
-        new LogWriter(new LogStorageOptions { Directory = directory, Schema = schema, ZoneMapBlockSize = blockSize, Flush = new LogFlushPolicy { FlushToDisk = false } }, CreateZoneMapRegistry(schema));
+    private LogWriter CreateZoneMapWriter(LogIndexSchema schema, int blockSize, bool updateLog = false) =>
+        new LogWriter(new LogStorageOptions { Directory = directory, Schema = schema, UpdateExistingLog = updateLog, ZoneMapBlockSize = blockSize, Flush = new LogFlushPolicy { FlushToDisk = false } }, CreateZoneMapRegistry(schema));
 
     private LogReader CreateZoneMapReader(LogIndexSchema schema) => new LogReader(directory, CreateZoneMapRegistry(schema));
 

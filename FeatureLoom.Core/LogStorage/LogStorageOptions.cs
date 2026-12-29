@@ -11,6 +11,8 @@ public sealed class LogRotationPolicy
 
     /// <summary>Roll over when the segment's first entry is older than this. Null disables age-based rotation.</summary>
     public TimeSpan? MaxSegmentAge { get; set; } = TimeSpan.FromDays(1);
+
+    internal LogRotationPolicy Copy() => (LogRotationPolicy)MemberwiseClone();
 }
 
 /// <summary>
@@ -78,6 +80,8 @@ public sealed class LogRetentionPolicy
     public Func<string, long?> FreeDiskSpaceProvider { get; set; }
 
     internal bool HasLimits => MaxAge != null || MaxSegmentCount != null || MaxTotalSize != null || MinFreeDiskSpace != null;
+
+    internal LogRetentionPolicy Copy() => (LogRetentionPolicy)MemberwiseClone();
 }
 
 /// <summary>How closed segments are post-processed.</summary>
@@ -148,7 +152,7 @@ public sealed class LogMaintenancePolicy
     /// Run maintenance (compression and retention, see <see cref="LogStorageOptions.Retention"/>) automatically in a background task of the
     /// <see cref="LogWriter"/>: on open, after each rollover and when a closed segment becomes due. If false, maintenance only runs via
     /// <see cref="LogWriter.RunMaintenanceAsync"/>. Automatic failures are logged: a segment whose compression failed stays uncompressed until
-    /// the writer is reopened, a failed segment removal is retried after a minute.
+    /// the writer is reopened or <see cref="LogWriter.ChangeMaintenance"/> is called, a failed segment removal is retried after a minute.
     /// </summary>
     public bool AutoRun { get; set; } = true;
 
@@ -161,6 +165,8 @@ public sealed class LogMaintenancePolicy
     /// Index values (time, flags, fields) and <c>handles.tbl</c> entries are not zeroed; backups and archives are not reached.
     /// </summary>
     public bool SecureDelete { get; set; }
+
+    internal LogMaintenancePolicy Copy() => (LogMaintenancePolicy)MemberwiseClone();
 }
 
 /// <summary>Controls batching of writes and flushing to disk.</summary>
@@ -192,6 +198,8 @@ public sealed class LogFlushPolicy
 
     /// <summary>Flush to the physical disk (fsync) after each write batch.</summary>
     public bool FlushToDisk { get; set; }
+
+    internal LogFlushPolicy Copy() => (LogFlushPolicy)MemberwiseClone();
 }
 
 /// <summary>
@@ -206,25 +214,75 @@ public enum LogMonotonicFieldViolation
     Reject = 1
 }
 
-/// <summary>Configuration of a single log. The schema is fixed at creation; policies may change on reopen.</summary>
+/// <summary>Configuration for opening or creating a log with a <see cref="LogWriter"/>.</summary>
+/// <remarks>
+/// <list type="bullet">
+/// <item>The writer copies the options when it is created: later changes of this object have no effect on it. While the log is open, only
+/// the policies with a method of the writer can be changed: <see cref="LogWriter.ChangeRotation"/>, <see cref="LogWriter.ChangeFlush"/>,
+/// <see cref="LogWriter.ChangeRetention"/> and <see cref="LogWriter.ChangeMaintenance"/>. More payload types can be registered in
+/// <see cref="LogWriter.PayloadTypes"/> at any time.</item>
+/// <item><see cref="Schema"/> and the key of <see cref="KeyState"/> are stored in the log. If they are not set, an existing log keeps its own.
+/// If they differ from the stored ones, the log is not opened, unless <see cref="UpdateExistingLog"/> is set. All other options can be
+/// different each time the log is opened.</item>
+/// </list>
+/// </remarks>
 public sealed class LogStorageOptions
 {
-    /// <summary>Folder containing all files of this log.</summary>
+    // Without fields and flags, but with room for several payload types: 1 byte per index record.
+    internal static readonly LogIndexSchema DefaultSchema = new LogIndexSchema(typeIdSize: 1);
+
+    private LogIndexSchema schema;
+    private LogPayloadTypeRegistry payloadTypes;
+
+    /// <summary>Folder containing all files of this log; absolute or relative to the current directory (when the writer is created).</summary>
     public string Directory { get; set; }
 
-    /// <summary>Index schema used when the log is created (or at the next rollover if changed).</summary>
-    public LogIndexSchema Schema { get; set; } = new LogIndexSchema();
+    /// <summary>
+    /// Index schema of the log. If not set, an existing log keeps its schema, and a new log gets a default schema without flags and fields for
+    /// up to 256 payload types. A schema that differs from the one of an existing log is rejected, unless <see cref="UpdateExistingLog"/> is set.
+    /// </summary>
+    public LogIndexSchema Schema
+    {
+        get => schema ?? payloadTypes?.Schema ?? DefaultSchema;
+        set => schema = value;
+    }
 
-    /// <summary>Segment rotation policy.</summary>
+    /// <summary>The explicitly set <see cref="Schema"/>, otherwise null.</summary>
+    internal LogIndexSchema ExplicitSchema => schema;
+
+    /// <summary>
+    /// Payload types of the log. By default a registry for <see cref="Schema"/> is created on first access; types that aren't registered are
+    /// stored as JSON. Set <see cref="Schema"/> before registering types that use its flags and fields. Ids of types already stored in the
+    /// log are taken over when the writer is created.
+    /// </summary>
+    /// <remarks>A registry set here defines the schema, unless <see cref="Schema"/> is set as well; both must then be equal.</remarks>
+    public LogPayloadTypeRegistry PayloadTypes
+    {
+        get => payloadTypes ??= schema != null ? new LogPayloadTypeRegistry(schema) : LogPayloadTypeRegistry.CreateWithPreliminarySchema(DefaultSchema);
+        set => payloadTypes = value;
+    }
+
+    /// <summary>
+    /// Allows changing an existing log to a different <see cref="Schema"/> or a different key of <see cref="KeyState"/>. If false (default),
+    /// opening the log with options that differ from it fails, and the log stays unchanged. No effect on a new log or if nothing differs.
+    /// </summary>
+    /// <remarks>
+    /// A new schema applies to a new segment; older segments keep theirs and stay readable. A changed or disabled key state deletes the values
+    /// kept of segments that retention already removed; the state of the remaining segments is rebuilt. Better set it only for the intended
+    /// change than permanently.
+    /// </remarks>
+    public bool UpdateExistingLog { get; set; }
+
+    /// <summary>Segment rotation policy; null disables rotation by size and age.</summary>
     public LogRotationPolicy Rotation { get; set; } = new LogRotationPolicy();
 
     /// <summary>Segment retention policy; null or no limits set keeps all segments.</summary>
     public LogRetentionPolicy Retention { get; set; } = new LogRetentionPolicy();
 
-    /// <summary>Maintenance policy for closed segments.</summary>
+    /// <summary>Maintenance policy for closed segments; null uses the defaults.</summary>
     public LogMaintenancePolicy Maintenance { get; set; } = new LogMaintenancePolicy();
 
-    /// <summary>Write batching and flushing policy.</summary>
+    /// <summary>Write batching and flushing policy; null uses the defaults.</summary>
     public LogFlushPolicy Flush { get; set; } = new LogFlushPolicy();
 
     /// <summary>
@@ -243,8 +301,11 @@ public sealed class LogStorageOptions
     public LogMonotonicFieldViolation MonotonicFieldViolation { get; set; } = LogMonotonicFieldViolation.Clamp;
 
     /// <summary>
-    /// Key state ("latest value per key", see <see cref="LogKeyStatePolicy"/>); null (default) disables it. Enables
-    /// <see cref="LogReader.QueryLatestAsync{T}"/>, <see cref="LogReader.QueryLatestInfoAsync"/> and <see cref="LogReader.QuerySeriesAsync{T}"/>.
+    /// Key state ("latest value per key", see <see cref="LogKeyStatePolicy"/>). Enables <see cref="LogReader.QueryLatestAsync{T}"/>,
+    /// <see cref="LogReader.QueryLatestInfoAsync"/> and <see cref="LogReader.QuerySeriesAsync{T}"/>. If null (default), a new log has none, and
+    /// an existing log keeps its own (key and <see cref="LogKeyStatePolicy.MaxAge"/>; <see cref="LogKeyStatePolicy.MaxRetiredValues"/> isn't stored).
+    /// It can be added to an existing log at any time. Changing its key or removing it (<see cref="LogKeyStatePolicy.Enabled"/> = false) requires
+    /// <see cref="UpdateExistingLog"/>.
     /// </summary>
     public LogKeyStatePolicy KeyState { get; set; }
 
@@ -258,6 +319,18 @@ public sealed class LogStorageOptions
     /// file is kept with the additional extension <c>.damaged</c>. Repairs are logged as warnings.
     /// </remarks>
     public bool VerifyIndexes { get; set; }
+
+    /// <summary>Copies the options and policies; the payload type registry is shared.</summary>
+    internal LogStorageOptions Copy()
+    {
+        var copy = (LogStorageOptions)MemberwiseClone();
+        copy.Rotation = Rotation?.Copy();
+        copy.Retention = Retention?.Copy() ?? new LogRetentionPolicy();
+        copy.Maintenance = Maintenance?.Copy() ?? new LogMaintenancePolicy();
+        copy.Flush = Flush?.Copy() ?? new LogFlushPolicy();
+        copy.KeyState = KeyState?.Copy();
+        return copy;
+    }
 }
 
 /// <summary>
@@ -274,13 +347,20 @@ public sealed class LogStorageOptions
 /// (optionally limited, see <see cref="MaxRetiredValues"/>).</item>
 /// <item>Keys can be dropped explicitly (<see cref="LogWriter.DropKey{T}(T)"/>) or expire (<see cref="MaxAge"/>); retention then
 /// removes them from the state files once their entries are removed.</item>
-/// <item>Changing the key configuration rebuilds the state in the background; disabling it deletes the state files.</item>
+/// <item>Changing the key configuration rebuilds the state in the background; disabling it deletes the state files. Both also delete the
+/// retired values and require <see cref="LogStorageOptions.UpdateExistingLog"/>.</item>
 /// </list>
 /// </remarks>
 public sealed class LogKeyStatePolicy
 {
     /// <summary>Maximum number of key fields.</summary>
     public const int MaxKeyFields = 4;
+
+    /// <summary>
+    /// True (default) enables the key state. False disables it and removes the one of an existing log (requires
+    /// <see cref="LogStorageOptions.UpdateExistingLog"/>); all other properties are ignored then.
+    /// </summary>
+    public bool Enabled { get; set; } = true;
 
     /// <summary>Names of the <see cref="LogFieldKind.Handle"/> fields forming the key (0..<see cref="MaxKeyFields"/>).</summary>
     public IList<string> KeyFields { get; set; } = new List<string>();
@@ -303,4 +383,11 @@ public sealed class LogKeyStatePolicy
     /// </summary>
     /// <remarks>Applied whenever retention removes a segment that contains keys; keys with entries in the remaining log are not limited.</remarks>
     public int? MaxRetiredValues { get; set; }
+
+    internal LogKeyStatePolicy Copy()
+    {
+        var copy = (LogKeyStatePolicy)MemberwiseClone();
+        if (KeyFields != null) copy.KeyFields = new List<string>(KeyFields);
+        return copy;
+    }
 }
