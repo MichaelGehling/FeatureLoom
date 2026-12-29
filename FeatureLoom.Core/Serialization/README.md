@@ -7,6 +7,7 @@ Status: **Stable** (JSON, Base64 streams), **Preview** (`SelectiveSerializer`), 
 ## Contents
 
 - [Quick Start](#quick-start)
+- [Benefits and Comparison](#benefits-and-comparison)
 - [Feature Catalog](#feature-catalog)
 - [JSON](#json)
 - [SelectiveSerializer](#selectiveserializer)
@@ -28,6 +29,21 @@ var deserializer = new JsonDeserializer();
 string json = serializer.Serialize(order);
 if (deserializer.TryDeserialize(json, out Order copy)) { /* ... */ }
 ```
+
+## Benefits and Comparison
+
+- **Part of one library**: the same serializers are used by the LogStorage codecs and `TryConvertTo`, so no second serialization library is needed.
+- **JSON without annotations**: full object state (including private fields) round-trips by default, every type can be configured from outside, polymorphism works without registering subtypes.
+- **Measured JSON performance**: ~1.7× faster than System.Text.Json with about half the allocations on a mixed complex object ([benchmarks](docs/08-performance.md#benchmark-results)).
+- **Compact binary records** with `SelectiveSerializer<T>`: members declared in code with stable numbers, no schema files or attributes.
+- **Streaming Base64** for data that should not be held in memory as one string.
+
+| Alternative | Focus | Compared with FeatureLoom |
+|---|---|---|
+| System.Text.Json, Newtonsoft.Json | Standard JSON serializers of .NET; STJ supports source generation, trimming and Native AOT and is the ASP.NET Core default. | See the [feature matrix](docs/feature-matrix.md) and the migration guides. FeatureLoom compiles handlers at runtime and is not trimming-safe. |
+| protobuf-net, MessagePack | Cross-language binary formats with schemas or attributes and versioning. | `SelectiveSerializer` is .NET-only and its format has no version, but needs no attributes or schema files. |
+| `Convert.ToBase64String` / `FromBase64String` | Converting data in memory. | The Base64 streams encode and decode incrementally. |
+| `XmlSerializer` | XML serialization. | `XmlHelper` (Legacy) only wraps it with `Try*` methods. |
 
 ## Feature Catalog
 

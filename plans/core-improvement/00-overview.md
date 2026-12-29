@@ -42,8 +42,8 @@ TCP/RPC get no separate test/doc work in phase 3; they are covered by phase 4.
 ## Namespace status board
 | Namespace | Line % (baseline) | XML % | Manual | Scope |
 |---|---:|---:|---|---|
-| Collections | 80 | 89 | – | phase 3, wave B |
-| DependencyInversion | 92 | 77 | – | phase 3, wave B |
+| Collections | 80 → 99 | 89 → 100 | ✔ | ✅ phase 3, wave B (E68–E77) |
+| DependencyInversion | 92 | 77 → 100 | ✔ | ✅ phase 3, wave B (E62–E67) |
 | Extensions | 35 | 14 → 100 | ✔ | ✅ phase 3, wave A (E26–E45) |
 | Helpers | 78 | 88 | ✔ | phase 3, wave C (+ Statemachine from phase 4) |
 | Logging | 51 | 0 | – | phase 3, wave B |

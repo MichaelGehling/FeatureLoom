@@ -4,6 +4,7 @@ using FeatureLoom.Time;
 using System;
 using System.Collections.Generic;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Linq;
 using FeatureLoom.Extensions;
@@ -22,19 +23,35 @@ namespace FeatureLoom.Collections;
 /// Eviction is triggered when the total cache size exceeds the configured target plus margin, or on schedule.
 /// The eviction rating formula is tunable and combines access frequency, recency, item size, and priority.
 /// </summary>
+/// <remarks>
+/// Periodic cleanup only happens if the cache is added to a scheduler, e.g.
+/// <c>Service&lt;SchedulerService&gt;.Instance.AddSchedule(cache)</c> (held weakly). Without it, cleanup runs only when the size limit is exceeded
+/// or <see cref="StartCleanUp"/> is called.
+/// </remarks>
 public sealed class InMemoryCache<K,V> : ISchedule
 {
+    /// <summary>
+    /// A snapshot of a cached item and its usage statistics, as returned by <see cref="TryGetInfo"/>.
+    /// </summary>
     public readonly struct CacheItemInfo
     {
+        /// <summary>The key of the item.</summary>
         public readonly K key;
+        /// <summary>The cached value.</summary>
         public readonly V value;
 
+        /// <summary>The size of the value in bytes, as calculated by the size function passed to the cache.</summary>
         public readonly int size;
+        /// <summary>The time (UTC) the item was first added.</summary>
         public readonly DateTime creationTime;
+        /// <summary>The time (UTC) of the last access or update.</summary>
         public readonly DateTime lastAccessTime;
+        /// <summary>The number of read accesses (<see cref="TryGet"/>/<see cref="TryGetInfo"/>).</summary>
         public readonly int accessCount;
+        /// <summary>The user-defined priority factor; higher values make eviction less likely.</summary>
         public readonly float priorityFactor;
 
+        /// <summary>Creates a new item info snapshot.</summary>
         public CacheItemInfo(K key, V value, int size, DateTime creationTime, DateTime lastAccessTime, int accessCount, float priorityFactor)
         {
             this.key = key;
@@ -69,11 +86,18 @@ public sealed class InMemoryCache<K,V> : ISchedule
         );
     }
 
+    /// <summary>
+    /// Configuration of an <see cref="InMemoryCache{K, V}"/>. Changes take effect with the next add or cleanup.
+    /// </summary>
     public class CacheSettings
     {
+        /// <summary>The total size (in bytes) the cache is reduced to by a cleanup. Default: 1 MB.</summary>
         public int targetCacheSizeInByte = 1024 * 1024;
+        /// <summary>The size (in bytes) the cache may exceed <see cref="targetCacheSizeInByte"/> before an add triggers a cleanup. Default: 0.5 MB.</summary>
         public int cacheSizeMarginInByte = (1024 * 1024) / 2;
+        /// <summary>Items not accessed for longer than this are always evicted by the next cleanup. Default: 24 hours.</summary>
         public int maxUnusedTimeInSeconds = 60 * 60 * 24;
+        /// <summary>The interval of the periodic cleanup if the cache is added to a scheduler. Default: 60 seconds.</summary>
         public int cleanUpPeriodeInSeconds = 60;
     }
 
@@ -84,17 +108,22 @@ public sealed class InMemoryCache<K,V> : ISchedule
     long totalSize = 0;
     MicroLock cleanUpLock = new MicroLock();
     DateTime lastCleanUp = AppTime.CoarseNow;
-    TimeSpan cleanUpDelay = TimeSpan.Zero;
 
+    /// <summary>The settings of this cache.</summary>
     public CacheSettings Settings => settings;
 
+    /// <summary>The schedule name (<see cref="ISchedule.Name"/>).</summary>
     public string Name => "InMemoryCache";
 
+    /// <summary>
+    /// Creates a new cache.
+    /// </summary>
+    /// <param name="calculateSize">Calculates the (approximate) size of a value in bytes; used for the size-based eviction.</param>
+    /// <param name="settings">The cache settings; if null, default settings are used.</param>
     public InMemoryCache(Func<V, int> calculateSize, CacheSettings settings = null)
     {
-        this.calculateSize = calculateSize;
+        this.calculateSize = calculateSize ?? throw new ArgumentNullException(nameof(calculateSize));
         this.settings = settings ?? new CacheSettings();
-        cleanUpDelay = this.settings.cleanUpPeriodeInSeconds.Seconds();
     }
 
     /// <summary>
@@ -185,8 +214,9 @@ public sealed class InMemoryCache<K,V> : ISchedule
         {
             if (storage.TryGetValue(key, out var item))
             {
+                // Only a shared (read-only) lock is held, so concurrent readers may update the same item.
                 item.lastAccessTime = AppTime.CoarseNow;
-                item.accessCount++;
+                Interlocked.Increment(ref item.accessCount);
                 value = item.value;
                 return true;
             }
@@ -212,7 +242,7 @@ public sealed class InMemoryCache<K,V> : ISchedule
             if (storage.TryGetValue(key, out var item))
             {
                 item.lastAccessTime = AppTime.CoarseNow;
-                item.accessCount++;
+                Interlocked.Increment(ref item.accessCount);
                 info = item.Info;
                 return true;
             }
@@ -277,7 +307,7 @@ public sealed class InMemoryCache<K,V> : ISchedule
                     if (totalSize > settings.targetCacheSizeInByte ||
                         (now - item.lastAccessTime).TotalSeconds > settings.maxUnusedTimeInSeconds)
                     {
-                        Remove(item.key);
+                        RemoveIfUnchanged(item);
                     }
                     else break;
                 }
@@ -285,19 +315,35 @@ public sealed class InMemoryCache<K,V> : ISchedule
         });
     }
 
+    // The cleanup works on a snapshot: an item removed and re-added in the meantime is a new instance and must not be evicted.
+    void RemoveIfUnchanged(CacheItem item)
+    {
+        using (storageLock.Lock())
+        {
+            if (storage.TryGetValue(item.key, out CacheItem current) && ReferenceEquals(current, item))
+            {
+                storage.Remove(item.key);
+                totalSize -= item.size;
+            }
+        }
+    }
+
     /// <summary>
     /// Called by the scheduler to trigger periodic cleanup based on the configured schedule.
     /// </summary>
     /// <param name="now">The current time.</param>
-    /// <returns>The next scheduled time frame for execution.</returns>
+    /// <returns>The time frame for the next trigger: from the next due time to one second later.</returns>
     ScheduleStatus ISchedule.Trigger(DateTime now)
     {
-        TimeSpan remaining = now - (lastCleanUp + settings.cleanUpPeriodeInSeconds.Seconds());
-        if (remaining < 1.Seconds())
+        TimeSpan period = settings.cleanUpPeriodeInSeconds.Seconds();
+        DateTime dueTime = lastCleanUp + period;
+        // A tolerance of one second avoids an extra trigger shortly before the due time.
+        if (dueTime - now < 1.Seconds())
         {
             _ = StartCleanUp();
-            return new TimeFrame(now, cleanUpDelay);                
+            // lastCleanUp is updated asynchronously by the cleanup task, so the next due time is based on now.
+            dueTime = now + period;
         }
-        return new TimeFrame(now, remaining);
+        return new ScheduleStatus(dueTime, dueTime + 1.Seconds());
     }
 }

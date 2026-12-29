@@ -7,6 +7,7 @@ Design principles:
 - **Lean:** simple defaults, opt-in control. `FeatureLoom.Core` has no external dependencies.
 - **Fast:** low allocations, hot paths are benchmarked.
 - **Sync and async:** most APIs offer both, so each caller can choose.
+- **One library:** the namespaces build on each other (services, time, locks, messaging, serialization, storage), so one package with shared concepts covers needs that otherwise take several libraries.
 
 > Status: pre-release (`alpha`). Most namespaces are stable and well tested; some are being reworked (see the [namespace map](#namespace-map)).
 
@@ -89,9 +90,9 @@ Status: **Stable** = ready to use · **Preview** = usable, API or format may cha
 | `Serialization` | JSON serializer/deserializer, compact `SelectiveSerializer`, Base64 streams, XML helpers | Stable (JSON, Base64), Preview (Selective) | [README](FeatureLoom.Core/Serialization/README.md), [JSON docs](FeatureLoom.Core/Serialization/docs/README.md) |
 | `LogStorage` | Embedded file-based append-only log with queries, compression, retention, crash recovery | Preview (file format not yet released) | [README](FeatureLoom.Core/LogStorage/README.md), [file formats](FeatureLoom.Core/LogStorage/docs/FileFormats.md) |
 | `Synchronization` | `MicroLock`, `FeatureLock`, `MicroValueLock`, async wait handles and events, task helpers, shared data | Stable | [README](FeatureLoom.Core/Synchronization/README.md) |
-| `DependencyInversion` | `Service<T>` locator with named and context-local instances, `Factory` | Stable | planned |
+| `DependencyInversion` | `Service<T>` locator with named and context-local instances, `Factory` | Stable | [README](FeatureLoom.Core/DependencyInversion/README.md) |
 | `Helpers` | Pools, buffers, lazy values, `UndoRedo`, misc helpers | Stable | [README](FeatureLoom.Core/Helpers/README.md) |
-| `Collections` | Circular log buffer, in-memory cache, priority queue, lazy collections, byte/text segments, string caches | Stable | planned |
+| `Collections` | Circular log buffer, in-memory cache, priority queue, lazy collections, byte/text segments, string caches | Stable | [README](FeatureLoom.Core/Collections/README.md) |
 | `Extensions` | Extension methods for strings, collections, numbers, tasks, … | Stable | [README](FeatureLoom.Core/Extensions/README.md) |
 | `Time` | `AppTime`, time extensions (`42.Seconds()`), `TimeFrame`, `TimeKeeper` | Stable | [README](FeatureLoom.Core/Time/README.md) |
 | `Scheduling` | Scheduler service for timed and recurring actions, delayed invocation | Stable | [README](FeatureLoom.Core/Scheduling/README.md) |

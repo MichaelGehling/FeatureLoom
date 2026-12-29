@@ -1,4 +1,4 @@
-﻿[*.cs]
+[*.cs]
 
 # HAA0301: Closure Allocation Source
 dotnet_diagnostic.HAA0301.severity = suggestion
@@ -24,4 +24,10 @@ dotnet_diagnostic.CS1591.severity = warning
 dotnet_diagnostic.CS1591.severity = warning
 
 [FeatureLoom.Core/Synchronization/**.cs]
+dotnet_diagnostic.CS1591.severity = warning
+
+[FeatureLoom.Core/DependencyInversion/**.cs]
+dotnet_diagnostic.CS1591.severity = warning
+
+[FeatureLoom.Core/Collections/**.cs]
 dotnet_diagnostic.CS1591.severity = warning

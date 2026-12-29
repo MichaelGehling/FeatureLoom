@@ -1,15 +1,61 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 using FeatureLoom.Collections;
+using FeatureLoom.Helpers;
 using Xunit;
 
 namespace FeatureLoom.Collections
 {
     public class CircularLogBufferTests
     {
+        [Fact]
+        public void Reset_ReleasesItemReferences()
+        {
+            using var testContext = TestHelper.PrepareTestContext();
+
+            var buffer = new CircularLogBuffer<object>(4);
+            WeakReference weak = AddUntrackedObject(buffer);
+            buffer.Reset();
+
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+
+            Assert.False(weak.IsAlive);
+            Assert.Equal(0, buffer.CurrentSize);
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static WeakReference AddUntrackedObject(CircularLogBuffer<object> buffer)
+        {
+            var obj = new object();
+            buffer.Add(obj);
+            return new WeakReference(obj);
+        }
+
+        [Fact]
+        public async Task AddRange_WrapsAround_AndSignalsWaitHandle()
+        {
+            using var testContext = TestHelper.PrepareTestContext();
+
+            var buffer = new CircularLogBuffer<int>(3, threadSafe: false);
+            var waitTask = buffer.WaitHandle.WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.False(waitTask.IsCompleted);
+
+            buffer.AddRange(new[] { 1, 2, 3, 4, 5 });
+
+            Assert.True(await waitTask);
+            Assert.Equal(4, buffer.LatestId);
+            Assert.Equal(2, buffer.OldestAvailableId);
+            Assert.Equal(new[] { 3, 4, 5 }, buffer.GetAllAvailable(0, out long first, out long last));
+            Assert.Equal(2, first);
+            Assert.Equal(5, last);
+        }
+
         [Fact]
         public void AddAndRetrieve_Items_AreCorrect()
         {

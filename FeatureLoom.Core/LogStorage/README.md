@@ -12,6 +12,7 @@ Use it for event logs, measurements, audit trails or replayable message streams 
 
 - [Quick Start](#quick-start)
 - [Core Concepts](#core-concepts)
+- [Benefits and Comparison](#benefits-and-comparison)
 - [Schema and Payload Types](#schema-and-payload-types)
 - [Codecs](#codecs)
 - [Writing](#writing)
@@ -66,6 +67,21 @@ Everything else is set in the options: `new LogWriter(path, options => …)` cha
 - **Schema** (`LogIndexSchema`): defines which flags and fields the index has and how records are stored. All payload types share it. It is stored in the log and can be [changed later](#changing-the-schema-and-payload-types): the writer then starts a new segment, and older segments stay readable.
 - **Payload type** (`LogPayloadType<T>`): defines for one class how its objects fill the flags and fields of the schema and how they are encoded. A log can have many.
 - **Timestamps** in the index never decrease: an entry older than its predecessor gets the time of the predecessor. With a full record header, the original time is kept in the record.
+
+## Benefits and Comparison
+
+- **Part of one library**: payloads are encoded with FeatureLoom's JSON serializer or `SelectiveSerializer`, and logs connect directly to [MessageFlow](../MessageFlow/README.md) as sink and replayable source.
+- **Embedded**: one folder, no server, no external packages, same file format on all target frameworks.
+- **Typed and indexed**: entries are your objects; queries filter by time, flags and custom fields on a compact index and read only matching payloads.
+- **Self-maintaining**: rotation, compression, retention and archiving run automatically; opening the writer repairs the state after a crash.
+- **Live and replayable**: follow a log while it is written, get the latest value per key, and resume reading after a restart.
+- **One writer, many readers**: readers in other processes of the same machine can read concurrently.
+
+| Alternative | Focus | Compared with FeatureLoom |
+|---|---|---|
+| Text log files (Serilog, NLog, … file sinks) | Human-readable diagnostic logs, shipping to log platforms. | Querying means parsing text; LogStorage stores typed objects with an index. |
+| SQLite and other embedded databases | Relational queries, in-place updates, transactions and joins. | Native library dependency; LogStorage is append-only and optimized for time-ordered appends, time-range queries and self-maintenance. |
+| Kafka, EventStoreDB, time-series database servers | Replication and access from several machines. | LogStorage has one writer process per log, no server and no replication. |
 
 ## Schema and Payload Types
 

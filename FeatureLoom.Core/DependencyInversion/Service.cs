@@ -21,6 +21,19 @@ namespace FeatureLoom.DependencyInversion
     /// This applies to both factory-created and user-supplied instances, including local/contextual instances.
     /// You do not need to manually dispose service instances managed by this class.
     /// </para>
+    /// <para>
+    /// <b>Resolution:</b> If no instance exists yet for the requested type and name, an existing service with the same name whose type is
+    /// assignable to <typeparamref name="T"/> is reused. Otherwise a new instance is created by the factory registered via
+    /// <see cref="Init(Func{string, T}, bool)"/>, a compatible registered factory, the public parameterless constructor of <typeparamref name="T"/>,
+    /// or (if <see cref="ServiceRegistry.AllowToSearchAssembly"/> is true) the first type in the loaded assemblies that implements
+    /// <typeparamref name="T"/> and has a public parameterless constructor. If none applies, accessing the instance throws an <see cref="Exception"/>.
+    /// </para>
+    /// <para>
+    /// <b>Local instances:</b> <see cref="ServiceRegistry.CreateLocalInstancesForAllServices"/> creates a scope with own instances for the
+    /// current execution context and its descendants (used e.g. for test isolation); <see cref="CreateLocalServiceInstance(string, T)"/>
+    /// overrides a single service for the current execution context. Setting an instance within a scope only changes the local instance.
+    /// Setting null discards the set instance, so the next access falls back to the next applicable instance or creates a new one.
+    /// </para>
     /// </summary>
     public static partial class Service<T> where T : class
     {
@@ -112,7 +125,7 @@ namespace FeatureLoom.DependencyInversion
         /// </remarks>
         public static void Set(T serviceInstance)
         {
-            if (serviceInstance is IDisposable disposableService) disposableService.AttachDestructor(_ => disposableService.Dispose());
+            ServiceRegistry.AttachAutoDispose(serviceInstance);
             if (unnamedInstanceContainer != null)
             {
                 unnamedInstanceContainer.Instance = serviceInstance;
@@ -150,13 +163,13 @@ namespace FeatureLoom.DependencyInversion
         /// </remarks>
         public static void Set(string serviceInstanceName, T serviceInstance)
         {
-            if (serviceInstance is IDisposable disposableService) disposableService.AttachDestructor(_ => disposableService.Dispose());
-
             if (serviceInstanceName.EmptyOrNull())
             {
                 Set(serviceInstance);
                 return;
             }
+
+            ServiceRegistry.AttachAutoDispose(serviceInstance);
 
             if (namedInstanceContainers.TryGetValue(serviceInstanceName, out ServiceInstanceContainer instanceContainer))
             {                
@@ -246,7 +259,7 @@ namespace FeatureLoom.DependencyInversion
         /// </remarks>
         public static void CreateLocalServiceInstance(string serviceInstanceName, T localServiceInstance = null)
         {
-            if (localServiceInstance is IDisposable disposableService) disposableService.AttachDestructor(_ => disposableService.Dispose());
+            ServiceRegistry.AttachAutoDispose(localServiceInstance);
 
             if (serviceInstanceName.EmptyOrNull())
             {
@@ -301,7 +314,9 @@ namespace FeatureLoom.DependencyInversion
         private static void HandleUninitializedSet(T value, string serviceInstanceName)
         {
             if (value == null) return;
-            if (!ServiceRegistry.TryGetServiceInstanceCreatorFromType(value.GetType(), out IServiceInstanceCreator creator))
+            // Prefer the factory registered for T (e.g. via Init), so new local instances are created the same way as via Get.
+            if (!ServiceRegistry.TryGetRegisteredServiceInstanceCreator(typeof(T), out IServiceInstanceCreator creator) &&
+                !ServiceRegistry.TryGetServiceInstanceCreatorFromType(value.GetType(), out creator))
                 throw new Exception($"Cannot create Service from instance type {value.GetType()}. Please initialize it first.");
             ServiceInstanceContainer newContainer = new ServiceInstanceContainer(creator, serviceInstanceName);
             ServiceRegistry.RegisterService(newContainer);

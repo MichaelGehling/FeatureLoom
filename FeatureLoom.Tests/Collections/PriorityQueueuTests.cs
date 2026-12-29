@@ -1,6 +1,9 @@
 ﻿using FeatureLoom.Collections;
+using FeatureLoom.Helpers;
 using System;
+using System.Collections;
 using System.Collections.Generic;
+using System.Linq;
 using Xunit;
 
 namespace FeatureLoom.Collections;
@@ -158,5 +161,38 @@ public class PriorityQueueTests
             list.Add(item);
         }
         Assert.Equal(new[] { 3, 2, 1 }, list); // Highest to lowest
+    }
+
+    [Fact]
+    public void Enqueue_InsertsInTheMiddle_AndKeepsFifoForEqualPriorities()
+    {
+        using var testContext = TestHelper.PrepareTestContext();
+
+        var queue = new PriorityQueue<(int prio, string id)>(Comparer<(int prio, string id)>.Create((x, y) => x.prio.CompareTo(y.prio)));
+        queue.Enqueue((5, "a"));
+        queue.Enqueue((1, "b"));
+        queue.Enqueue((3, "c"));
+        queue.Enqueue((3, "d"));
+        queue.Enqueue((4, "e"));
+
+        Assert.Equal(new[] { "a", "e", "c", "d", "b" }, queue.ToArray().Select(x => x.id));
+    }
+
+    [Fact]
+    public void ICollectionMembers_Work()
+    {
+        using var testContext = TestHelper.PrepareTestContext();
+
+        var queue = new PriorityQueue<int>(new IntDescendingComparer());
+        queue.Enqueue(1);
+        queue.Enqueue(2);
+
+        var array = new int[3];
+        ((ICollection)queue).CopyTo(array, 1);
+        Assert.Equal(new[] { 0, 1, 2 }, array);
+        Assert.False(queue.IsSynchronized);
+        Assert.NotNull(queue.SyncRoot);
+        Assert.Equal(new[] { 1, 2 }, ((IEnumerable<int>)queue).ToArray());
+        Assert.Equal(new object[] { 1, 2 }, ((IEnumerable)queue).Cast<object>().ToArray());
     }
 }

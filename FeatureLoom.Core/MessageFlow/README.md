@@ -14,12 +14,12 @@ MessageFlow provides a composable in-process messaging model based on:
 
 - [Quick Start](#quick-start)
 - [Core Concepts](#core-concepts)
+- [Benefits and Comparison](#benefits-and-comparison)
 - [Feature Catalog](#feature-catalog)
 - [Common Patterns and Examples](#common-patterns-and-examples)
 - [Routing Patterns](#routing-patterns)
 - [Concurrency and Thread-Safe N-to-M Connectability](#concurrency-and-thread-safe-n-to-m-connectability)
 - [Advanced APIs and Helper Usage](#advanced-apis-and-helper-usage)
-- [Why MessageFlow Over Alternatives](#why-messageflow-over-alternatives)
 - [Target Framework Notes](#target-framework-notes)
 - [Related Namespaces](#related-namespaces)
 
@@ -45,6 +45,25 @@ sender.Send("System started");
 - `IMessageFlowConnection`: A component that is both sink and source.
 - `IAlternativeMessageSource`: Optional `Else` branch for rejected/unmatched messages.
 - Typed contracts (`IMessageSink<T>`, `IMessageSource<T>`) make pipelines safer and clearer.
+
+## Benefits and Comparison
+
+- **Part of one library**: messages can be persisted and replayed with [LogStorage](../LogStorage/README.md), receivers are [Synchronization](../Synchronization/README.md) wait handles, and FeatureLoom's logging is itself a message flow.
+- **Everything can be a message**: plain objects, primitives, DTOs or wrappers; no framework base class or special message type.
+- **Explicit topology**: sources, sinks and connectors are wired in code; `Hub` and `Junction` model broadcast, prioritized and multi-match routing instead of branching inside handlers.
+- **Operational building blocks included**: queueing, delay, deduplication, batching, deactivation, triggers and probes are composable nodes (`QueueForwarder`, `DelayingForwarder`, `DuplicateMessageSuppressor<T>`, `BatchMessages`, `DeactivatableForwarder`, `ConditionalTrigger<T, R>`, `MessageCounter`, `StatisticsMessageProbe<T1, T2>`).
+- **Sync and async in one model**: synchronous posting and `PostAsync`, `WaitAsync`, `TryReceiveAsync` and async request/reply in the same graph.
+- **Request/reply and fire-and-forget together**: `RequestSender<REQ, RESP>` correlates responses inside a normal message flow.
+- **Dynamic, thread-safe wiring**: n-to-m connections can be changed at runtime while messages are posted concurrently; weak links don't keep receivers alive.
+- **In-process and low-allocation by design**: forwarding is a direct method call chain without broker, network or serialization; posting by reference avoids copies of structs.
+
+| Alternative | Focus | Compared with FeatureLoom |
+|---|---|---|
+| C# events and delegates | Simple notifications. | Routing, buffering, async stages and rewiring must be written by hand. |
+| `System.Threading.Channels` | Async producer/consumer queues. | No graph composition, routing or request/reply; MessageFlow's queue receivers cover the queue part and connect to the rest of a flow. |
+| Reactive Extensions (Rx) | Declarative stream queries with a large operator set (time windows, joins, …). | MessageFlow is endpoint-and-connector oriented with explicit operational nodes and has fewer query operators. |
+| MediatR-style dispatch | Dispatching commands, queries and notifications to handlers. | No topology, buffering or routing nodes. |
+| Brokers (RabbitMQ, Kafka, …) | Durable distribution across processes and machines. | MessageFlow runs in-process without infrastructure; persistence via LogStorage, remote messaging via TCP (being reworked). |
 
 ## Feature Catalog
 
@@ -628,89 +647,6 @@ Console.WriteLine($"Received: {ok}, Value: {value}");
 // Expected output:
 // Received: True, Value: 99
 ```
-
-## Why MessageFlow Over Alternatives
-
-### Advantages
-
-1. Unified abstraction for pipeline construction.
-2. Everything can be a message: no framework-specific base class or special message type is required.
-3. Strong composition with explicit routing semantics.
-4. Built-in operational patterns (queueing, delay, dedup, triggering, probing).
-5. Performance-oriented forwarding paths and low-allocation helper patterns.
-6. First-class sync plus async/await support in the same flow model.
-7. Runtime-flexible graph rewiring, including weak links.
-8. Testability and diagnosability through composable endpoints.
-9. Thread-safe n-to-m connectability patterns.
-
-### Performance Highlights
-
-- High-throughput in-process forwarding:
-    MessageFlow is optimized for fast, in-memory dispatch without network or broker overhead.
-- Sync and async/await without model switching:
-    You can combine direct synchronous forwarding with `Task`-based async stages in one topology, enabling low-latency fast paths and non-blocking awaits where needed.
-- Low-allocation design in hot paths:
-    Forwarding helpers and typed APIs are built to minimize runtime overhead in common flow operations.
-- Efficient fan-out/fan-in composition:
-    Complex n-to-m topologies can be composed while keeping execution local and lightweight.
-- Operational controls without external infrastructure:
-    Queueing, delay, deduplication, and routing are implemented as composable in-process nodes rather than expensive distributed hops.
-- Performance and clarity together:
-    You keep explicit topology modeling (`Hub`, `Junction`, connectors) without sacrificing runtime efficiency.
-
-### Most Outstanding Features in Practice
-
-1. First-class routing with explicit topology components:
-    `Hub` and `Junction` let you model broadcast, prioritized routing, and multi-match routing directly in code instead of scattering logic across handlers.
-2. Everything can be a message:
-    You can send plain domain objects, primitives, DTOs, or wrappers without inheriting from framework-specific message base types.
-3. Rich operational connectors out of the box:
-    Components like `QueueForwarder`, `DelayingForwarder`, `DuplicateMessageSuppressor<T>`, `BatchMessages`, and `DeactivatableForwarder` cover many production patterns without extra frameworks.
-4. Unified sync and async/await execution model:
-    MessageFlow supports synchronous posting and asynchronous awaiting (`PostAsync`, `WaitAsync`, `TryReceiveAsync`, async request/reply) without forcing separate frameworks or duplicated pipelines.
-5. Unified request/reply and fire-and-forget model:
-    `RequestSender<REQ, RESP>`, `IRequestMessage<T>`, and `IResponseMessage<T>` allow correlated request/response inside the same composable graph used for normal event flow.
-6. Concurrency-friendly dynamic wiring:
-    MessageFlow is designed for thread-safe posting and n-to-m graph composition, while still allowing runtime connect/disconnect for evolving system state.
-7. Built-in observability primitives:
-    `MessageCounter`, `MessageLog<T>`, `ConditionalTrigger<T, R>`, and `StatisticsMessageProbe<T1, T2>` make it easier to measure and test behavior without intrusive instrumentation.
-8. Low-friction custom extensions:
-    `SourceHelper`/`TypedSourceHelper<T>` and extension APIs (`MessageFlowExtensions`, `SenderExtensions`, `ReceiverExtensions`) reduce boilerplate when building custom components.
-9. Topic-aware and wrapper-aware message handling:
-    `TopicMessageWrapper<T>`, `FilterByTopic(...)`, and unwrap helpers support metadata-rich messaging while preserving strongly typed payload pipelines.
-
-### Comparison with common alternatives
-
-- Versus C# events/delegates:
-    Events are lightweight for simple pub/sub, but become hard to manage for complex flows. MessageFlow adds explicit routing (`Hub`, `Junction`), typed transformations, queueing/backpressure, and operational connectors while still maintaining high in-process performance.
-
-- Versus `System.Threading.Channels` only:
-    Channels are excellent transport primitives for producer/consumer pipelines. MessageFlow preserves in-process performance characteristics while adding graph-level composition, dynamic fan-out/fan-in wiring, conditional routing, request/reply correlation, and seamless sync plus async/await usage in one model.
-
-- Versus Reactive Extensions (Rx):
-    Rx is powerful for declarative stream queries. MessageFlow is often simpler when your architecture is endpoint-and-connector oriented and you need explicit operational nodes (queues, delay gates, dedup, triggers, probes), runtime rewiring, and predictable low-overhead in-process execution.
-
-- Versus MediatR-style dispatch:
-    MediatR focuses on request/notification dispatch to handlers. MessageFlow focuses on composable topologies where transformation, routing, throttling, buffering, and observation are first-class pipeline elements, with efficient forwarding for high-frequency internal message traffic.
-
-- Versus broker-based messaging systems (e.g., RabbitMQ/Kafka) for in-process scenarios:
-    External brokers provide durability and inter-process distribution, but add operational complexity and network boundaries. MessageFlow is ideal when you need very fast, in-memory, in-process composition with rich control flow, low latency, and minimal infrastructure.
-
-### When to choose MessageFlow
-
-Use MessageFlow when you need:
-- explicit in-process message pipelines with dynamic wiring
-- high-performance, low-latency in-process messaging on hot paths
-- mixed synchronous and async/await stages with bounded queues
-- request/reply and broadcast in one architecture
-- operational connectors without external infrastructure
-- explicit routing semantics via `Hub`/`Junction` rather than ad-hoc branching
-- built-in diagnostics and flow control as composable nodes
-
-Use alternatives when you need:
-- durable cross-process/event-stream guarantees (choose broker/event-stream platforms)
-- pure async queue transport without rich graph/routing semantics (channels may be enough)
-- highly query-driven stream transformations as the central paradigm (Rx may fit better)
 
 ## Target Framework Notes
 

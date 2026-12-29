@@ -1,4 +1,5 @@
 ﻿using FeatureLoom.Collections;
+using FeatureLoom.Helpers;
 using System;
 using System.Collections.Generic;
 using Xunit;
@@ -112,5 +113,24 @@ public class LazyListTests
 
         List<string> extracted = lazy;
         Assert.Same(baseList, extracted);
+    }
+
+    [Fact]
+    public void IndexerSet_OnUninitializedList_Throws_AndWorksWhenInitialized()
+    {
+        using var testContext = TestHelper.PrepareTestContext();
+
+        var list = new LazyList<int>();
+        Assert.False(list.IsReadOnly);
+        Assert.Throws<ArgumentOutOfRangeException>(() => list[0] = 1);
+
+        list.Add(1);
+        list[0] = 2;
+        Assert.Equal(2, list[0]);
+
+        var enumerator = ((System.Collections.IEnumerable)list).GetEnumerator();
+        Assert.True(enumerator.MoveNext());
+        Assert.Equal(2, enumerator.Current);
+        Assert.False(((System.Collections.IEnumerable)new LazyList<int>()).GetEnumerator().MoveNext());
     }
 }

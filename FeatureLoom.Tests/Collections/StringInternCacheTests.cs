@@ -3,12 +3,32 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using System.Threading.Tasks;
+using FeatureLoom.Helpers;
 using Xunit;
 
 namespace FeatureLoom.Collections
 {
     public class StringInternCacheTests
     {
+        [Fact]
+        public void Intern_UnderEvictionPressure_AlwaysReturnsEqualValue()
+        {
+            using var testContext = TestHelper.PrepareTestContext();
+
+            var cache = new StringInternCache(8, 64);
+            var values = Enumerable.Range(0, 1000).Select(i => "key_" + i.ToString("D4")).ToArray();
+            for (int round = 0; round < 2; round++)
+            {
+                foreach (var value in values)
+                {
+                    Assert.Equal(value, cache.Intern(new string(value.ToCharArray())));
+                }
+            }
+            // Recently interned values must be hits.
+            string last = values[values.Length - 1];
+            Assert.Same(cache.Intern(last), cache.Intern(new string(last.ToCharArray())));
+        }
+
         [Fact]
         public void Constructor_ClampsHashSizeInBits()
         {

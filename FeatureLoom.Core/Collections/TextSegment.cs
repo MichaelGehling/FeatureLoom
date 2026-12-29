@@ -936,6 +936,9 @@ public struct TextSegment : IReadOnlyList<char>, IEquatable<TextSegment>, IEquat
 
         object IEnumerator.Current => current;
 
+        /// <summary>
+        /// No-op. This enumerator does not hold unmanaged resources.
+        /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void Dispose() { }
 
@@ -980,10 +983,13 @@ public struct TextSegment : IReadOnlyList<char>, IEquatable<TextSegment>, IEquat
         }
 
         /// <summary>
-        /// Returns an enumerator that iterates through the segments.
+        /// Returns a copy of this enumerator in its current state. Returning the struct itself (instead of an interface)
+        /// keeps <c>foreach</c> allocation-free.
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public IEnumerator<TextSegment> GetEnumerator() => this;
+        public SplitEnumerator GetEnumerator() => this;
+
+        IEnumerator<TextSegment> IEnumerable<TextSegment>.GetEnumerator() => this;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         IEnumerator IEnumerable.GetEnumerator() => this;
@@ -1342,6 +1348,11 @@ public struct TextSegment : IReadOnlyList<char>, IEquatable<TextSegment>, IEquat
                 {
                     if (IsValid) result = ToString(provider);
                     else result = null; // If the segment is invalid, return null for string conversion
+                    return true;
+                }
+                if (conversionType == typeof(TextSegment?))
+                {
+                    result = IsEmptyOrInvalid ? null : (object)this;
                     return true;
                 }
                 if (conversionType == typeof(bool?))

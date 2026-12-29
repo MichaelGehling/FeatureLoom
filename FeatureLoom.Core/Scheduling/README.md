@@ -8,6 +8,7 @@ Status: **Stable**.
 
 - [Quick Start](#quick-start)
 - [Core Concepts](#core-concepts)
+- [Benefits and Comparison](#benefits-and-comparison)
 - [Feature Catalog](#feature-catalog)
 - [Recurring Actions](#recurring-actions)
 - [Custom Schedules](#custom-schedules)
@@ -37,6 +38,20 @@ await greet.InvokeDelayed(500.Milliseconds());
 - **Time frames instead of exact times.** The scheduler sleeps until the earliest start of all time frames and tries not to exceed their earliest end. A wide frame lets it sleep, a zero-width frame (`WaitExactly...`) makes it spin.
 - **Weak references.** The scheduler does not keep schedules alive. Keep a reference as long as a schedule should run; an unreferenced schedule stops after the next garbage collection.
 - **Failure isolation.** A trigger that throws ends its own schedule; the exception is logged and the other schedules continue.
+
+## Benefits and Comparison
+
+- **Part of one library**: schedules use `AppTime` time frames, the shared scheduler is a `Service<T>`, and FeatureLoom's locks use the same mechanism for their timeouts.
+- **One thread for all schedules** instead of one timer per job. Triggers never overlap, so trigger code needs no protection against itself.
+- **The schedule decides its next trigger** with a tolerance window: adaptive or irregular intervals need no re-arming of timers, and wide windows let the thread sleep.
+- **Automatic cleanup**: unreferenced schedules end after a garbage collection; a throwing trigger ends only its own schedule.
+- **Precision when needed**: zero-width time frames are triggered more precisely than the system timer resolution (at the cost of CPU).
+
+| Alternative | Focus | Compared with FeatureLoom |
+|---|---|---|
+| `System.Threading.Timer`, `System.Timers.Timer` | One timer per callback, run on thread-pool threads. | Callbacks can overlap and each timer is armed separately with the system timer resolution. FeatureLoom triggers all schedules one after another on one thread, so long work must be offloaded there. |
+| `PeriodicTimer` (.NET 6+) | One async loop with a fixed period. | One loop per job; FeatureLoom schedules decide their next trigger and share a thread. |
+| Quartz.NET, Hangfire | Cron calendars, persistent jobs, retries, distributed execution, dashboards. | FeatureLoom has no persistence, cron expressions or distribution; it runs in-process without dependencies. |
 
 ## Feature Catalog
 

@@ -78,6 +78,24 @@ namespace FeatureLoom.DependencyInversion
         /// </summary>
         public static bool LocalInstancesForAllServicesActive => CurrentLocalScope != null;
 
+        const string AutoDisposeMetaDataKey = "FeatureLoom.DependencyInversion.AutoDispose";
+        static readonly MicroLock autoDisposeLock = new MicroLock();
+
+        /// <summary>
+        /// Lets a disposable service instance be disposed when it gets garbage collected.
+        /// Attaches the destructor at most once per object, even if the instance is set or created repeatedly.
+        /// </summary>
+        internal static void AttachAutoDispose(object instance)
+        {
+            if (!(instance is IDisposable disposable)) return;
+            using (autoDisposeLock.Lock())
+            {
+                if (disposable.TryGetMetaData(AutoDisposeMetaDataKey, out bool _)) return;
+                disposable.SetMetaData(AutoDisposeMetaDataKey, true);
+            }
+            disposable.AttachDestructor(d => d.Dispose());
+        }
+
         /// <summary>
         /// Registers a service instance container in the registry.
         /// If local instances are globally active, ensures the container uses a local instance.
@@ -218,6 +236,17 @@ namespace FeatureLoom.DependencyInversion
                 }
                 else currentScope?.Clear();
                 currentLocalScope.Value = null;
+            }
+        }
+
+        /// <summary>
+        /// Gets the creator already registered or resolved for exactly the given service type, without resolving a new one.
+        /// </summary>
+        internal static bool TryGetRegisteredServiceInstanceCreator(Type type, out IServiceInstanceCreator creator)
+        {
+            using (registryLock.Lock())
+            {
+                return creators.TryGetValue(type, out creator);
             }
         }
 

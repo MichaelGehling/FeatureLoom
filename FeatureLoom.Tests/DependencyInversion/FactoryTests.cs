@@ -134,4 +134,94 @@ public class FactoryTests
 
         Assert.False(TestHelper.HasAnyLogError());
     }
+
+    // Dedicated types per test: overrides are per type, so other tests can't influence the tested state.
+    public class ReOverrideTarget
+    {
+        public string Value { get; } = "default";
+        public ReOverrideTarget() { }
+        public ReOverrideTarget(string value) => Value = value;
+    }
+
+    [Fact]
+    public void OverrideAfterRemoveOverride_CanBeRemovedAgain()
+    {
+        using var testContext = TestHelper.PrepareTestContext();
+
+        Factory.Override(() => new ReOverrideTarget("first"));
+        Factory.RemoveOverride<ReOverrideTarget>();
+        Factory.Override(() => new ReOverrideTarget("second"));
+        Assert.Equal("second", Factory.Create<ReOverrideTarget>().Value);
+
+        Factory.RemoveOverride<ReOverrideTarget>();
+        Assert.Equal("default", Factory.Create<ReOverrideTarget>().Value);
+        Assert.True(Factory.TryCreateFromType(typeof(ReOverrideTarget), out var instance));
+        Assert.Equal("default", ((ReOverrideTarget)instance).Value);
+
+        Assert.False(TestHelper.HasAnyLogError());
+    }
+
+    public class TypeOverrideTarget
+    {
+        public string Value { get; } = "default";
+        public TypeOverrideTarget() { }
+        public TypeOverrideTarget(string value) => Value = value;
+    }
+
+    [Fact]
+    public void TryCreateFromType_UsesOverride_WithoutPriorCreateCall()
+    {
+        using var testContext = TestHelper.PrepareTestContext();
+
+        Factory.Override(() => new TypeOverrideTarget("override"));
+
+        Assert.True(Factory.TryCreateFromType(typeof(TypeOverrideTarget), out var instance));
+        Assert.Equal("override", ((TypeOverrideTarget)instance).Value);
+
+        Assert.False(TestHelper.HasAnyLogError());
+    }
+
+    public class ScopedOverrideTarget
+    {
+        public string Value { get; } = "default";
+        public ScopedOverrideTarget() { }
+        public ScopedOverrideTarget(string value) => Value = value;
+    }
+
+    [Fact]
+    public void Override_InNestedScope_DoesNotAffectOuterScope()
+    {
+        using var testContext = TestHelper.PrepareTestContext();
+
+        Assert.Equal("default", Factory.Create<ScopedOverrideTarget>().Value);
+
+        Task.Run(() =>
+        {
+            ServiceRegistry.CreateLocalInstancesForAllServices();
+            Factory.Override(() => new ScopedOverrideTarget("nested"));
+            Assert.Equal("nested", Factory.Create<ScopedOverrideTarget>().Value);
+        }).WaitFor();
+
+        Assert.Equal("default", Factory.Create<ScopedOverrideTarget>().Value);
+        Assert.True(Factory.TryCreateFromType(typeof(ScopedOverrideTarget), out var instance));
+        Assert.Equal("default", ((ScopedOverrideTarget)instance).Value);
+
+        Assert.False(TestHelper.HasAnyLogError());
+    }
+
+    public class ValueOverrideTarget { }
+
+    [Fact]
+    public void Create_WithDefaultDelegate_UsesDelegateWithoutOverride()
+    {
+        using var testContext = TestHelper.PrepareTestContext();
+
+        var expected = new ValueOverrideTarget();
+        Assert.Same(expected, Factory.Create(() => expected));
+        Assert.False(Factory.TryCreateFromType((Type)null, out var instance));
+        Assert.Null(instance);
+        Assert.False(Factory.TryCreateFromType(typeof(IDisposable), out _));
+
+        Assert.False(TestHelper.HasAnyLogError());
+    }
 }

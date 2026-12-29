@@ -42,11 +42,8 @@ namespace FeatureLoom.DependencyInversion
                 {                    
                     return null;
                 }
-                S service = creatorAction(name) as S;                
-                if (service is IDisposable disposableService)
-                {
-                    disposableService.AttachDestructor(s => s.Dispose());                    
-                }                
+                S service = creatorAction(name) as S;
+                ServiceRegistry.AttachAutoDispose(service);
                 return service;
             }
         }

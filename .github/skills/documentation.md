@@ -18,14 +18,15 @@ XML comments are the primary documentation for AI tools of package consumers (th
 3. Contents.
 4. Quick start: the smallest useful compilable example.
 5. Core concepts: the mental model in a few paragraphs.
-6. Feature catalog: table type → purpose → link to section.
-7. Usage per feature / common patterns: short examples.
-8. Thread safety, allocations, sync vs. async behavior.
-9. Target framework notes (differences on net48/netstandard2.0, net11-only features).
-10. Pitfalls and limits.
-11. Related namespaces.
+6. Benefits and comparison (`## Benefits and Comparison`): benefit list starting with **Part of one library** (concrete integrations with other FeatureLoom namespaces), then a table `Alternative | Focus | Compared with FeatureLoom` (BCL, common libraries). The table is neutral: the focus of the alternative, then what FeatureLoom adds or lacks as facts. Don't imply that the alternative is the better choice for its focus area; FeatureLoom often covers it as well.
+7. Feature catalog: table type → purpose → link to section.
+8. Usage per feature / common patterns: short examples.
+9. Thread safety, allocations, sync vs. async behavior.
+10. Target framework notes (differences on net48/netstandard2.0, net11-only features).
+11. Pitfalls and limits.
+12. Related namespaces.
 
-Small namespaces may merge sections 5–7. Short sentences, facts, no marketing. Compare with alternatives only where it helps choosing.
+Small namespaces may merge sections 5–8. Short sentences, facts, no marketing. In the benefits chapter, state only verifiable properties, name real FeatureLoom limitations as facts, and make performance claims only with a link to measured benchmark results.
 
 ## Snippets
 - Every manual example is mirrored by a test in `FeatureLoom.Tests/<Namespace>/<Namespace>GuideTests.cs` (precedent: `LogStorageGuideTests`), one test per section, named after it. The root README tour is mirrored by `FeatureLoom.Tests/ReadmeGuideTests.cs`. Change manual and test together.

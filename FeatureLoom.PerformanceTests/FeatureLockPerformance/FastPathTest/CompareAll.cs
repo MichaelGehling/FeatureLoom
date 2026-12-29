@@ -27,8 +27,8 @@ namespace FeatureLoom.PerformanceTests.FeatureLockPerformance.FastPathTest
         [Benchmark(Baseline = true)]
         public void FeatureLock_Lock() => featureLockSubjects.Lock();
 
-        //[Benchmark]
-        //public void FastSpinLock_Lock() => fastSpinLockSubjects.Lock();
+        [Benchmark]
+        public void MicroLock_Lock() => fastSpinLockSubjects.Lock();
 
         [Benchmark]
         public void MicroValueLock_Lock() => microSpinLockSubjects.Lock();
@@ -45,8 +45,8 @@ namespace FeatureLoom.PerformanceTests.FeatureLockPerformance.FastPathTest
         [Benchmark]
         public void ReaderWriterLockSlim_Lock() => readerWriterLockSlimSubjects.Lock();
 
-        //[Benchmark]
-        //public void AsyncEx_Lock() => asyncExSubjects.Lock();
+        [Benchmark]
+        public void AsyncEx_Lock() => asyncExSubjects.Lock();
 
         //[Benchmark]
         //public void AsyncExRW_Lock() => asyncExRWSubjects.Lock();
@@ -60,8 +60,8 @@ namespace FeatureLoom.PerformanceTests.FeatureLockPerformance.FastPathTest
         [Benchmark]
         public void SemaphoreSlim_LockAsync_() => semaphoreSlimSubjects.LockAsync().WaitFor();
 
-        //[Benchmark]
-        //public void AsyncEx_LockAsync_() => asyncExSubjects.LockAsync().WaitFor();
+        [Benchmark]
+        public void AsyncEx_LockAsync_() => asyncExSubjects.LockAsync().WaitFor();
 
         //[Benchmark]
         //public void AsyncExRW_LockAsync_() => asyncExRWSubjects.LockAsync().WaitFor();

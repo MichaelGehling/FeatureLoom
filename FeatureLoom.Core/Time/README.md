@@ -8,6 +8,7 @@ Status: **Stable**. The torn read of `CoarseNow` under concurrent resynchronizat
 
 - [Quick Start](#quick-start)
 - [Core Concepts](#core-concepts)
+- [Benefits and Comparison](#benefits-and-comparison)
 - [Feature Catalog](#feature-catalog)
 - [Reading the Time](#reading-the-time)
 - [Measuring with TimeKeeper](#measuring-with-timekeeper)
@@ -40,6 +41,18 @@ while (!timeout.Elapsed()) { /* poll something */ }
 - **UTC only.** `Now` and `CoarseNow` return UTC. Local time is available via `Service<IAppTime>.Instance.LocalNow()`.
 - **Wall clock vs. monotonic time.** `Now` follows the system clock (which may jump). `Elapsed` and `TimeKeeper` are monotonic and process-wide (one shared stopwatch).
 - **Min/max waiting.** Every wait has a minimum (always waited) and a maximum (tolerated end). The larger the tolerance, the more the thread can sleep; a tolerance below the timer resolution (~15 ms) needs spinning.
+
+## Benefits and Comparison
+
+- **One time source for the whole library**: all FeatureLoom components (locks, scheduler, logging, receivers) read and wait via `AppTime`, so replacing the time source affects them together.
+- **Precise waiting** below the system timer resolution, with an explicit min/max tolerance and the same semantics for sync and async waits. `Thread.Sleep(1)` and `Task.Delay(1)` can take about 15 ms on Windows.
+- **`CoarseNow`** for frequent timestamps that tolerate a small lag.
+- **Allocation-free value types** for measuring (`TimeKeeper`) and timeouts/deadlines (`TimeFrame`), plus readable literals (`5.Seconds()`).
+
+| Alternative | Focus | Compared with FeatureLoom |
+|---|---|---|
+| `DateTime.UtcNow`, `Stopwatch`, `Thread.Sleep`, `Task.Delay` | Built-in basics. | Not replaceable in one place; waits have the granularity of the system timer. |
+| `TimeProvider` (.NET 8+, package `Microsoft.Bcl.TimeProvider` for older targets) | BCL abstraction that is passed explicitly; understood by BCL timers and `Task.Delay` overloads; `FakeTimeProvider` advances virtual time in tests. | `AppTime` is accessed statically and adds precise waiting, coarse time and time frames. A virtual clock for tests is not included (possible via a custom `IAppTime`). |
 
 ## Feature Catalog
 

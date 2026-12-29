@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using FeatureLoom.Collections;
+using FeatureLoom.Helpers;
 using Xunit;
 
 namespace FeatureLoom.Collections;
@@ -104,5 +105,28 @@ public class EnumerableAsCollectionTests
         // Second access does not re-enumerate
         Assert.Equal(3, col.Count);
         Assert.Equal(3, callCount);
+    }
+
+    [Fact]
+    public void Enumerators_MaterializeOnce()
+    {
+        using var testContext = TestHelper.PrepareTestContext();
+
+        int callCount = 0;
+        IEnumerable<int> Source()
+        {
+            callCount++;
+            yield return 1;
+            yield return 2;
+        }
+        var col = new EnumerableAsCollection<int>(Source());
+
+        Assert.Equal(new[] { 1, 2 }, col.ToArray());
+        var items = new List<int>();
+        foreach (var item in col) items.Add(item);
+        Assert.Equal(new[] { 1, 2 }, items);
+        Assert.Equal(new object[] { 1, 2 }, ((System.Collections.IEnumerable)col).Cast<object>().ToArray());
+        Assert.True(col.IsReadOnly);
+        Assert.Equal(1, callCount);
     }
 }

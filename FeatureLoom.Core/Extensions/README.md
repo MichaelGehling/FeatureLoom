@@ -8,6 +8,7 @@ Status: **Stable**. A cleanup that moves some members to better-fitting namespac
 
 - [Quick Start](#quick-start)
 - [Core Concepts](#core-concepts)
+- [Benefits and Comparison](#benefits-and-comparison)
 - [Feature Catalog](#feature-catalog)
 - [Strings and StringBuilder](#strings-and-stringbuilder)
 - [Collections and Dictionaries](#collections-and-dictionaries)
@@ -42,6 +43,21 @@ int percent = 150.Clamp(0, 100);                                            // 1
 - **Ordinal and invariant by default.** String searches are ordinal, conversions use the invariant culture.
 - **Allocation awareness.** Many members avoid intermediate strings or arrays (`TextSegment`-based wildcard matching, pooled `StringBuilder`s for interpolation, single enumeration of sequences). Where a method allocates a new array (`AddToCopy`, `RemoveFromCopy`), it does so on purpose for copy-on-write use.
 - **Try-pattern.** Members that can fail for normal input (`TryExtract`, `TryFindFirst`, `TryConvertTo`, `TryCloneDeep`, `TryGetValueUsingReflection`) return `bool` and an `out` value instead of throwing.
+
+## Benefits and Comparison
+
+- **Part of one library**: the extensions are the shared base of all FeatureLoom namespaces, so one `using` gives the same helpers that the library itself uses.
+- **Common tasks in one call** (pattern extraction, wildcard matching, copy-on-write arrays, byte pattern search, …) instead of project-local helper classes.
+- **Same API on .NET Framework 4.8 and modern .NET**: polyfills fill the gaps of netstandard2.0.
+- **Safe defaults**: ordinal string comparison and invariant culture avoid culture-dependent bugs.
+- **Allocation-aware implementations** and the try-pattern for input that can fail.
+- **Data for objects you don't own**: `MetaData` attaches values, handles, locks and destructors to any object.
+
+| Alternative | Focus | Compared with FeatureLoom |
+|---|---|---|
+| BCL and LINQ | Basics on every target framework. | Several members here are missing on older frameworks or need more code; where the BCL of your target has an equivalent (e.g. `Math.Clamp`), both work. |
+| `ConditionalWeakTable` | Attaching a value to an object. | `MetaData` builds on it and adds handles, per-object locks, update notifications and destructors. |
+| MoreLINQ, CommunityToolkit, … | Large specialized catalogs. | Separate dependencies with their own focus; FeatureLoom's extensions are a broad base set in the same package as everything else. |
 
 ## Feature Catalog
 

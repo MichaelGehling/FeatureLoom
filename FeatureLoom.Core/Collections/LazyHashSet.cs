@@ -103,12 +103,11 @@ public struct LazyHashSet<T> : ISet<T>
 
     /// <summary>
     /// Modifies the current set to contain only elements that are present either in the set or in the specified collection, but not both.
-    /// Does nothing if the set has not been created.
+    /// Allocates the underlying set if it does not exist (the result is then the distinct elements of <paramref name="other"/>).
     /// </summary>
     /// <param name="other">The collection to compare to the current set.</param>
     public void SymmetricExceptWith(IEnumerable<T> other)
     {
-        if (!set.Exists) return;
         set.Obj.SymmetricExceptWith(other);
     }
 

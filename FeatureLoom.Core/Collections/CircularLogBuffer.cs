@@ -127,13 +127,14 @@ public sealed class CircularLogBuffer<T> : ILogBuffer<T>
     }
 
     /// <summary>
-    /// Resets the buffer, removing all items and resetting IDs.
+    /// Resets the buffer, removing all items and resetting IDs. References to the removed items are released.
     /// </summary>
     public void Reset()
     {
         if (threadSafe) myLock.Enter(true);
         try
         {
+            Array.Clear(buffer, 0, buffer.Length);
             cycled = false;
             counter = 0;
             nextIndex = 0;

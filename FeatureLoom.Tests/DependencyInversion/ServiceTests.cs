@@ -3,6 +3,8 @@ using FeatureLoom.Helpers;
 using FeatureLoom.DependencyInversion;
 using FeatureLoom.Synchronization;
 using System;
+using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Threading;
 using System.Collections.Generic;
 using System.Threading.Tasks;
@@ -124,24 +126,158 @@ public class ServiceTests
         Assert.Equal(5, Service<TestService>.Instance.i);
     }
 
-    //[Fact]
-    [Fact(Skip = "Cant run in parallel")]
+    private class DefaultCtorService { }
+
+    [Fact]
     public void ServicesWithDefaultConstructorDontNeedInit()
     {
         using var testContext = TestHelper.PrepareTestContext();
 
-        ServiceRegistry.AllowToSearchAssembly = false;            
-        Assert.Throws<Exception>(() => Service<ITestService>.Instance);
-        ServiceRegistry.AllowToSearchAssembly = true;
-        Assert.NotNull(Service<ITestService>.Instance);
+        Assert.True(Service<DefaultCtorService>.IsInitialized);
+        Assert.NotNull(Service<DefaultCtorService>.Instance);
+        Assert.Same(Service<DefaultCtorService>.Instance, Service<DefaultCtorService>.Instance);
 
-        TestService service = Service<TestService>.Instance;
-        Assert.NotNull(service);
-        Assert.NotNull(Service<ITestService>.Instance);
-        Assert.NotEqual(service, Service<ITestService>.Instance);
+        Assert.False(TestHelper.HasAnyLogError());
+    }
 
-        Service<ITestService>.Reset();
-        Assert.Equal(service, Service<ITestService>.Instance);
+    private interface IScannedService { }
+    private class ScannedService : IScannedService { }
+
+    [Fact]
+    public void InterfaceService_IsResolvedByAssemblySearch_AndPrefersExistingInstanceAfterReset()
+    {
+        using var testContext = TestHelper.PrepareTestContext();
+
+        var viaInterface = Service<IScannedService>.Instance;
+        Assert.IsType<ScannedService>(viaInterface);
+
+        // The concrete type gets its own container, so it doesn't share the instance created for the interface.
+        var concrete = Service<ScannedService>.Instance;
+        Assert.NotSame(viaInterface, concrete);
+
+        // Without own container, the interface resolves to the already existing compatible service.
+        Service<IScannedService>.Reset();
+        Assert.Same(concrete, Service<IScannedService>.Instance);
+
+        Assert.False(TestHelper.HasAnyLogError());
+    }
+
+    private interface INoDefaultCtorService { int Value { get; } }
+    private class NoDefaultCtorService : INoDefaultCtorService
+    {
+        public int Value { get; }
+        public NoDefaultCtorService(int value) => Value = value;
+    }
+
+    [Fact]
+    public void SetBeforeFirstGet_UsesInitFactory_ForTypesWithoutDefaultConstructor()
+    {
+        using var testContext = TestHelper.PrepareTestContext();
+
+        Service<INoDefaultCtorService>.Init(_ => new NoDefaultCtorService(1));
+        Service<INoDefaultCtorService>.Set(new NoDefaultCtorService(2));
+        Assert.Equal(2, Service<INoDefaultCtorService>.Instance.Value);
+
+        // New local instances are created by the Init factory.
+        Task.Run(() =>
+        {
+            ServiceRegistry.CreateLocalInstancesForAllServices();
+            Assert.Equal(1, Service<INoDefaultCtorService>.Instance.Value);
+        }).WaitFor();
+
+        Assert.False(TestHelper.HasAnyLogError());
+    }
+
+    private interface IInitThenSetService { string Origin { get; } }
+    private class InitThenSetService : IInitThenSetService
+    {
+        public string Origin { get; }
+        public InitThenSetService() => Origin = "default constructor";
+        public InitThenSetService(string origin) => Origin = origin;
+    }
+
+    [Fact]
+    public void SetBeforeFirstGet_NewLocalInstancesUseInitFactory_NotDefaultConstructor()
+    {
+        using var testContext = TestHelper.PrepareTestContext();
+
+        Service<IInitThenSetService>.Init(_ => new InitThenSetService("factory"));
+        Service<IInitThenSetService>.Set(new InitThenSetService("set"));
+        Assert.Equal("set", Service<IInitThenSetService>.Instance.Origin);
+
+        Task.Run(() =>
+        {
+            ServiceRegistry.CreateLocalInstancesForAllServices();
+            Assert.Equal("factory", Service<IInitThenSetService>.Instance.Origin);
+        }).WaitFor();
+
+        Assert.False(TestHelper.HasAnyLogError());
+    }
+
+    private class ContainerInfoService { }
+
+    private class NullableSetService { }
+
+    [Fact]
+    public void SetNull_DiscardsInstance_AndNextAccessCreatesNewOne()
+    {
+        using var testContext = TestHelper.PrepareTestContext();
+
+        var original = new NullableSetService();
+        Service<NullableSetService>.Instance = original;
+        Service<NullableSetService>.Instance = null;
+
+        var recreated = Service<NullableSetService>.Instance;
+        Assert.NotNull(recreated);
+        Assert.NotSame(original, recreated);
+
+        Assert.False(TestHelper.HasAnyLogError());
+    }
+
+    private class NamedFactoryService
+    {
+        public string Name { get; }
+        public NamedFactoryService(string name) => Name = name;
+    }
+
+    [Fact]
+    public void InitFactory_ReceivesInstanceName()
+    {
+        using var testContext = TestHelper.PrepareTestContext();
+
+        Service<NamedFactoryService>.Init(name => new NamedFactoryService(name));
+
+        Assert.True(Service<NamedFactoryService>.IsInitialized);
+        Assert.Equal("", Service<NamedFactoryService>.Instance.Name);
+        Assert.Equal("Alpha", Service<NamedFactoryService>.Get("Alpha").Name);
+
+        Assert.False(TestHelper.HasAnyLogError());
+    }
+
+    [Fact]
+    public void GetAllRegisteredServices_ExposesContainerState()
+    {
+        using var testContext = TestHelper.PrepareTestContext();
+
+        var scoped = Service<ContainerInfoService>.Get("info");
+        var container = ServiceRegistry.GetAllRegisteredServices()
+            .Single(c => c.ServiceType == typeof(ContainerInfoService) && c.ServiceInstanceName == "info");
+
+        Assert.Same(scoped, container.Instance);
+        Assert.True(container.UsesLocalInstance);
+        Assert.Null(container.GlobalInstance);
+        Assert.Equal(typeof(ContainerInfoService), container.ServiceInstanceCreator.ServiceType);
+        Assert.IsType<ContainerInfoService>(container.ServiceInstanceCreator.CreateServiceInstance<object>("info"));
+        Assert.Null(container.ServiceInstanceCreator.CreateServiceInstance<string>("info"));
+
+        container.CreateLocalServiceInstance();
+        var local = Service<ContainerInfoService>.Get("info");
+        Assert.NotSame(scoped, local);
+
+        container.ClearAllLocalServiceInstances(useLocalInstanceAsGlobal: true);
+        Assert.False(container.UsesLocalInstance);
+        Assert.Same(local, container.GlobalInstance);
+        Assert.Same(local, Service<ContainerInfoService>.Get("info"));
 
         Assert.False(TestHelper.HasAnyLogError());
     }
@@ -272,45 +408,100 @@ public class ServiceTests
 
 public class ServiceDisposalTests
 {
-    private class DisposableTestService : IDisposable
+    // Instance-specific counters: a parallel test's scope may create further instances of the same type.
+    private sealed class AutoDisposedService : IDisposable
     {
-        public static int DisposeCount = 0;
-        public void Dispose()
+        public static readonly ConcurrentDictionary<int, int> DisposeCounts = new ConcurrentDictionary<int, int>();
+        private static int nextId;
+        public readonly int id = Interlocked.Increment(ref nextId);
+        public void Dispose() => DisposeCounts.AddOrUpdate(id, 1, (_, count) => count + 1);
+    }
+
+    private sealed class RepeatedlySetDisposableService : IDisposable
+    {
+        public static readonly ConcurrentDictionary<int, int> DisposeCounts = new ConcurrentDictionary<int, int>();
+        private static int nextId;
+        public readonly int id = Interlocked.Increment(ref nextId);
+        public void Dispose() => DisposeCounts.AddOrUpdate(id, 1, (_, count) => count + 1);
+    }
+
+    // Runs the action on a thread without the caller's execution context, so no local service scope (e.g. of the
+    // test context) keeps the service instance alive.
+    private static void RunWithoutServiceScope(Action action)
+    {
+        Exception error = null;
+        Thread thread;
+        using (ExecutionContext.SuppressFlow())
         {
-            Interlocked.Increment(ref DisposeCount);
+            thread = new Thread(() =>
+            {
+                try { action(); }
+                catch (Exception e) { error = e; }
+            });
+            thread.Start();
+        }
+        thread.Join();
+        if (error != null) throw new Exception("Action failed", error);
+    }
+
+    // A parallel test creating a scope at the wrong moment can keep the released container alive for a while, so retry.
+    private static bool CollectGarbageUntil(Func<bool> condition)
+    {
+        var timer = Stopwatch.StartNew();
+        while (true)
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            GC.Collect();
+            if (condition()) return true;
+            if (timer.Elapsed > TimeSpan.FromSeconds(10)) return false;
+            Thread.Sleep(10);
         }
     }
 
-    //[Fact]
-    [Fact(Skip = "Cant run in parallel")]
+    [Fact]
     public void ServiceInstance_IsAutomaticallyDisposed_WhenUnreferenced()
     {
         using var testContext = TestHelper.PrepareTestContext();
 
-        // Arrange
-        DisposableTestService.DisposeCount = 0;
+        int id = 0;
         WeakReference weakRef = null;
-
-        void CreateAndRelease()
+        RunWithoutServiceScope(() =>
         {
-            var instance = new DisposableTestService();
-            Service<DisposableTestService>.Set(instance);
+            var instance = new AutoDisposedService();
+            id = instance.id;
             weakRef = new WeakReference(instance);
-        }
+            Service<AutoDisposedService>.Set(instance);
+            Assert.Same(instance, Service<AutoDisposedService>.Instance);
+            Service<AutoDisposedService>.Delete();
+        });
 
-        CreateAndRelease();
-
-        // Remove strong references
-        Service<DisposableTestService>.Delete();
-        GC.Collect();
-        GC.WaitForPendingFinalizers();
-        GC.Collect();
-
-        // Assert: WeakReference should be invalid, and Dispose should have been called
+        Assert.True(CollectGarbageUntil(() => AutoDisposedService.DisposeCounts.ContainsKey(id)));
         Assert.False(weakRef.IsAlive);
-        // Give some time for the finalizer queue to process
-        Thread.Sleep(100);
-        Assert.True(DisposableTestService.DisposeCount > 0);
+
+        Assert.False(TestHelper.HasAnyLogError());
+    }
+
+    [Fact]
+    public void ServiceInstance_SetRepeatedly_IsDisposedOnlyOnce()
+    {
+        using var testContext = TestHelper.PrepareTestContext();
+
+        int id = 0;
+        RunWithoutServiceScope(() =>
+        {
+            var instance = new RepeatedlySetDisposableService();
+            id = instance.id;
+            Service<RepeatedlySetDisposableService>.Set(instance);
+            Service<RepeatedlySetDisposableService>.Set(instance);
+            Service<RepeatedlySetDisposableService>.Set("", instance);
+            Service<RepeatedlySetDisposableService>.Instance = instance;
+            Service<RepeatedlySetDisposableService>.Delete();
+        });
+
+        Assert.True(CollectGarbageUntil(() => RepeatedlySetDisposableService.DisposeCounts.ContainsKey(id)));
+        // All destructors of an object run within the same finalization, so the count is final here.
+        Assert.Equal(1, RepeatedlySetDisposableService.DisposeCounts[id]);
 
         Assert.False(TestHelper.HasAnyLogError());
     }
@@ -427,5 +618,44 @@ public class ServiceDisposalTests
         using var testContext = TestHelper.PrepareTestContext();
 
         Assert.IsType<ConcreteServiceFromAbstract>(Service<AbstractServiceWithPublicCtor>.Instance);
+    }
+}
+
+/// <summary>
+/// Tests that change global <see cref="ServiceRegistry"/> settings must run in this collection:
+/// it is never executed in parallel with any other test, so no other test observes the changed settings.
+/// </summary>
+[CollectionDefinition(Name, DisableParallelization = true)]
+public sealed class ServiceRegistryGlobalStateCollection
+{
+    public const string Name = "ServiceRegistry global state";
+}
+
+[Collection(ServiceRegistryGlobalStateCollection.Name)]
+public class ServiceRegistryGlobalSettingsTests
+{
+    private interface INotSearchedService { }
+    private class NotSearchedService : INotSearchedService { }
+
+    [Fact]
+    public void AllowToSearchAssembly_False_PreventsResolvingImplementationsByAssemblySearch()
+    {
+        using var testContext = TestHelper.PrepareTestContext();
+
+        try
+        {
+            ServiceRegistry.AllowToSearchAssembly = false;
+            Assert.False(Service<INotSearchedService>.IsInitialized);
+            Assert.Throws<Exception>(() => Service<INotSearchedService>.Instance);
+        }
+        finally
+        {
+            ServiceRegistry.AllowToSearchAssembly = true;
+        }
+
+        Assert.True(Service<INotSearchedService>.IsInitialized);
+        Assert.IsType<NotSearchedService>(Service<INotSearchedService>.Instance);
+
+        Assert.False(TestHelper.HasAnyLogError());
     }
 }

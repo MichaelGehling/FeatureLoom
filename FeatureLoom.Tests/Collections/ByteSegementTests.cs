@@ -2,6 +2,7 @@
 using System.Collections.Generic;
 using System.Linq;
 using FeatureLoom.Collections;
+using FeatureLoom.Helpers;
 using Xunit;
 
 namespace FeatureLoom.Collections;
@@ -138,5 +139,158 @@ public class ByteSegmentTests
         var bs = new ByteSegment(new byte[] { 1 });
         Assert.True(bs.IsValid);
         Assert.False(bs.IsEmptyOrInvalid);
+    }
+
+    [Fact]
+    public void TryFindIndex_EmptyNeedle_IsFoundAtZero_EvenInEmptySegment()
+    {
+        using var testContext = TestHelper.PrepareTestContext();
+
+        Assert.True(new ByteSegment(Array.Empty<byte>()).TryFindIndex(ByteSegment.Empty, out int index));
+        Assert.Equal(0, index);
+        Assert.True(new ByteSegment(new byte[] { 1, 2 }).TryFindIndex(ByteSegment.Empty, out index));
+        Assert.Equal(0, index);
+    }
+
+    [Fact]
+    public void TryFindIndex_Miss_ReturnsMinusOne()
+    {
+        using var testContext = TestHelper.PrepareTestContext();
+
+        var bs = new ByteSegment(new byte[] { 1, 2, 3, 4 });
+        Assert.False(bs.TryFindIndex(new ByteSegment(new byte[] { 3, 5 }), out int index));
+        Assert.Equal(-1, index);
+        Assert.False(bs.TryFindIndex((byte)9, out index));
+        Assert.Equal(-1, index);
+
+        Assert.True(bs.SubSegment(1).TryFindIndex(new ByteSegment(new byte[] { 3, 4 }), out index));
+        Assert.Equal(1, index);
+        Assert.True(bs.SubSegment(1).TryFindIndex((byte)4, out index));
+        Assert.Equal(2, index);
+    }
+
+    [Fact]
+    public void IndexerSet_InvalidatesCachedHashCode()
+    {
+        using var testContext = TestHelper.PrepareTestContext();
+
+        var bs = new ByteSegment(new byte[] { 1, 2, 3 }, initHash: true);
+        _ = bs.GetHashCode();
+        bs[1] = 7;
+
+        var expected = new ByteSegment(new byte[] { 1, 7, 3 });
+        Assert.Equal(expected.GetHashCode(), bs.GetHashCode());
+        Assert.True(bs.Equals(expected));
+    }
+
+    [Fact]
+    public void CropArray_OnInvalidSegment_ReturnsInvalidSegment()
+    {
+        using var testContext = TestHelper.PrepareTestContext();
+
+        var cropped = default(ByteSegment).CropArray(true);
+        Assert.False(cropped.IsValid);
+    }
+
+    [Fact]
+    public void Split_Reset_ClearsCurrent()
+    {
+        using var testContext = TestHelper.PrepareTestContext();
+
+        var enumerator = new ByteSegment(new byte[] { 1, 0, 2 }).Split(0);
+        Assert.True(enumerator.MoveNext());
+        Assert.Equal(new byte[] { 1 }, enumerator.Current.ToArray());
+        enumerator.Reset();
+        Assert.True(enumerator.Current.IsEmptyOrInvalid);
+        Assert.True(enumerator.MoveNext());
+        Assert.Equal(new byte[] { 1 }, enumerator.Current.ToArray());
+    }
+
+#if !NETFRAMEWORK
+    [Fact]
+    public void Split_Foreach_DoesNotAllocate()
+    {
+        using var testContext = TestHelper.PrepareTestContext();
+
+        var bs = new ByteSegment(new byte[] { 1, 0, 2, 0, 3 });
+        int Sum()
+        {
+            int sum = 0;
+            foreach (var part in bs.Split(0)) sum += part.Count;
+            return sum;
+        }
+        Sum();
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        int result = Sum();
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(3, result);
+        Assert.Equal(0, allocated);
+    }
+#endif
+
+    [Fact]
+    public void ToString_InvalidUtf8_UsesReplacementCharacter()
+    {
+        using var testContext = TestHelper.PrepareTestContext();
+
+        var bs = new ByteSegment(new byte[] { (byte)'a', 0xFF, (byte)'b' });
+        Assert.Equal("a\uFFFDb", bs.ToString());
+    }
+
+    [Fact]
+    public void ConversionsEqualityAndHashing()
+    {
+        using var testContext = TestHelper.PrepareTestContext();
+
+        byte[] data = { 0, 1, 2, 3, 4 };
+        ByteSegment fromArray = data;
+        ByteSegment fromArraySegment = new ArraySegment<byte>(data, 1, 3);
+        ArraySegment<byte> backToArraySegment = fromArraySegment;
+        byte[] copy = fromArraySegment;
+
+        Assert.Equal(5, fromArray.Length);
+        Assert.Equal(1, backToArraySegment.Offset);
+        Assert.Equal(new byte[] { 1, 2, 3 }, copy);
+        Assert.NotSame(data, (byte[])fromArray);
+
+        Assert.True(fromArraySegment.Equals(new byte[] { 1, 2, 3 }));
+        Assert.True(fromArraySegment.Equals(new ArraySegment<byte>(new byte[] { 9, 1, 2, 3 }, 1, 3)));
+        Assert.True(fromArraySegment.Equals((object)new ByteSegment(new byte[] { 1, 2, 3 })));
+        Assert.False(fromArraySegment.Equals((object)"123"));
+        Assert.True(fromArray.Slice(1, 3) == fromArraySegment);
+        Assert.Equal(new byte[] { 3, 4 }, fromArray.Slice(3).ToArray());
+
+        var withHash = new ByteSegment(new byte[] { 1, 2, 3 }, initHash: true);
+        var withoutHash = new ByteSegment(new byte[] { 1, 2, 3 });
+        Assert.True(withHash.HasHashCode());
+        Assert.False(withoutHash.HasHashCode());
+        withoutHash.EnsureHashCode();
+        Assert.Equal(withHash.GetHashCode(), withoutHash.GetHashCode());
+        Assert.Equal(fromArraySegment.GetHashCode(), withHash.GetHashCode());
+
+        withoutHash.SetCustomHashCode(withHash.GetHashCode() + 1);
+        Assert.False(withHash.Equals(withoutHash)); // differing cached hashes short-cut the comparison
+
+        Assert.Equal(new byte[] { 1, 2, 3 }, fromArraySegment.ToList());
+        Assert.Equal(new object[] { (byte)1, (byte)2, (byte)3 }, ((System.Collections.IEnumerable)fromArraySegment).Cast<object>().ToArray());
+        Assert.Null(default(ByteSegment).ToString());
+    }
+
+    [Fact]
+    public void OffsetCtor_EmptySearch_AndNonGenericSplitEnumeration()
+    {
+        using var testContext = TestHelper.PrepareTestContext();
+
+        var bs = new ByteSegment(new byte[] { 9, 1, 0, 2 }, 1);
+        Assert.Equal(new byte[] { 1, 0, 2 }, bs.ToArray());
+        Assert.False(ByteSegment.Empty.TryFindIndex((byte)1, out int index));
+        Assert.Equal(-1, index);
+
+        var parts = new List<object>();
+        System.Collections.IEnumerator enumerator = ((System.Collections.IEnumerable)bs.Split(0)).GetEnumerator();
+        while (enumerator.MoveNext()) parts.Add(enumerator.Current);
+        Assert.Equal(2, parts.Count);
+        Assert.Equal(new ByteSegment(new byte[] { 1 }), parts[0]);
     }
 }

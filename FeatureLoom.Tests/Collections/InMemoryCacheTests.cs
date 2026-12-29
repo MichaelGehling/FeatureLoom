@@ -2,6 +2,9 @@ using System;
 using System.Collections.Generic;
 using System.Threading.Tasks;
 using FeatureLoom.Collections;
+using FeatureLoom.Helpers;
+using FeatureLoom.Scheduling;
+using FeatureLoom.Time;
 using Xunit;
 
 namespace FeatureLoom.Collections;
@@ -172,5 +175,89 @@ public class InMemoryCacheTests
             await cache.StartCleanUp();
         }
         await writer;
+    }
+
+    [Fact]
+    public void Ctor_NullSizeCalculator_Throws()
+    {
+        using var testContext = TestHelper.PrepareTestContext();
+
+        Assert.Throws<ArgumentNullException>(() => new InMemoryCache<string, int>(null));
+    }
+
+    [Fact]
+    public void Trigger_BeforeDueTime_DoesNotCleanUpAndSchedulesForDueTime()
+    {
+        using var testContext = TestHelper.PrepareTestContext();
+
+        var settings = new InMemoryCache<string, int>.CacheSettings() { targetCacheSizeInByte = 4, cacheSizeMarginInByte = 1000, cleanUpPeriodeInSeconds = 60 };
+        var cache = new InMemoryCache<string, int>(SizeOfInt, settings);
+        cache.Add("a", 1);
+        cache.Add("b", 2);
+        cache.Add("c", 3);
+
+        DateTime now = AppTime.Now;
+        var status = ((ISchedule)cache).Trigger(now);
+
+        Assert.True(status.ExecutionTimeFrame.utcStartTime >= now + 30.Seconds());
+        AppTime.Wait(50.Milliseconds());
+        Assert.True(cache.Contains("a") && cache.Contains("b") && cache.Contains("c"));
+    }
+
+    [Fact]
+    public void Trigger_AfterDueTime_CleansUpAndSchedulesNextPeriod()
+    {
+        using var testContext = TestHelper.PrepareTestContext();
+
+        var settings = new InMemoryCache<string, int>.CacheSettings() { targetCacheSizeInByte = 4, cacheSizeMarginInByte = 1000, cleanUpPeriodeInSeconds = 60 };
+        var cache = new InMemoryCache<string, int>(SizeOfInt, settings);
+        cache.Add("a", 1);
+        cache.Add("b", 2);
+        cache.Add("c", 3);
+
+        DateTime later = AppTime.Now + 120.Seconds();
+        var status = ((ISchedule)cache).Trigger(later);
+
+        Assert.True(status.ExecutionTimeFrame.utcStartTime >= later + 59.Seconds());
+        Assert.True(status.ExecutionTimeFrame.utcStartTime <= later + 61.Seconds());
+        Assert.True(WaitUntil(() => CountContained(cache, "a", "b", "c") <= 1, 5.Seconds()));
+    }
+
+    [Fact]
+    public void TryGetInfo_ReturnsInfoOrFalse()
+    {
+        using var testContext = TestHelper.PrepareTestContext();
+
+        var cache = new InMemoryCache<string, int>(SizeOfInt);
+        Assert.Equal("InMemoryCache", cache.Name);
+        Assert.NotNull(cache.Settings);
+        Assert.False(cache.TryGetInfo("x", out _));
+
+        cache.Add("x", 5, 2f);
+        cache.TryGet("x", out _);
+        Assert.True(cache.TryGetInfo("x", out var info));
+        Assert.Equal("x", info.key);
+        Assert.Equal(5, info.value);
+        Assert.Equal(sizeof(int), info.size);
+        Assert.Equal(2f, info.priorityFactor);
+        Assert.True(info.accessCount >= 1);
+    }
+
+    private static bool WaitUntil(Func<bool> condition, TimeSpan timeout)
+    {
+        var deadline = AppTime.Now + timeout;
+        while (!condition())
+        {
+            if (AppTime.Now > deadline) return false;
+            AppTime.Wait(10.Milliseconds());
+        }
+        return true;
+    }
+
+    private static int CountContained(InMemoryCache<string, int> cache, params string[] keys)
+    {
+        int count = 0;
+        foreach (var key in keys) if (cache.Contains(key)) count++;
+        return count;
     }
 }

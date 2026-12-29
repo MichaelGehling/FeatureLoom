@@ -1,5 +1,8 @@
 ﻿using FeatureLoom.Collections;
+using FeatureLoom.Helpers;
+using System.Collections;
 using System.Collections.Generic;
+using System.Linq;
 using Xunit;
 
 namespace FeatureLoom.Collections;
@@ -116,5 +119,52 @@ public class LazyDictionaryTests
 
         Dictionary<string, int> extracted = lazy;
         Assert.Same(baseDict, extracted);
+    }
+
+    [Fact]
+    public void KeyValuePairOperations_OnUninitializedDictionary_ReturnDefaults()
+    {
+        using var testContext = TestHelper.PrepareTestContext();
+
+        var dict = new LazyDictionary<int, string>();
+        var pair = new KeyValuePair<int, string>(1, "a");
+
+        Assert.False(dict.Remove(1));
+        Assert.False(dict.Remove(pair));
+        Assert.False(dict.Contains(pair));
+        Assert.Empty(dict.Keys);
+        Assert.Empty(dict.Values);
+        Assert.False(dict.IsReadOnly);
+        Assert.Throws<KeyNotFoundException>(() => dict[1]);
+
+        var target = new KeyValuePair<int, string>[1];
+        dict.CopyTo(target, 0);
+        Assert.Null(target[0].Value);
+        Assert.Empty(((IEnumerable)dict).Cast<object>());
+    }
+
+    [Fact]
+    public void KeyValuePairOperations_OnInitializedDictionary_DelegateToDictionary()
+    {
+        using var testContext = TestHelper.PrepareTestContext();
+
+        var dict = new LazyDictionary<int, string>();
+        dict.Add(new KeyValuePair<int, string>(1, "a"));
+        dict.Add(2, "b");
+
+        Assert.True(dict.Contains(new KeyValuePair<int, string>(1, "a")));
+        Assert.False(dict.Contains(new KeyValuePair<int, string>(1, "x")));
+        Assert.False(dict.Remove(new KeyValuePair<int, string>(1, "x")));
+        Assert.True(dict.Remove(new KeyValuePair<int, string>(1, "a")));
+        Assert.True(dict.Remove(2));
+        Assert.Empty(dict);
+
+        dict[3] = "c";
+        var target = new KeyValuePair<int, string>[2];
+        dict.CopyTo(target, 1);
+        Assert.Equal(new KeyValuePair<int, string>(3, "c"), target[1]);
+        Assert.Equal(new[] { 3 }, dict.Keys);
+        Assert.Equal(new[] { "c" }, dict.Values);
+        Assert.Single(((IEnumerable)dict).Cast<object>());
     }
 }

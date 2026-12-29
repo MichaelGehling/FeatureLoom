@@ -11,6 +11,11 @@ namespace FeatureLoom.DependencyInversion
     /// Provides flexible, thread-safe factory methods for creating instances of types.
     /// Supports parameterless construction, custom creation overrides, and type-based instantiation.
     /// </summary>
+    /// <remarks>
+    /// Overrides are stored as <see cref="Service{T}"/> instances, so they follow the service scoping: an override set inside a
+    /// local service scope (e.g. a test context, see <see cref="ServiceRegistry.CreateLocalInstancesForAllServices"/>) only applies
+    /// within that scope, and a newly created scope starts without overrides.
+    /// </remarks>
     public static class Factory
     {
         /// <summary>
@@ -45,8 +50,8 @@ namespace FeatureLoom.DependencyInversion
         /// <returns>A new instance of <typeparamref name="T"/>.</returns>
         public static T Create<T>() where T : new()
         {
-            if (Service<FactoryOverride<T>>.IsInitialized && Service<FactoryOverride<T>>.Instance.TryCreate(out var item)) return item;
-            else return new T();            
+            if (Service<FactoryOverride<T>>.Instance.TryCreate(out var item)) return item;
+            else return new T();
         }
 
         /// <summary>
@@ -57,60 +62,57 @@ namespace FeatureLoom.DependencyInversion
         /// <returns>A new instance of <typeparamref name="T"/>.</returns>
         public static T Create<T>(Func<T> defaultCreate)
         {
-            if (Service<FactoryOverride<T>>.IsInitialized && Service<FactoryOverride<T>>.Instance.TryCreate(out var item)) return item;
+            if (Service<FactoryOverride<T>>.Instance.TryCreate(out var item)) return item;
             else return defaultCreate();
         }
 
         /// <summary>
-        /// Registers or updates a factory override for type <typeparamref name="T"/>.
+        /// Registers or replaces the factory override for type <typeparamref name="T"/> in the current service scope.
+        /// The override is used by <see cref="Create{T}()"/>, <see cref="Create{T}(Func{T})"/> and
+        /// <see cref="TryCreateFromType(Type, out object)"/> (for exactly the type <typeparamref name="T"/>).
         /// If <paramref name="overrideCreate"/> is null, removes the override.
         /// </summary>
         /// <typeparam name="T">The type to override creation for.</typeparam>
         /// <param name="overrideCreate">The override creation delegate.</param>
         public static void Override<T>(Func<T> overrideCreate)
         {
-            if (overrideCreate != null) 
+            if (overrideCreate == null)
             {
-                if (!Service<FactoryOverride<T>>.IsInitialized) Service<FactoryOverride<T>>.Init(_ => new FactoryOverride<T>(overrideCreate));
-                else Service<FactoryOverride<T>>.Instance.Reset(overrideCreate);
+                RemoveOverride<T>();
+                return;
             }
-            else RemoveOverride<T>();
+            Service<FactoryOverride<T>>.Instance = new FactoryOverride<T>(overrideCreate);
+            Service<TypeCreationCache>.Instance.OverrideCreateMethod(typeof(T), () => overrideCreate());
         }
 
         /// <summary>
-        /// Removes the factory override for type <typeparamref name="T"/>.
+        /// Removes the factory override for type <typeparamref name="T"/> in the current service scope.
         /// </summary>
         /// <typeparam name="T">The type to remove the override for.</typeparam>
         public static void RemoveOverride<T>()
         {
-            Service<FactoryOverride<T>>.Instance = FactoryOverride<T>.EmptyOverride;
+            Service<FactoryOverride<T>>.Instance = new FactoryOverride<T>();
             Service<TypeCreationCache>.Instance.RemoveOverride(typeof(T));
         }
 
         /// <summary>
-        /// Holds a factory override for a specific type <typeparamref name="T"/>.
+        /// Holds the factory override for a specific type <typeparamref name="T"/>; immutable, replaced as a whole.
         /// </summary>
-        private class FactoryOverride<T>
+        private sealed class FactoryOverride<T>
         {
-            Func<T> create = null;
-            static FactoryOverride<T> empty = new FactoryOverride<T>(null);
-            public static FactoryOverride<T> EmptyOverride => empty;
+            readonly Func<T> create;
+
+            // Public parameterless constructor: lets Service<FactoryOverride<T>> create an empty override without
+            // registration, so Create<T> stays cheap when no override exists.
+            public FactoryOverride()
+            {
+            }
 
             /// <summary>
             /// Initializes a new factory override with the specified creation delegate.
             /// </summary>
             /// <param name="createAction">The creation delegate.</param>
             public FactoryOverride(Func<T> createAction)
-            {
-                this.create = createAction;
-                Service<TypeCreationCache>.Instance.OverrideCreateMethod(typeof(T), () => this.create());
-            }
-
-            /// <summary>
-            /// Updates the creation delegate for this override.
-            /// </summary>
-            /// <param name="createAction">The new creation delegate.</param>
-            public void Reset(Func<T> createAction)
             {
                 this.create = createAction;
             }

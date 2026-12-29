@@ -1,6 +1,10 @@
 ﻿using System;
+using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
+using System.Reflection;
 using FeatureLoom.Collections;
+using FeatureLoom.Helpers;
 using Xunit;
 
 namespace FeatureLoom.Collections;
@@ -896,5 +900,147 @@ public class TextSegmentTests
         Assert.Equal("  a", seg.TrimEnd().ToString());
         Assert.Equal("", new TextSegment("   ").Trim().ToString());
         Assert.Equal("abc", new TextSegment("abc").Trim(new char[0]).ToString());
+    }
+
+#if !NETFRAMEWORK
+    [Fact]
+    public void Split_Foreach_DoesNotAllocate()
+    {
+        using var testContext = TestHelper.PrepareTestContext();
+
+        var seg = new TextSegment("a,bb,ccc");
+        int Sum()
+        {
+            int sum = 0;
+            foreach (var part in seg.Split(',')) sum += part.Count;
+            return sum;
+        }
+        Sum();
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        int result = Sum();
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+
+        Assert.Equal(6, result);
+        Assert.Equal(0, allocated);
+    }
+#endif
+
+    public static IEnumerable<object[]> PrimitiveConversionCases() => new[]
+    {
+        new object[] { typeof(bool), "true", true },
+        new object[] { typeof(byte), "7", (byte)7 },
+        new object[] { typeof(char), "x", 'x' },
+        new object[] { typeof(DateTime), "2024-01-02T03:04:05", new DateTime(2024, 1, 2, 3, 4, 5) },
+        new object[] { typeof(decimal), "1.5", 1.5m },
+        new object[] { typeof(double), "1.5", 1.5 },
+        new object[] { typeof(short), "-3", (short)-3 },
+        new object[] { typeof(int), "42", 42 },
+        new object[] { typeof(long), "43", 43L },
+        new object[] { typeof(sbyte), "-4", (sbyte)-4 },
+        new object[] { typeof(float), "2.5", 2.5f },
+        new object[] { typeof(ushort), "5", (ushort)5 },
+        new object[] { typeof(uint), "6", 6u },
+        new object[] { typeof(ulong), "8", 8ul },
+    };
+
+    [Theory]
+    [MemberData(nameof(PrimitiveConversionCases))]
+    public void TryToType_ConvertsPrimitivesAndNullables_GenericAndNonGeneric(Type type, string text, object expected)
+    {
+        using var testContext = TestHelper.PrepareTestContext();
+
+        var provider = CultureInfo.InvariantCulture;
+        var seg = new TextSegment("[" + text + "]", 1, text.Length);
+        var empty = new TextSegment("[]", 1, 0);
+        var invalid = new TextSegment("[##]", 1, 2);
+        Type nullableType = typeof(Nullable<>).MakeGenericType(type);
+
+        Assert.True(seg.TryToType(type, out object result, provider));
+        Assert.Equal(expected, result);
+        Assert.True(seg.TryToType(nullableType, out result, provider));
+        Assert.Equal(expected, result);
+        Assert.True(empty.TryToType(nullableType, out result, provider));
+        Assert.Null(result);
+        Assert.False(empty.TryToType(type, out _, provider));
+        Assert.False(invalid.TryToType(type, out _, provider));
+        Assert.False(invalid.TryToType(nullableType, out _, provider));
+
+        Assert.Equal((true, expected), TryGeneric(type, seg));
+        Assert.Equal((true, expected), TryGeneric(nullableType, seg));
+        Assert.Equal((true, (object)null), TryGeneric(nullableType, empty));
+        Assert.False(TryGeneric(type, empty).ok);
+        Assert.False(TryGeneric(type, invalid).ok);
+        Assert.False(TryGeneric(nullableType, invalid).ok);
+    }
+
+    [Fact]
+    public void TryToType_StringTextSegmentAndFallback()
+    {
+        using var testContext = TestHelper.PrepareTestContext();
+
+        var seg = new TextSegment("abc");
+        var empty = new TextSegment("");
+
+        Assert.True(seg.TryToType(typeof(string), out object result));
+        Assert.Equal("abc", result);
+        Assert.True(default(TextSegment).TryToType(typeof(string), out result));
+        Assert.Null(result);
+        Assert.True(seg.TryToType(typeof(TextSegment), out result));
+        Assert.Equal(seg, result);
+        Assert.True(seg.TryToType(typeof(TextSegment?), out result));
+        Assert.Equal(seg, result);
+        Assert.True(empty.TryToType(typeof(TextSegment?), out result));
+        Assert.Null(result);
+        Assert.True(seg.TryToType(typeof(object), out result));
+        Assert.Equal("abc", result);
+        Assert.False(seg.TryToType(typeof(Guid), out result));
+        Assert.Null(result);
+        Assert.Throws<ArgumentNullException>(() => seg.TryToType(null, out _));
+
+        Assert.True(seg.TryToType(out string str));
+        Assert.Equal("abc", str);
+        Assert.True(seg.TryToType(out TextSegment textSegment));
+        Assert.Equal(seg, textSegment);
+        Assert.True(seg.TryToType(out TextSegment? nullableSegment));
+        Assert.Equal(seg, nullableSegment);
+        Assert.True(empty.TryToType(out nullableSegment));
+        Assert.Null(nullableSegment);
+        Assert.True(seg.TryToType(out object obj));
+        Assert.Equal("abc", obj);
+        Assert.False(seg.TryToType(out Guid _));
+    }
+
+    [Fact]
+    public void IConvertible_Members()
+    {
+        using var testContext = TestHelper.PrepareTestContext();
+
+        var seg = new TextSegment("ab");
+        Assert.Equal(TypeCode.String, seg.GetTypeCode());
+        Assert.Throws<FormatException>(() => seg.ToChar(null));
+        Assert.Equal("ab", seg.ToString(CultureInfo.InvariantCulture));
+    }
+
+    [Fact]
+    public void Split_NonGenericEnumeration()
+    {
+        using var testContext = TestHelper.PrepareTestContext();
+
+        var parts = new List<object>();
+        System.Collections.IEnumerator enumerator = ((System.Collections.IEnumerable)new TextSegment("a,b").Split(',')).GetEnumerator();
+        while (enumerator.MoveNext()) parts.Add(enumerator.Current);
+        Assert.Equal(new object[] { new TextSegment("a"), new TextSegment("b") }, parts);
+    }
+
+    private static (bool ok, object value) TryGeneric(Type type, TextSegment segment)
+    {
+        var method = typeof(TextSegmentTests).GetMethod(nameof(TryGenericTyped), BindingFlags.NonPublic | BindingFlags.Static).MakeGenericMethod(type);
+        return ((bool, object))method.Invoke(null, new object[] { segment });
+    }
+
+    private static (bool, object) TryGenericTyped<T>(TextSegment segment)
+    {
+        bool ok = segment.TryToType(out T value, CultureInfo.InvariantCulture);
+        return (ok, value);
     }
 }

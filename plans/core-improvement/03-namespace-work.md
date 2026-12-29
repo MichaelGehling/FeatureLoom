@@ -35,11 +35,13 @@ Coverage numbers: baseline net11.0 run, see [../core-quality-overview.md](../cor
 - Open points from `../synchronization-review-open-points.md`.
 - Manual: choosing a lock (MicroLock / FeatureLock / MicroValueLock / BCL), async wait handles, `.ConfiguredAwait()`, sync-context pitfalls (blocking waits), shared data. Possibly `docs/` pages for FeatureLock (priority, reentrancy, read/write) and wait handles.
 
-### DependencyInversion (92 %, 77 %) ⬜
+### DependencyInversion (92 %, 77 %) ✅
+- Done: bugs E62–E67 fixed with regression tests (Factory overrides now per scope, auto-dispose once, `Set` before first access uses the `Init` factory); open decisions C32–C34; skipped tests replaced by parallel-safe versions; XML docs completed, CS1591 enabled; 8 `DependencyInversionGuideTests`; manual `FeatureLoom.Core/DependencyInversion/README.md`.
 - Tests: `IServiceInstanceContainer`/`IServiceInstanceCreator` paths, skipped tests (`ServicesWithDefaultConstructorDontNeedInit`, `ServiceInstance_IsAutomaticallyDisposed_WhenUnreferenced`): fix or document why skipped.
 - Manual: `Service<T>` model, local scopes and async identity, registration, disposal, performance expectations.
 
-### Collections (80 %, 89 %) ⬜
+### Collections (80 %, 89 %) ✅
+- Done: bugs E68–E77 fixed with regression tests (open decisions C35–C37); full XML docs, CS1591 enabled; coverage 78.0 % → 98.7 % (remaining: race path in `CircularLogBuffer.GetAllAvailable`, unreachable `PriorityQueue` branch, `StringInternCache` second-slot span path, a few non-generic enumerator lines); 9 `CollectionsGuideTests`; manual `FeatureLoom.Core/Collections/README.md`.
 - Tests: `BulkResult*`, `CacheItemInfo`, log buffer interfaces, `SplitEnumerator`, branch gaps.
 - Manual: catalog (ring buffers, caches, priority queue, `TextSegment`, `StringInternCache`, …) with when-to-use.
 

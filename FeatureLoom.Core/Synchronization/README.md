@@ -8,6 +8,7 @@ Status: **Stable**. Open design items are listed under [Pitfalls and Limits](#pi
 
 - [Quick Start](#quick-start)
 - [Core Concepts](#core-concepts)
+- [Benefits and Comparison](#benefits-and-comparison)
 - [Feature Catalog](#feature-catalog)
 - [Choosing a Lock](#choosing-a-lock)
 - [FeatureLock](#featurelock)
@@ -48,6 +49,47 @@ using (fastLock.Lock()) items.Add(counter);
 - **Lock, try, try with timeout.** `Lock*` waits, `TryLock*` without timeout never waits, `TryLock*` with timeout waits at most that long.
 - **Sync and async.** `FeatureLock` can be awaited (`LockAsync`) and supports reentrancy across `await`. `MicroLock` and `MicroValueLock` are synchronous only; never hold them across an `await`.
 - **`ConfiguredAwait()` instead of `ConfigureAwait(false)`.** FeatureLoom awaits with `.ConfiguredAwait()`, controlled by one global switch (`AwaitConfig.ContinueOnCapturedContextByDefault`, default `false`).
+
+## Benefits and Comparison
+
+- **Part of one library**: the same locks and wait handles are used throughout FeatureLoom; e.g. MessageFlow receivers are `IAsyncWaitHandle`s and can be combined with your own events in `WaitAny`.
+- **One lock for all cases**: `FeatureLock` combines sync and async locking, read/write locks, reentrancy (also across `await`), priority, try/timeout and upgrade/downgrade. The BCL needs several types for this and has no async read/write lock.
+- **Fast in the common, uncontended case**: an uncontended `FeatureLock` is acquired and released in under 3 ns, less than half the time of `lock`/`Monitor`. `LockAsync` completes synchronously without allocation in about 9 ns, less than half the time of `SemaphoreSlim.WaitAsync`. `MicroLock` and `MicroValueLock` are equally fast. See [Measured Performance](#measured-performance).
+- **Same handle-based API for all locks** (`using (myLock.Lock())`), so switching between `MicroLock`, `FeatureLock` and `MicroValueLock` is a one-line change.
+- **Small locks for many objects**: `MicroLock` for short sections, `MicroValueLock` as a struct field without an extra object.
+- **Wait handles for sync and async**: `IAsyncWaitHandle` can be waited synchronously or awaited, and combined (`WaitAll`/`WaitAny`).
+- **One switch for await behavior**: `.ConfiguredAwait()` follows a global default instead of repeating `ConfigureAwait(false)`.
+- **Diagnostics**: lock-order deadlocks can be detected and resolved (`LockOrderDeadlockResolver`).
+
+| Alternative | Focus | Compared with FeatureLoom |
+|---|---|---|
+| `lock` / `Monitor` / `System.Threading.Lock` (.NET 9+) | Synchronous, exclusive, reentrant lock built into the language. | Cannot be held across `await` and has no read/write mode; waiting threads block in the operating system. |
+| `SemaphoreSlim(1, 1)` | Counting semaphore, often used as async mutex. | No read/write mode, reentrancy (nested use deadlocks) or priority. It allows N > 1 concurrent holders, which FeatureLoom locks don't. |
+| `ReaderWriterLockSlim` | Synchronous read/write lock with upgrade. | Thread-affine: release must happen on the acquiring thread, so it fails across `await`. |
+| `ManualResetEventSlim`, `TaskCompletionSource` | Synchronous event; one-time async completion. | `AsyncManualResetEvent` can be set and reset repeatedly and waited sync or async. |
+| Nito.AsyncEx (`AsyncLock`, `AsyncReaderWriterLock`) | Async coordination primitives as a package. | No reentrancy; an additional dependency. |
+
+### Measured Performance
+
+BenchmarkDotNet results from `FeatureLoom.PerformanceTests` (`FeatureLockPerformance`: `FastPath_CompareAll`, `Queue1_1_CompareAll`, `Mixed10_CompareAll`), measured on .NET 11.0, AMD Ryzen 5 PRO 5650U (6 cores, 12 threads), Windows 11. Absolute numbers depend on hardware and runtime; the ratios are more meaningful. The contention scenarios are given as the range of two runs, because some locks vary strongly between runs, the low contention scenario in particular (it depends on how often the consumer gets the lock while the queue is empty).
+
+| Lock | Uncontended lock + release | Low contention: 1 producer, 1 consumer, 100,000 messages | High contention: 10 threads, mixed hold times |
+|---|---|---|---|
+| `FeatureLock.Lock` | 2.7 ns | 3.3–7.0 ms | 84–86 ms |
+| `FeatureLock.LockAsync` | 9.0 ns | 6.5–12.8 ms | 94–99 ms |
+| `MicroLock.Lock` | 2.5 ns | – | – |
+| `MicroValueLock.Lock` | 2.8 ns | 2.9–5.0 ms | 75–86 ms |
+| `lock` / `Monitor` | 7.2 ns | 8.4–11.7 ms | 67–69 ms |
+| `SpinLock` | 4.9 ns | 9.6–14.1 ms | 232–236 ms |
+| `ReaderWriterLockSlim` (write lock) | 9.0 ns | 5.4–8.6 ms | – |
+| `SemaphoreSlim.Wait` | 18.6 ns | 16.0–16.3 ms | – |
+| `SemaphoreSlim.WaitAsync` | 19.6 ns | 45.9–72.1 ms | 157–173 ms |
+| Nito.AsyncEx `AsyncLock` (sync / async) | 47.8 ns / 55.2 ns, 312 B allocated | – | – |
+
+- **Uncontended** (the typical case): `FeatureLock` is about 2.6× faster than `Monitor`, 3.3× faster than `ReaderWriterLockSlim` and 6.8× faster than `SemaphoreSlim`. `LockAsync` is 2.2× faster than `SemaphoreSlim.WaitAsync`. Only AsyncEx allocates.
+- **Low contention**: `FeatureLock` is 1.7–2.6× faster than `Monitor`. Asynchronously, it is 3.6–11× faster than `SemaphoreSlim.WaitAsync`, which also allocates about 3.5× as much per run (40–47 MB vs. 11–12 MB): a contended `WaitAsync` allocates a waiter task and continues asynchronously, while `LockAsync` waits briefly in the calling thread and adds no allocations.
+- **High contention**: `Monitor` is about 20% faster than `FeatureLock`; `MicroValueLock` is on par with `FeatureLock` or up to 13% faster. Asynchronously, `FeatureLock` is about 1.7× faster than `SemaphoreSlim.WaitAsync`. The harness allocates 17.7 MB per run (measured with `Monitor`, `MicroValueLock` and `SpinLock`, which allocate nothing themselves); `FeatureLock` adds 2–3 MB, `SemaphoreSlim.WaitAsync` about 40 MB.
+- In the low contention scenario, the harness allocations grow with the number of times the consumer polls the empty queue (a delegate per lock call), so only the `SemaphoreSlim.WaitAsync` allocations, which are clearly caused by the lock, are compared there.
 
 ## Feature Catalog
 

@@ -125,7 +125,20 @@ public struct ByteSegment : IEquatable<ByteSegment>, IEquatable<System.ArraySegm
     /// <summary>
     /// Gets or sets the byte at the specified index within the segment.
     /// </summary>
-    public byte this[int index] { get => segment.Get(index); set => segment.Set(index, value); }
+    /// <remarks>
+    /// Setting a byte invalidates the cached hash code of this instance only. Other <see cref="ByteSegment"/> copies
+    /// sharing the same array keep their (now stale) cached hash code.
+    /// </remarks>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="index"/> is outside the segment.</exception>
+    public byte this[int index]
+    {
+        get => segment.Get(index);
+        set
+        {
+            segment.Set(index, value);
+            hashCode = null;
+        }
+    }
 
     /// <summary>
     /// Returns a subsegment starting at the specified index to the end of the segment.
@@ -160,42 +173,59 @@ public struct ByteSegment : IEquatable<ByteSegment>, IEquatable<System.ArraySegm
     /// Tries to find the index of the first occurrence of another <see cref="FeatureLoom.Collections.ByteSegment"/> within this segment.
     /// </summary>
     /// <param name="other">The segment to search for.</param>
-    /// <param name="index">The index of the first occurrence, if found.</param>
+    /// <param name="index">The index of the first occurrence, if found; otherwise -1.</param>
     /// <returns>True if found; otherwise, false.</returns>
+    /// <remarks>
+    /// Same semantics as <c>Span.IndexOf</c>: an empty <paramref name="other"/> is always found at index 0
+    /// (also within an empty segment).
+    /// </remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryFindIndex(ByteSegment other, out int index)
     {
-        for (index = 0; index < segment.Count; index++)
+        int otherCount = other.segment.Count;
+        if (otherCount == 0)
         {
-            if (index + other.segment.Count > segment.Count) return false;
-            bool found = true;
-            for (int j = 0; j < other.segment.Count; j++)
-            {
-                if (this[index + j] != other[j])
-                {
-                    found = false;
-                    break;
-                }
-            }
-            if (found) return true;
+            index = 0;
+            return true;
         }
+#if !NETSTANDARD2_0
+        index = segment.AsSpan().IndexOf(other.segment.AsSpan());
+        return index >= 0;
+#else
+        byte[] array = segment.Array;
+        byte[] otherArray = other.segment.Array;
+        int offset = segment.Offset;
+        int otherOffset = other.segment.Offset;
+        int lastStart = segment.Count - otherCount;
+        for (index = 0; index <= lastStart; index++)
+        {
+            int j = 0;
+            while (j < otherCount && array[offset + index + j] == otherArray[otherOffset + j]) j++;
+            if (j == otherCount) return true;
+        }
+        index = -1;
         return false;
+#endif
     }
 
     /// <summary>
     /// Tries to find the index of the first occurrence of a byte value within this segment.
     /// </summary>
     /// <param name="b">The byte to search for.</param>
-    /// <param name="index">The index of the first occurrence, if found.</param>
+    /// <param name="index">The index of the first occurrence, if found; otherwise -1.</param>
     /// <returns>True if found; otherwise, false.</returns>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryFindIndex(byte b, out int index)
     {
-        for (index = 0; index < segment.Count; index++)
+        if (segment.Count == 0)
         {
-            if (this[index] == b) return true;
+            index = -1;
+            return false;
         }
-        return false;
+        index = Array.IndexOf(segment.Array, b, segment.Offset, segment.Count);
+        if (index < 0) return false;
+        index -= segment.Offset;
+        return true;
     }
 
     /// <summary>
@@ -229,8 +259,17 @@ public struct ByteSegment : IEquatable<ByteSegment>, IEquatable<System.ArraySegm
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public byte[] ToArray() => segment.ToArray();
 
+    /// <summary>
+    /// Returns a segment whose underlying array contains exactly the bytes of this segment, so the (possibly much larger)
+    /// original array is no longer referenced. A cached hash code is carried over.
+    /// </summary>
+    /// <param name="forceCopy">If true, a copy is always created, even if this segment already covers its entire array.
+    /// Use it to decouple the result from later changes to the original array.</param>
+    /// <returns>This segment if it already covers its entire array (and <paramref name="forceCopy"/> is false) or is invalid;
+    /// otherwise a new segment over a copied array.</returns>
     public ByteSegment CropArray(bool forceCopy)
     {
+        if (!IsValid) return this;
         if (!forceCopy && segment.Offset == 0 && segment.Count == segment.Array.Length) return this;
         var cropped = new ByteSegment(segment.ToArray(), false);
         cropped.hashCode = this.hashCode;
@@ -320,13 +359,17 @@ public struct ByteSegment : IEquatable<ByteSegment>, IEquatable<System.ArraySegm
         public void Reset()
         {
             remaining = original;
+            current = Empty;
             finished = false;
         }
 
         /// <summary>
-        /// Returns an enumerator that iterates through the segments.
+        /// Returns a copy of this enumerator in its current state. Returning the struct itself (instead of an interface)
+        /// keeps <c>foreach</c> allocation-free.
         /// </summary>
-        public IEnumerator<FeatureLoom.Collections.ByteSegment> GetEnumerator() => this;
+        public SplitEnumerator GetEnumerator() => this;
+
+        IEnumerator<FeatureLoom.Collections.ByteSegment> IEnumerable<FeatureLoom.Collections.ByteSegment>.GetEnumerator() => this;
 
         IEnumerator IEnumerable.GetEnumerator() => this;
     }
@@ -465,19 +508,13 @@ public struct ByteSegment : IEquatable<ByteSegment>, IEquatable<System.ArraySegm
 
     /// <summary>
     /// Returns a string representation of the segment.
-    /// Attempts UTF-8 decoding; if that fails, falls back to Base64. Returns null if the segment is invalid.
+    /// Decodes the bytes as UTF-8; invalid byte sequences are replaced by U+FFFD (no exception is thrown).
+    /// Returns null if the segment is invalid.
     /// </summary>
     public override string ToString()
     {
         if (segment.Array == null) return null;
-        try
-        {
-            return System.Text.Encoding.UTF8.GetString(segment.Array, segment.Offset, segment.Count);
-        }
-        catch
-        {
-            return Convert.ToBase64String(segment.Array, segment.Offset, segment.Count);
-        }
+        return System.Text.Encoding.UTF8.GetString(segment.Array, segment.Offset, segment.Count);
     }
 
     /// <summary>

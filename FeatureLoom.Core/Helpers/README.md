@@ -16,11 +16,11 @@ Helpers collects reusable building blocks for:
 
 - [Quick Tour](#quick-tour)
 - [Core Concepts](#core-concepts)
+- [Benefits and Comparison](#benefits-and-comparison)
 - [Feature Catalog](#feature-catalog)
 - [Helper Reference](#helper-reference)
 - [Common Patterns and Examples](#common-patterns-and-examples)
 - [Performance and Concurrency Notes](#performance-and-concurrency-notes)
-- [When to Choose Helpers](#when-to-choose-helpers)
 - [Target Framework Notes](#target-framework-notes)
 - [Related Namespaces](#related-namespaces)
 
@@ -66,6 +66,22 @@ If you are unsure where to start, jump to the feature group that matches your us
   `PatternExtractor`, `Utf8Converter`, `Utf8Format`, `EncodableStringWriter`, `ReadOnlyMemoryStream`.
 - Workflow/testing helpers:
   `UndoRedo`, `TestHelper`.
+
+## Benefits and Comparison
+
+- **Part of one library**: the helpers are the building blocks of FeatureLoom itself (pools and UTF-8 helpers in the serializers, lazy values in the locks), tested together with it.
+- **Small composable utilities** without external dependencies and with the same API on all target frameworks.
+- **Allocation-aware primitives** for high-frequency paths: pools for any object, sliced buffers, lazy values as struct fields, UTF-8 formatting into byte arrays.
+- **Type and reflection helpers** with caching (type names, common types, deep clone/compare).
+- **Practical workflow helpers**: in-memory undo/redo with transactions, safe-execution wrappers, atomic file replacement.
+
+| Alternative | Focus | Compared with FeatureLoom |
+|---|---|---|
+| `ArrayPool<T>`, `Microsoft.Extensions.ObjectPool` | Pooling arrays (BCL) or objects (extra package). | `Pool<T>`/`SharedPool<T>` pool any object with a reset action, `SlicedBuffer<T>` hands out slices of reused arrays. `ArrayPool<T>.Shared` is shared across libraries. |
+| `Lazy<T>` | Lazy object with selectable thread-safety modes. | A separate object per lazy field; `LazyValue<T>`, `LazyUnsafeValue<T>` and `LazyFactoryValue<T>` are structs stored in the field. |
+| `MemberwiseClone`, serialization round trip | Shallow copy; copy via a data format. | `DeepCloner` copies whole graphs including private state and shared references, without serializable types. |
+| `System.CommandLine` | CLI framework with generated help, validation and subcommands. | `ArgsHelper` is a small key/value parser without these features. |
+| Command/event sourcing | Durable, persistent history. | `UndoRedo` is in-memory only. |
 
 ## Feature Catalog
 
@@ -1047,19 +1063,6 @@ Console.WriteLine($"After scope: {left}");
 - `ValueWrapper<T>` is single-use by design. Always call `UnwrapAndDispose()` exactly once.
 - `Utf8Converter` can use pooled buffers (`ByteSegment`, `SlicedBuffer<T>`) to reduce allocations in parser/serializer hot paths.
 - `DeepCloner` and `DeepComparer` are reflection-heavy by nature; useful for correctness and tooling, but not meant for every hot loop.
-
-## When to Choose Helpers
-
-Use `FeatureLoom.Helpers` when you need:
-- small composable utilities with low friction
-- allocation-aware primitives for high-frequency paths
-- type and reflection helpers without adding external dependencies
-- practical in-memory undo/redo or safe-execution wrappers
-
-Prefer domain-specific components when you need:
-- durable/persistent undo history (command/event sourcing approach)
-- distributed/shared cache or pooling across processes
-- specialized serialization formats beyond in-memory UTF-8 helper usage
 
 ## Target Framework Notes
 

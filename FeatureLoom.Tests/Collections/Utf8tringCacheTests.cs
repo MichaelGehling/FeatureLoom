@@ -1,4 +1,5 @@
 using FeatureLoom.Collections;
+using FeatureLoom.Helpers;
 using System;
 using System.Collections.Generic;
 using System.Linq;
@@ -9,6 +10,45 @@ namespace FeatureLoom.Collections
 {
     public class Utf8tringCacheTests
     {
+        [Fact]
+        public void Statistics_CountHitsAndMisses()
+        {
+            using var testContext = TestHelper.PrepareTestContext();
+
+            var cache = new Utf8StringCache(8, 64);
+            Assert.Equal(0d, cache.HitRatio);
+
+            string shortValue = cache.GetOrCreate(new ByteSegment("abc"));
+            Assert.Same(shortValue, cache.GetOrCreate(new ByteSegment("abc")));
+            string longValue = cache.GetOrCreate(new ByteSegment("a key longer than eight bytes"));
+            Assert.Same(longValue, cache.GetOrCreate(new ByteSegment("a key longer than eight bytes")));
+            Assert.Equal("a key longer than eight bytes", longValue);
+
+            Assert.Equal(2, cache.HitCount);
+            Assert.Equal(2, cache.MissCount);
+            Assert.Equal(0.5, cache.HitRatio);
+
+            cache.ResetStatistics();
+            Assert.Equal(0, cache.HitCount);
+            Assert.Equal(0, cache.MissCount);
+            Assert.Equal(0d, cache.HitRatio);
+            Assert.Same(shortValue, cache.GetOrCreate(new ByteSegment("abc")));
+        }
+
+        [Fact]
+        public void GetOrCreate_UnderEvictionPressure_AlwaysReturnsCorrectValue()
+        {
+            using var testContext = TestHelper.PrepareTestContext();
+
+            var cache = new Utf8StringCache(8, 64);
+            var values = Enumerable.Range(0, 1000).Select(i => "key_" + i.ToString("D4")).ToArray();
+            for (int round = 0; round < 2; round++)
+            {
+                foreach (var value in values) Assert.Equal(value, cache.GetOrCreate(new ByteSegment(value)));
+            }
+            Assert.Equal(0, cache.GetOrCreate(ByteSegment.Empty).Length);
+        }
+
         [Fact]
         public void Constructor_ClampsHashSizeInBits()
         {

@@ -148,6 +148,10 @@ public class ArraySegmentBuilderTests
         var values = builder.ToArray();
 
         Assert.Equal(new[] { 1, 2, 3, 4 }, values);
+
+        var viaForeach = new System.Collections.Generic.List<int>();
+        foreach (var value in builder) viaForeach.Add(value);
+        Assert.Equal(new[] { 1, 2, 3, 4 }, viaForeach);
     }
 
     [Fact]

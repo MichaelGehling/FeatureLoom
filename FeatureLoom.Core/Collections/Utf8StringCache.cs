@@ -15,6 +15,8 @@ namespace FeatureLoom.Collections;
 /// <remarks>
 /// This cache is optimized for throughput and low allocation behavior, not for perfect hit ratio.
 /// Capacity is fixed at construction time as <c>2^hashSizeInBits</c>.
+/// <para>Not thread-safe: use one instance per thread or per deserializer (unlike <see cref="StringInternCache"/>,
+/// a concurrent writer could pair a key with the value of another key).</para>
 /// </remarks>
 public sealed class Utf8StringCache
 {

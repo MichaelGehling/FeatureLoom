@@ -18,14 +18,15 @@ FeatureLoom.Core/<Namespace>/docs/NN-*.md  optional topic pages for complex area
 3. Contents.
 4. Quick start: smallest useful compilable example.
 5. Core concepts: the mental model in a few paragraphs.
-6. Feature catalog: table type → purpose → link to section.
-7. Usage per feature / common patterns: short examples.
-8. Thread safety, allocations, sync vs. async behavior.
-9. Target framework notes (differences on net48/netstandard2.0).
-10. Pitfalls / limits.
-11. Related namespaces.
+6. Benefits and comparison: benefit list starting with "Part of one library" (concrete integrations), plus a neutral table `Alternative | Focus | Compared with FeatureLoom` (BCL, common libraries).
+7. Feature catalog: table type → purpose → link to section.
+8. Usage per feature / common patterns: short examples.
+9. Thread safety, allocations, sync vs. async behavior.
+10. Target framework notes (differences on net48/netstandard2.0).
+11. Pitfalls / limits.
+12. Related namespaces.
 
-Small namespaces may merge sections 5–7. Style: short sentences, facts, no marketing; comparisons with alternatives only where they help choose.
+Small namespaces may merge sections 5–8. Style: short sentences, facts, no marketing; the benefits chapter states verifiable properties only, names FeatureLoom limitations as facts (without implying the alternative is generally better), and cites performance only with links to measured benchmarks.
 
 ## Snippet checking
 - Every manual example also exists as a test in `FeatureLoom.Tests/<Namespace>/<Namespace>GuideTests.cs` (precedent `LogStorageGuideTests`, keeps the mirrored test layout), one test per manual section. Keeps examples compilable and correct (also resolves the open point in `serialization-docs.md`).
