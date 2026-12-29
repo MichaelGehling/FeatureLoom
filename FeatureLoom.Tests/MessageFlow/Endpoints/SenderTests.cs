@@ -1,5 +1,6 @@
 using FeatureLoom.Diagnostics;
 using FeatureLoom.Helpers;
+using System.Threading.Tasks;
 using Xunit;
 
 namespace FeatureLoom.MessageFlow
@@ -81,6 +82,41 @@ namespace FeatureLoom.MessageFlow
             sender.ConnectTo(sinkInt2);
             Assert.Contains(sinkInt1, sender.GetConnectedSinks());
             Assert.Contains(sinkInt2, sender.GetConnectedSinks());
+        }
+
+        [Fact]
+        public void ConnectionManagement()
+        {
+            using var testContext = TestHelper.PrepareTestContext();
+
+            MessageFlowTestContracts.AssertConnectionManagement(new Sender());
+            var typed = new Sender<int>();
+            Assert.Equal(typeof(int), typed.SentMessageType);
+            MessageFlowTestContracts.AssertConnectionManagement(typed);
+        }
+
+        [Fact]
+        public async Task AllSendVariantsDeliverInOrder()
+        {
+            using var testContext = TestHelper.PrepareTestContext();
+
+            var untyped = new Sender();
+            var typed = new Sender<int>();
+            var untypedSink = new QueueReceiver<object>();
+            var typedSink = new QueueReceiver<int>();
+            untyped.ConnectTo(untypedSink);
+            typed.ConnectTo(typedSink);
+
+            int value = 1;
+            untyped.Send(in value);
+            untyped.Send("two");
+            await untyped.SendAsync(3);
+            typed.Send(in value);
+            typed.Send(2);
+            await typed.SendAsync(3);
+
+            Assert.Equal(new object[] { 1, "two", 3 }, MessageFlowTestContracts.Drain(untypedSink));
+            Assert.Equal(new[] { 1, 2, 3 }, MessageFlowTestContracts.Drain(typedSink));
         }
     }
 }

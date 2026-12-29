@@ -31,3 +31,12 @@ dotnet_diagnostic.CS1591.severity = warning
 
 [FeatureLoom.Core/Collections/**.cs]
 dotnet_diagnostic.CS1591.severity = warning
+
+[FeatureLoom.Core/Logging/**.cs]
+dotnet_diagnostic.CS1591.severity = warning
+
+[FeatureLoom.Core/Helpers/**.cs]
+dotnet_diagnostic.CS1591.severity = warning
+
+[FeatureLoom.Core/MessageFlow/**.cs]
+dotnet_diagnostic.CS1591.severity = warning

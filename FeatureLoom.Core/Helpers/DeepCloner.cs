@@ -18,6 +18,9 @@ namespace FeatureLoom.Helpers;
 /// </summary>
 public static class DeepCloner
 {
+    /// <summary>
+    /// Defines how delegates (and events) inside the cloned graph are handled.
+    /// </summary>
     public enum DelegateCloneHandling
     {
         /// <summary>
@@ -38,6 +41,9 @@ public static class DeepCloner
         RebindAllTargetsAfterClone = 2
     }
 
+    /// <summary>
+    /// Defines how tasks inside the cloned graph are handled.
+    /// </summary>
     public enum TaskCloneHandling
     {
         /// <summary>
@@ -208,56 +214,8 @@ public static class DeepCloner
     /// </remarks>
     public static bool TryClone<T>(T obj, out T clone, DelegateCloneHandling delegateHandling, TaskCloneHandling taskHandling)
     {
-        var visited = visitedPool.Take();
-        try
-        {
-            bool rebindDelegates =
-                delegateHandling == DelegateCloneHandling.RebindKnownTargetsAfterClone ||
-                delegateHandling == DelegateCloneHandling.RebindAllTargetsAfterClone;
-
-            bool rebindAllDelegateTargets = delegateHandling == DelegateCloneHandling.RebindAllTargetsAfterClone;
-
-            if (rebindDelegates)
-            {
-                visited[DelegateRebindEnabledKey] = DelegateRebindEnabledKey;
-            }
-
-            if (taskHandling != TaskCloneHandling.CopyReference)
-            {
-                visited[TaskCloneHandlingKey] = taskHandling;
-            }
-
-            if (!TryCloneInternal(obj, out clone, visited))
-            {
-                return false;
-            }
-
-            if (rebindDelegates)
-            {
-                if (!TryFinalizeDelegateRebinding(visited, rebindAllDelegateTargets))
-                {
-                    clone = default;
-                    return false;
-                }
-
-                if (clone is Delegate cloneDelegate &&
-                    TryRebindDelegate(cloneDelegate, visited, rebindAllDelegateTargets, out var reboundRootDelegate))
-                {
-                    clone = (T)(object)reboundRootDelegate;
-                }
-            }
-
-            return true;
-        }
-        finally
-        {
-            if (visited.TryGetValue(DelegateRebindWorklistKey, out var worklistObj))
-            {
-                delegateRebindWorklistPool.Return((List<DelegateRebindEntry>)worklistObj);
-            }
-
-            visitedPool.Return(visited);
-        }
+        var settings = new Settings(delegateHandling, taskHandling);
+        return TryClone(obj, out clone, in settings);
     }
 
     /// <summary>
@@ -710,15 +668,24 @@ public static class DeepCloner
 
             if (type == typeof(object))
             {
+                // Only reached for instances whose runtime type is exactly object (other runtime types are dispatched before).
+                // Such an instance has no state, so the clone is a new instance, e.g. a separate lock object.
                 return (T source, IDictionary<object, object> visited, out T clone) =>
                 {
-                    if (!TryCloneInternal((object)source, out object boxedClone, visited))
+                    if (source is null)
                     {
                         clone = default;
-                        return false;
+                        return true;
                     }
 
-                    clone = boxedClone is null ? default : (T)boxedClone;
+                    object sourceObj = source;
+                    if (!visited.TryGetValue(sourceObj, out object clonedObj))
+                    {
+                        clonedObj = new object();
+                        visited[sourceObj] = clonedObj;
+                    }
+
+                    clone = (T)clonedObj;
                     return true;
                 };
             }
@@ -744,6 +711,47 @@ public static class DeepCloner
                 };
             }
 
+            // List<T> and Dictionary<TKey, TValue> also implement the non-generic IList/IDictionary, so they must be
+            // handled before those fallbacks: the typed cloners avoid boxing and keep the dictionary's comparer.
+            if (type.IsGenericType)
+            {
+                var genericTypeDef = type.GetGenericTypeDefinition();
+
+                if (genericTypeDef == typeof(List<>))
+                {
+                    var listCloner = GenericListClonerCache.GetOrAdd(type, BuildGenericListCloner);
+
+                    return (T source, IDictionary<object, object> visited, out T clone) =>
+                    {
+                        if (!listCloner(source, visited, out object clonedObj))
+                        {
+                            clone = default;
+                            return false;
+                        }
+
+                        clone = clonedObj is null ? default : (T)clonedObj;
+                        return true;
+                    };
+                }
+
+                if (genericTypeDef == typeof(Dictionary<,>))
+                {
+                    var dictionaryCloner = GenericDictionaryClonerCache.GetOrAdd(type, BuildGenericDictionaryCloner);
+
+                    return (T source, IDictionary<object, object> visited, out T clone) =>
+                    {
+                        if (!dictionaryCloner(source, visited, out object clonedObj))
+                        {
+                            clone = default;
+                            return false;
+                        }
+
+                        clone = clonedObj is null ? default : (T)clonedObj;
+                        return true;
+                    };
+                }
+            }
+
             if (typeof(IDictionary).IsAssignableFrom(type))
             {
                 return (T source, IDictionary<object, object> visited, out T clone) =>
@@ -761,6 +769,10 @@ public static class DeepCloner
                         return true;
                     }
 
+                    var sourceDictionary = (IDictionary)sourceObj;
+                    // Read-only or fixed-size dictionaries (e.g. ReadOnlyDictionary) can't be refilled via Add.
+                    if (sourceDictionary.IsReadOnly || sourceDictionary.IsFixedSize) return CloneFields(source, visited, out clone);
+
                     if (!TryCreateInstance(type, out object targetObj))
                     {
                         clone = default;
@@ -769,7 +781,6 @@ public static class DeepCloner
 
                     visited[sourceObj] = targetObj;
 
-                    var sourceDictionary = (IDictionary)sourceObj;
                     var targetDictionary = (IDictionary)targetObj;
 
                     foreach (DictionaryEntry entry in sourceDictionary)
@@ -811,6 +822,10 @@ public static class DeepCloner
                         return true;
                     }
 
+                    var sourceList = (IList)sourceObj;
+                    // Read-only or fixed-size lists (e.g. ReadOnlyCollection) can't be refilled via Add.
+                    if (sourceList.IsReadOnly || sourceList.IsFixedSize) return CloneFields(source, visited, out clone);
+
                     if (!TryCreateInstance(type, out object targetObj))
                     {
                         clone = default;
@@ -819,7 +834,6 @@ public static class DeepCloner
 
                     visited[sourceObj] = targetObj;
 
-                    var sourceList = (IList)sourceObj;
                     var targetList = (IList)targetObj;
 
                     foreach (var item in sourceList)
@@ -838,46 +852,17 @@ public static class DeepCloner
                 };
             }
 
-            if (type.IsGenericType)
-            {
-                var genericTypeDef = type.GetGenericTypeDefinition();
-
-                if (genericTypeDef == typeof(List<>))
-                {
-                    var listCloner = GenericListClonerCache.GetOrAdd(type, BuildGenericListCloner);
-
-                    return (T source, IDictionary<object, object> visited, out T clone) =>
-                    {
-                        if (!listCloner(source, visited, out object clonedObj))
-                        {
-                            clone = default;
-                            return false;
-                        }
-
-                        clone = clonedObj is null ? default : (T)clonedObj;
-                        return true;
-                    };
-                }
-
-                if (genericTypeDef == typeof(Dictionary<,>))
-                {
-                    var dictionaryCloner = GenericDictionaryClonerCache.GetOrAdd(type, BuildGenericDictionaryCloner);
-
-                    return (T source, IDictionary<object, object> visited, out T clone) =>
-                    {
-                        if (!dictionaryCloner(source, visited, out object clonedObj))
-                        {
-                            clone = default;
-                            return false;
-                        }
-
-                        clone = clonedObj is null ? default : (T)clonedObj;
-                        return true;
-                    };
-                }
-            }
-
             return type.IsValueType ? ValueTypeClonerCache<T>.TryClone : ReferenceTypeClonerCache<T>.TryClone;
+        }
+
+        /// <summary>
+        /// Clones a collection like any other object by copying its fields.
+        /// </summary>
+        private static bool CloneFields(T source, IDictionary<object, object> visited, out T clone)
+        {
+            return typeof(T).IsValueType
+                ? ValueTypeClonerCache<T>.TryClone(source, visited, out clone)
+                : ReferenceTypeClonerCache<T>.TryClone(source, visited, out clone);
         }
     }
 

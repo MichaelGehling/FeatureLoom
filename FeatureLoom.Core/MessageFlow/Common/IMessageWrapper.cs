@@ -69,25 +69,36 @@ namespace FeatureLoom.MessageFlow
     /// <typeparam name="T">The type of the message being wrapped.</typeparam>
     public sealed class TopicMessageWrapper<T> : IMessageWrapper<T>, ITopicMessage
     {
+        /// <summary>
+        /// Creates a wrapper for <paramref name="message"/> tagged with <paramref name="topic"/>.
+        /// </summary>
+        /// <param name="message">The wrapped message.</param>
+        /// <param name="topic">The topic associated with the message.</param>
         public TopicMessageWrapper(T message, string topic)
         {
             TypedMessage = message;
             Topic = topic;
         }
+        /// <inheritdoc/>
         public T TypedMessage { get; }
+        /// <inheritdoc/>
         public object Message => TypedMessage;
+        /// <inheritdoc/>
         public string Topic { get; }
 
+        /// <inheritdoc/>
         public void UnwrapAndSend(ISender sender)
         {
             sender.Send(TypedMessage);
         }
 
+        /// <inheritdoc/>
         public Task UnwrapAndSendAsync(ISender sender)
         {
             return sender.SendAsync(TypedMessage);
         }
 
+        /// <inheritdoc/>
         public void UnwrapAndSendByRef(ISender sender)
         {
             T message = TypedMessage;

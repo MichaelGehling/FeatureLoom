@@ -196,12 +196,15 @@ public sealed class Hub : IMessageFlow
 
         /// <summary>
         /// Posts a message by reference to all other sockets of the hub.
+        /// Has no effect after the socket was disposed or removed from the hub.
         /// </summary>
         /// <typeparam name="M">Type of the message.</typeparam>
         /// <param name="message">Message instance (passed by readonly reference).</param>
         public void Post<M>(in M message)
         {
             // No owner-check on the sender side; removal will be observed on receiver side.
+            var hub = this.hub;
+            if (hub == null) return;
             var sockets = hub.sockets;
             if (sockets.Length == 1) return;
 
@@ -213,11 +216,14 @@ public sealed class Hub : IMessageFlow
 
         /// <summary>
         /// Posts a message by value to all other sockets of the hub.
+        /// Has no effect after the socket was disposed or removed from the hub.
         /// </summary>
         /// <typeparam name="M">Type of the message.</typeparam>
         /// <param name="message">Message instance.</param>
         public void Post<M>(M message)
         {
+            var hub = this.hub;
+            if (hub == null) return;
             var sockets = hub.sockets;
             if (sockets.Length == 1) return;
 
@@ -256,17 +262,19 @@ public sealed class Hub : IMessageFlow
         /// <param name="message">Message instance.</param>
         /// <returns>
         /// A task that completes when all receivers have finished their asynchronous forwarding.
-        /// Returns a completed task immediately if there are no other sockets.
+        /// Returns a completed task immediately if there are no other sockets or the socket was disposed or removed from the hub.
         /// </returns>
         public async Task PostAsync<M>(M message)
         {
             // No owner-check on the sender side; removal will be observed on receiver side.
+            var hub = this.hub;
+            if (hub == null) return;
             var sockets = hub.sockets;
             if (sockets.Length == 1) return;
 
             for (int i = 0; i < sockets.Length; i++)
             {
-                if (!ReferenceEquals(sockets[i], this)) await sockets[i].ForwardAsync(message);
+                if (!ReferenceEquals(sockets[i], this)) await sockets[i].ForwardAsync(message).ConfiguredAwait();
             }
         }
 
@@ -281,6 +289,10 @@ public sealed class Hub : IMessageFlow
             return sourceHelper.ForwardAsync(message);
         }
 
+        /// <summary>
+        /// Disconnects the specified sink if it is connected.
+        /// </summary>
+        /// <param name="sink">Sink to disconnect.</param>
         public void DisconnectFrom(IMessageSink sink)
         {
             sourceHelper.DisconnectFrom(sink);

@@ -49,7 +49,8 @@ public sealed class ReadOnlyMemoryStream : Stream
     /// <inheritdoc />
     public override int Read(byte[] buffer, int offset, int count)
     {
-        if (offset < 0 || count < 0 || offset + count > buffer.Length)
+        if (buffer == null) throw new ArgumentNullException(nameof(buffer));
+        if (offset < 0 || count < 0 || count > buffer.Length - offset)
             throw new ArgumentOutOfRangeException(nameof(offset), "Offset and count exceed buffer bounds.");
 
         return Read(buffer.AsSpan(offset, count));
@@ -78,17 +79,18 @@ public sealed class ReadOnlyMemoryStream : Stream
     /// <exception cref="ArgumentOutOfRangeException">Thrown when the <paramref name="origin"/> is invalid.</exception>
     public override long Seek(long offset, SeekOrigin origin)
     {
-        int newPosition = _position; // Default to current position
+        // Computed as long: casting the offset to int first would wrap large offsets into the valid range.
+        long newPosition;
         switch (origin)
         {
             case SeekOrigin.Begin:
-                newPosition = (int)offset;
+                newPosition = offset;
                 break;
             case SeekOrigin.Current:
-                newPosition += (int)offset;
+                newPosition = _position + offset;
                 break;
             case SeekOrigin.End:
-                newPosition = _memory.Length + (int)offset;
+                newPosition = _memory.Length + offset;
                 break;
             default:
                 throw new ArgumentOutOfRangeException(nameof(origin), "Invalid seek origin.");
@@ -97,7 +99,7 @@ public sealed class ReadOnlyMemoryStream : Stream
         if (newPosition < 0 || newPosition > _memory.Length)
             throw new IOException("Attempted to seek outside bounds of the buffer.");
 
-        _position = newPosition;
+        _position = (int)newPosition;
         return _position;
     }
 

@@ -1,5 +1,6 @@
 ﻿using FeatureLoom.Diagnostics;
 using FeatureLoom.Helpers;
+using System;
 using System.Threading.Tasks;
 using Xunit;
 
@@ -120,6 +121,38 @@ namespace FeatureLoom.MessageFlow
 
             Assert.True(r2.TryReceive(out var h2) && h2 == 'H');
             Assert.True(r2.TryReceive(out var i2) && i2 == 'I');
+        }
+
+        [Fact]
+        public void ConstructorRejectsNullAndConnectionManagementWorks()
+        {
+            using var testContext = TestHelper.PrepareTestContext();
+
+            Assert.Throws<ArgumentNullException>(() => new Splitter<string, char>(null));
+            MessageFlowTestContracts.AssertConnectionManagement(new Splitter<string, char>(s => s));
+        }
+
+        [Theory]
+        [InlineData(0, true)]
+        [InlineData(1, true)]
+        [InlineData(2, true)]
+        [InlineData(0, false)]
+        [InlineData(1, false)]
+        [InlineData(2, false)]
+        public async Task SplitsAndHandlesOtherMessagesForAllPostVariants(int postVariant, bool forwardOtherMessages)
+        {
+            using var testContext = TestHelper.PrepareTestContext();
+
+            var splitter = new Splitter<string, char>(s => s == "null" ? null : s, forwardOtherMessages);
+            var sink = new QueueReceiver<object>();
+            splitter.ConnectTo(sink);
+
+            await MessageFlowTestContracts.PostVariant(splitter, "ab", postVariant);
+            await MessageFlowTestContracts.PostVariant(splitter, "null", postVariant);
+            await MessageFlowTestContracts.PostVariant(splitter, 42, postVariant);
+
+            var expected = forwardOtherMessages ? new object[] { 'a', 'b', 42 } : new object[] { 'a', 'b' };
+            Assert.Equal(expected, MessageFlowTestContracts.Drain(sink));
         }
     }
 }

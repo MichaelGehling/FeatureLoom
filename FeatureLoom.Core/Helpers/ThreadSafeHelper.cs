@@ -3,6 +3,9 @@ using System.Threading;
 
 namespace FeatureLoom.Helpers
 {
+    /// <summary>
+    /// Lock-free helpers for updating shared references.
+    /// </summary>
     public static class ThreadSafeHelper
     {
         /// <summary>

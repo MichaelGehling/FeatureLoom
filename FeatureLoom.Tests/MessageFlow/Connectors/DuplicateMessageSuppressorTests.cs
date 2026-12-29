@@ -3,6 +3,7 @@ using FeatureLoom.Helpers;
 using FeatureLoom.Time;
 using System;
 using System.Threading;
+using System.Threading.Tasks;
 using Xunit;
 
 namespace FeatureLoom.MessageFlow
@@ -79,6 +80,70 @@ namespace FeatureLoom.MessageFlow
             Assert.Equal(1, counter.Counter);
             sender.Send(99);
             Assert.Equal(2, counter.Counter);
+        }
+
+        [Fact]
+        public void ConstructorRejectsInvalidArgumentsAndConnectionManagementWorks()
+        {
+            using var testContext = TestHelper.PrepareTestContext();
+
+            Assert.Throws<ArgumentOutOfRangeException>(() => new DuplicateMessageSuppressor<int>(TimeSpan.Zero));
+            Assert.Throws<ArgumentOutOfRangeException>(() => new DuplicateMessageSuppressor<int>(TimeSpan.FromSeconds(-1)));
+            Assert.Throws<ArgumentOutOfRangeException>(() => new DuplicateMessageSuppressor<int>(TimeSpan.FromSeconds(1), cleanupPeriode: TimeSpan.FromSeconds(-1)));
+            MessageFlowTestContracts.AssertConnectionManagement(new DuplicateMessageSuppressor<int>(TimeSpan.FromSeconds(1)));
+        }
+
+        [Theory]
+        [InlineData(0)]
+        [InlineData(1)]
+        [InlineData(2)]
+        public async Task SuppressesDuplicatesAndForwardsOtherTypesForAllPostVariants(int postVariant)
+        {
+            using var testContext = TestHelper.PrepareTestContext();
+
+            var suppressor = new DuplicateMessageSuppressor<int>(TimeSpan.FromMinutes(1));
+            var sink = new QueueReceiver<object>();
+            suppressor.ConnectTo(sink);
+
+            await MessageFlowTestContracts.PostVariant(suppressor, 1, postVariant);
+            await MessageFlowTestContracts.PostVariant(suppressor, 1, postVariant);
+            await MessageFlowTestContracts.PostVariant(suppressor, 2, postVariant);
+            await MessageFlowTestContracts.PostVariant(suppressor, "other", postVariant);
+            await MessageFlowTestContracts.PostVariant(suppressor, "other", postVariant);
+
+            Assert.Equal(new object[] { 1, 2, "other", "other" }, MessageFlowTestContracts.Drain(sink));
+        }
+
+        [Fact]
+        public void AddSuppressorSuppressesFutureMessages()
+        {
+            using var testContext = TestHelper.PrepareTestContext();
+
+            var suppressor = new DuplicateMessageSuppressor<int>(TimeSpan.FromMinutes(1));
+            var sink = new QueueReceiver<int>();
+            suppressor.ConnectTo(sink);
+
+            suppressor.AddSuppressor(5);
+            suppressor.Post(5);
+            suppressor.Post(6);
+
+            Assert.Equal(new[] { 6 }, MessageFlowTestContracts.Drain(sink));
+        }
+
+        [Fact]
+        public void PreciseTimeSuppressionExpires()
+        {
+            using var testContext = TestHelper.PrepareTestContext();
+
+            var suppressor = new DuplicateMessageSuppressor<int>(TimeSpan.FromMilliseconds(20), preciseTime: true);
+            var sink = new QueueReceiver<int>();
+            suppressor.ConnectTo(sink);
+
+            suppressor.Post(1);
+            Thread.Sleep(100);
+            suppressor.Post(1);
+
+            Assert.Equal(new[] { 1, 1 }, MessageFlowTestContracts.Drain(sink));
         }
     }
 }

@@ -96,7 +96,7 @@ Status: **Stable** = ready to use · **Preview** = usable, API or format may cha
 | `Extensions` | Extension methods for strings, collections, numbers, tasks, … | Stable | [README](FeatureLoom.Core/Extensions/README.md) |
 | `Time` | `AppTime`, time extensions (`42.Seconds()`), `TimeFrame`, `TimeKeeper` | Stable | [README](FeatureLoom.Core/Time/README.md) |
 | `Scheduling` | Scheduler service for timed and recurring actions, delayed invocation | Stable | [README](FeatureLoom.Core/Scheduling/README.md) |
-| `Logging` | Logging service extensible via MessageFlow; file, console and in-memory loggers | Legacy | planned |
+| `Logging` | `Log` and filtered `OptLog` facades; console, file and in-memory loggers connected via MessageFlow | Stable | [README](FeatureLoom.Core/Logging/README.md) |
 | `RPC` | Remote procedure calls over MessageFlow connections | Legacy, moves into `MessageFlow` | – |
 | `TCP` | MessageFlow endpoints for TCP servers and clients | Legacy, moves into `MessageFlow` | – |
 | `Statemachines` | State machines whose states run as sync/async jobs | Preview, moves into `Helpers` | – |

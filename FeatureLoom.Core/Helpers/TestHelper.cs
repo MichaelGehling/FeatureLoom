@@ -82,7 +82,6 @@ namespace FeatureLoom.Helpers
             private static readonly ConcurrentQueue<int> availablePorts = new ConcurrentQueue<int>();
             private static readonly HashSet<int> allPorts = new HashSet<int>();
             private static readonly FeatureLock poolLock = new FeatureLock();
-            private static bool initialized = false;
 
             static PortPoolService()
             {
@@ -109,7 +108,6 @@ namespace FeatureLoom.Helpers
                             availablePorts.Enqueue(port);
                         }
                     }
-                    initialized = true;
                 }
             }
 
@@ -122,8 +120,6 @@ namespace FeatureLoom.Helpers
             /// <exception cref="InvalidOperationException">Thrown if no free ports are available in the pool.</exception>
             public static int BorrowPort(TestContext testContext)
             {
-                EnsureInitialized();
-
                 int attempts = 0;
                 while (attempts < allPorts.Count)
                 {
@@ -174,22 +170,10 @@ namespace FeatureLoom.Helpers
             {
                 using (poolLock.Lock())
                 {
-                    if (allPorts.Contains(port))
+                    if (allPorts.Contains(port) && !availablePorts.Contains(port))
                     {
                         availablePorts.Enqueue(port);
                     }
-                }
-            }
-
-            /// <summary>
-            /// Ensures the port pool is initialized. If not, initializes with a default port range.
-            /// </summary>
-            private static void EnsureInitialized()
-            {
-                if (!initialized)
-                {
-                    // Default port range: 50000-50100
-                    Initialize(new[] { (50000, 50100) });
                 }
             }
 
@@ -219,7 +203,7 @@ namespace FeatureLoom.Helpers
         /// Captures log messages and enables safe port borrowing for parallel test execution.
         /// The returned <see cref="TestContext"/> should be disposed after the test to ensure resources are released.
         /// </summary>
-        /// <param name="disconnectLoggers">If true, disconnects all loggers to avoid cross-test interference.</param>
+        /// <param name="disconnectLoggers">If true, disconnects all loggers and disposes the context's default <see cref="FileLogger"/> to avoid cross-test interference (no test writes <c>logs/log.txt</c>).</param>
         /// <param name="useMemoryStorage">If true, uses in-memory storage for test isolation.</param>
         /// <returns>A new <see cref="TestContext"/> instance for the test.</returns>
         public static TestContext PrepareTestContext(bool disconnectLoggers = true, bool useMemoryStorage = true)
@@ -232,6 +216,9 @@ namespace FeatureLoom.Helpers
             {
                 Log.QueuedLogSource.DisconnectAll();
                 Log.SyncLogSource.DisconnectAll();
+                // Each context gets a new LogService; its file logger would otherwise keep a loop running and
+                // archive and write logs/log.txt concurrently with other tests. Disposed within its startup delay, it never touches the file.
+                Log.DefaultFileLogger?.Dispose();
             }
 
             Log.SyncLogSource.ProcessMessage<LogMessage>(msg =>
@@ -252,10 +239,17 @@ namespace FeatureLoom.Helpers
             return testContext;
         }
 
+        /// <summary>
+        /// Returns true if the test context captured any log message with level ERROR or WARNING.
+        /// </summary>
+        /// <param name="context">The context to check; null uses the current <see cref="Service{T}"/> instance of <see cref="TestContext"/>.</param>
         public static bool HasAnyLogError(TestContext context = null)
         {
             if (context == null) context = Service<TestContext>.Instance;
-            return context.logErrors.Any() || context.logWarnings.Any();
+            using (context.contextLock.Lock())
+            {
+                return context.logErrors.Count > 0 || context.logWarnings.Count > 0;
+            }
         }
     }
 }

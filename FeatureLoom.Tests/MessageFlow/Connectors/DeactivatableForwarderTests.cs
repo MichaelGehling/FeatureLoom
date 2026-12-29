@@ -214,5 +214,57 @@ namespace FeatureLoom.MessageFlow
             sender.Send(99);
             Assert.False(sink.HasMessage);
         }
+
+        [Fact]
+        public void ConnectionManagement()
+        {
+            using var testContext = TestHelper.PrepareTestContext();
+
+            MessageFlowTestContracts.AssertConnectionManagement(new DeactivatableForwarder());
+        }
+
+        [Theory]
+        [InlineData(0, true)]
+        [InlineData(1, true)]
+        [InlineData(2, true)]
+        [InlineData(0, false)]
+        [InlineData(1, false)]
+        [InlineData(2, false)]
+        public async Task ManualActivationIsRespectedForAllPostVariants(int postVariant, bool volatileAccess)
+        {
+            using var testContext = TestHelper.PrepareTestContext();
+
+            var forwarder = new DeactivatableForwarder(volatileAccess: volatileAccess);
+            var sink = new QueueReceiver<int>();
+            forwarder.ConnectTo(sink);
+
+            Assert.True(forwarder.Active);
+            await MessageFlowTestContracts.PostVariant(forwarder, 1, postVariant);
+            forwarder.Active = false;
+            await MessageFlowTestContracts.PostVariant(forwarder, 2, postVariant);
+            forwarder.Active = true;
+            await MessageFlowTestContracts.PostVariant(forwarder, 3, postVariant);
+
+            Assert.Equal(new[] { 1, 3 }, MessageFlowTestContracts.Drain(sink));
+        }
+
+        [Theory]
+        [InlineData(0)]
+        [InlineData(1)]
+        [InlineData(2)]
+        public async Task AutoActivationConditionIsEvaluatedPerMessageForAllPostVariants(int postVariant)
+        {
+            using var testContext = TestHelper.PrepareTestContext();
+
+            var forwarder = new DeactivatableForwarder(previous => !previous);
+            var sink = new QueueReceiver<int>();
+            forwarder.ConnectTo(sink);
+
+            // Initially active: the toggle condition deactivates for message 1, activates for 2, deactivates for 3...
+            for (int i = 1; i <= 4; i++) await MessageFlowTestContracts.PostVariant(forwarder, i, postVariant);
+
+            Assert.Equal(new[] { 2, 4 }, MessageFlowTestContracts.Drain(sink));
+            Assert.True(forwarder.Active);
+        }
     }
 }

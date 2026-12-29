@@ -11,83 +11,29 @@ namespace FeatureLoom.Helpers
 {
 
     /// <summary>
-    /// Improves performance for conversions of enum values.
-    /// WARNING: Conversion to and from Int will only work correctly with enums that are based on
-    /// int, short, ushort, byte or sbyte. uint, long and ulong will provide wrong values, 
-    /// because int is used as the underlying type for the conversions.
+    /// Improves performance for conversions of enum values by caching names, UTF-8 names and value lookups.
+    /// Only enums based on int, short, ushort, byte or sbyte are supported; other underlying types
+    /// (uint, long, ulong) throw a <see cref="NotSupportedException"/> on first use.
     /// </summary>
     /// <typeparam name="T">Enum type to be handled.</typeparam>
     public static class EnumHelper<T> where T:struct, Enum
     {
-        /// <summary>
-        /// Optimized dictionary for sequential integer keys (0..N-1).
-        /// Used to improve lookup performance and memory usage for sequential enums.
-        /// </summary>
-        /// <typeparam name="X">Value type.</typeparam>
-        class ListDictionary<X> : IReadOnlyDictionary<int, X>
-        {
-            private readonly List<X> list;
-            private readonly int[] keys;
-            private readonly int offset;
-
-            public ListDictionary(IEnumerable<X> values, int offset)
-            {
-                list = new List<X>(values);
-                this.offset = offset;
-                keys = Enumerable.Range(offset, list.Count).ToArray();
-            }
-
-            public X this[int key] => list[key - offset];
-
-            public IEnumerable<int> Keys => keys;
-
-            public IEnumerable<X> Values => list;
-
-            public int Count => list.Count;
-
-            public bool ContainsKey(int key)
-            {
-                return key >= offset && key < offset + list.Count;
-            }
-
-            public IEnumerator<KeyValuePair<int, X>> GetEnumerator()
-            {
-                for (int i = 0; i < list.Count; i++)
-                {
-                    yield return new KeyValuePair<int, X>(i + offset, list[i]);
-                }
-            }
-
-            public bool TryGetValue(int key, out X value)
-            {
-                int idx = key - offset;
-                if (idx >= 0 && idx < list.Count)
-                {
-                    value = list[idx];
-                    return true;
-                }
-                value = default;
-                return false;
-            }
-
-            IEnumerator IEnumerable.GetEnumerator()
-            {
-                return GetEnumerator();
-            }            
-        }
-
-        // Caches for enum value-to-name and value-to-enum lookups
-        static volatile IReadOnlyDictionary<int, string> intToName;
-        static volatile IReadOnlyDictionary<int, byte[]> intToUtf8Name;
-        static volatile IReadOnlyDictionary<int, T> intToEnum = new Dictionary<int, T>();
+        // Caches for defined values. For enums with contiguous int values the arrays are used
+        // (index = value - sequentialOffset), otherwise the dictionaries. Values without a defined
+        // name (e.g. flag combinations) are not cached.
+        static volatile Dictionary<int, string> intToName;
+        static volatile Dictionary<int, byte[]> intToUtf8Name;
+        static volatile Dictionary<int, T> intToEnum = new Dictionary<int, T>();
+        static volatile string[] sequentialNames;
+        static volatile byte[][] sequentialUtf8Names;
 
         // Names sorted by their UTF-8 bytes, so a name can be resolved directly from UTF-8
         // input without allocating a string first. Entries are ordered by length and then
         // by byte content, which allows a binary search over the whole table.
         static volatile Utf8NameEntry[] utf8NameEntries;
 
-        // Direct array lookup for enums with contiguous int values, avoiding the interface
-        // dispatch of the IReadOnlyDictionary above. Null when the values are not contiguous.
+        // Direct array lookup for enums with contiguous int values, avoiding the dictionary
+        // lookup above. Null when the values are not contiguous.
         static volatile T[] sequentialIntToEnum;
         static int sequentialOffset;
 
@@ -156,10 +102,8 @@ namespace FeatureLoom.Helpers
                 if (sequentialKeys)
                 {
                     int minKey = keys.First();
-                    intToName = new ListDictionary<string>(keys.Select(k => intToNameDict[k]), minKey);
-                    intToUtf8Name = new ListDictionary<byte[]>(keys.Select(k => intToUtf8NameDict[k]), minKey);
-                    intToEnum = new ListDictionary<T>(keys.Select(k => intToEnumDict[k]), minKey);
-
+                    sequentialNames = keys.Select(k => intToNameDict[k]).ToArray();
+                    sequentialUtf8Names = keys.Select(k => intToUtf8NameDict[k]).ToArray();
                     sequentialOffset = minKey;
                     sequentialIntToEnum = keys.Select(k => intToEnumDict[k]).ToArray();
                 }
@@ -170,12 +114,12 @@ namespace FeatureLoom.Helpers
                     intToEnum = intToEnumDict;
                 }
 
-                // Build the searchable UTF-8 name table. All int keys are included, so aliases
+                // Build the searchable UTF-8 name table from all declared names, so aliases
                 // (several names mapping to the same value) stay resolvable.
                 var entries = new List<Utf8NameEntry>();
-                foreach (var pair in intToUtf8NameDict)
+                foreach (string name in Enum.GetNames(typeof(T)))
                 {
-                    entries.Add(new Utf8NameEntry(pair.Value, intToEnumDict[pair.Key]));
+                    entries.Add(new Utf8NameEntry(Encoding.UTF8.GetBytes(name), (T)Enum.Parse(typeof(T), name)));
                 }
                 entries.Sort((x, y) => CompareUtf8(x.name, y.name));
                 utf8NameEntries = entries.ToArray();
@@ -197,26 +141,44 @@ namespace FeatureLoom.Helpers
         }
 
         /// <summary>
-        /// Gets the name of the enum value.
+        /// Gets the name of the enum value. Defined values return a cached string; values without a defined name
+        /// (e.g. flag combinations or out-of-range values) fall back to <see cref="Enum.ToString()"/> (e.g. "A, B" or "42"),
+        /// which allocates on every call.
         /// </summary>
         public static string ToName (T enumValue)
         {
             if (!initialized) Init();
             int intValue = convertToInt(enumValue);
-            return intToName[intValue];
+            var names = sequentialNames;
+            if (names != null)
+            {
+                int index = intValue - sequentialOffset;
+                if ((uint)index < (uint)names.Length) return names[index];
+            }
+            else if (intToName.TryGetValue(intValue, out string name)) return name;
+            return enumValue.ToString();
         }
 
         /// <summary>
         /// Gets the name of the enum value as a cached UTF-8 encoded byte array, avoiding the
         /// string-to-UTF8 conversion at the call site. Enum names are valid C# identifiers and
         /// therefore pure ASCII, so the returned bytes never require escaping.
-        /// WARNING: The returned array is the shared cached instance and MUST NOT be modified.
+        /// Values without a defined name (e.g. flag combinations) return a new array with the UTF-8 bytes of
+        /// <see cref="Enum.ToString()"/> (e.g. "A, B" or "42").
+        /// WARNING: The returned array may be the shared cached instance and MUST NOT be modified.
         /// </summary>
         public static byte[] ToUtf8Name(T enumValue)
         {
             if (!initialized) Init();
             int intValue = convertToInt(enumValue);
-            return intToUtf8Name[intValue];
+            var names = sequentialUtf8Names;
+            if (names != null)
+            {
+                int index = intValue - sequentialOffset;
+                if ((uint)index < (uint)names.Length) return names[index];
+            }
+            else if (intToUtf8Name.TryGetValue(intValue, out byte[] name)) return name;
+            return Encoding.UTF8.GetBytes(enumValue.ToString());
         }
 
         /// <summary>
@@ -355,13 +317,13 @@ namespace FeatureLoom.Helpers
     public static class EnumHelper
     {
         /// <summary>
-        /// Gets the name of the enum value.
+        /// Gets the name of the enum value (falls back to <see cref="Enum.ToString()"/> for values without a defined name).
         /// </summary>
         public static string ToName<T>(T enumValue) where T : struct, Enum => EnumHelper<T>.ToName(enumValue);
 
         /// <summary>
-        /// Gets the name of the enum value as a cached UTF-8 encoded byte array.
-        /// WARNING: The returned array is the shared cached instance and MUST NOT be modified.
+        /// Gets the name of the enum value as UTF-8 bytes. Defined values return the shared cached instance,
+        /// which MUST NOT be modified.
         /// </summary>
         public static byte[] ToUtf8Name<T>(T enumValue) where T : struct, Enum => EnumHelper<T>.ToUtf8Name(enumValue);
 

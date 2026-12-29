@@ -179,5 +179,74 @@ namespace FeatureLoom.MessageFlow
 
             Assert.True(task.Wait(1000));
         }
+
+        [Theory]
+        [InlineData(0)]
+        [InlineData(1)]
+        [InlineData(2)]
+        public async Task WrongTypedMessagesAreForwardedToElseOrDropped(int variant)
+        {
+            using var testContext = TestHelper.PrepareTestContext();
+
+            var withoutElse = new LatestMessageReceiver<int>();
+            await MessageFlowTestContracts.PostVariant(withoutElse, "dropped", variant);
+            Assert.False(withoutElse.HasMessage);
+
+            var receiver = new LatestMessageReceiver<int>();
+            var rejected = new QueueReceiver<object>();
+            receiver.Else.ConnectTo(rejected);
+            await MessageFlowTestContracts.PostVariant(receiver, "text", variant);
+            await MessageFlowTestContracts.PostVariant(receiver, 7, variant);
+
+            Assert.Equal(new object[] { "text" }, MessageFlowTestContracts.Drain(rejected));
+            Assert.Equal(7, receiver.LatestMessageOrDefault);
+            Assert.Equal(typeof(int), receiver.ConsumedMessageType);
+        }
+
+        [Fact]
+        public async Task WaitOverloadsNotifierAndQueuedMessagesReflectState()
+        {
+            using var testContext = TestHelper.PrepareTestContext();
+
+            var receiver = new LatestMessageReceiver<string>();
+            var notifications = new QueueReceiver<bool>();
+            receiver.Notifier.ConnectTo(notifications);
+
+            Assert.Empty(receiver.GetQueuedMesssages());
+            Assert.False(receiver.IsFull);
+            await MessageFlowTestContracts.AssertNotSignaledAsync(receiver);
+
+            receiver.Post("a");
+            receiver.Post("b");
+
+            await MessageFlowTestContracts.AssertSignaledAsync(receiver);
+            Assert.Equal(new object[] { "b" }, receiver.GetQueuedMesssages());
+            Assert.Equal(1, receiver.Count);
+
+            receiver.Clear();
+            Assert.Empty(receiver.GetQueuedMesssages());
+            Assert.Null(receiver.LatestMessageOrDefault);
+            await MessageFlowTestContracts.AssertNotSignaledAsync(receiver);
+            Assert.Contains(true, MessageFlowTestContracts.Drain(notifications));
+        }
+
+        [Fact]
+        public void ManyOperationsOnEmptyReceiverOrWithZeroMaxItemsReturnNothing()
+        {
+            using var testContext = TestHelper.PrepareTestContext();
+
+            var receiver = new LatestMessageReceiver<int>();
+            var buffer = new SlicedBuffer<int>(4);
+            Assert.Empty(receiver.ReceiveMany(1, buffer).ToArray());
+            Assert.Empty(receiver.PeekMany(1, buffer).ToArray());
+
+            receiver.Post(3);
+            Assert.Empty(receiver.ReceiveMany(0, buffer).ToArray());
+            Assert.Empty(receiver.PeekMany(0, buffer).ToArray());
+            Assert.Equal(new[] { 3 }, receiver.PeekMany(1, buffer).ToArray());
+            Assert.Equal(new[] { 3 }, receiver.ReceiveMany(1, buffer).ToArray());
+            Assert.False(receiver.TryPeek(out _));
+            Assert.False(receiver.TryReceive(out _));
+        }
     }
 }

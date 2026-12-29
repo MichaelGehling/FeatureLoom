@@ -106,4 +106,32 @@ public class ConditionalTriggerTests
         Assert.True(waitTask.Wait(1000));
         Assert.True(waitTask.Result);
     }
+
+    [Fact]
+    public async Task AllWaitOverloadsFollowTriggerStateForAllPostVariants()
+    {
+        using var testContext = TestHelper.PrepareTestContext();
+
+        var trigger = new ConditionalTrigger<int, string>(null, s => s == "reset");
+        await MessageFlowTestContracts.AssertNotSignaledAsync(trigger);
+        Assert.True(trigger.TryConvertToWaitHandle(out var nativeHandle));
+        Assert.False(nativeHandle.WaitOne(0));
+
+        int value = 1;
+        trigger.Post(in value);
+        await MessageFlowTestContracts.AssertSignaledAsync(trigger);
+        Assert.True(nativeHandle.WaitOne(1000));
+
+        string other = "other";
+        trigger.Post(in other);
+        Assert.True(trigger.IsTriggered());
+        string reset = "reset";
+        trigger.Post(in reset);
+        await MessageFlowTestContracts.AssertNotSignaledAsync(trigger);
+
+        await trigger.PostAsync(2);
+        Assert.True(trigger.IsTriggered());
+        await trigger.PostAsync("reset");
+        Assert.False(trigger.IsTriggered());
+    }
 }

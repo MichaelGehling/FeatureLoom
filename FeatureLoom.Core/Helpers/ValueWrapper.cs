@@ -33,7 +33,7 @@ public interface IValueWrapper
 /// - Pooling: Instances are rented from and returned to a shared pool to avoid allocations.
 /// - Safety: <see cref="IsValid"/> guards against misuse (double return / use-after-return).
 /// </remarks>
-public sealed class ValueWrapper<T>
+public sealed class ValueWrapper<T> : IValueWrapper
 {
     /// <summary>
     /// Rents a wrapper from the pool and stores the supplied value.

@@ -36,4 +36,30 @@ public class DiskSpaceTests
         Assert.Equal(0, bytes);
         Assert.False(DiskSpace.TryGetAvailableFreeSpace("", out bytes));
     }
+
+    [Fact]
+    public void TryGetAvailableFreeSpace_RejectsInvalidPaths()
+    {
+        Assert.False(DiskSpace.TryGetAvailableFreeSpace("in\0valid", out long bytes));
+        Assert.Equal(0, bytes);
+    }
+
+    [Fact]
+    public void TryGetAvailableFreeSpace_ReturnsFalseForMissingDrive()
+    {
+        if (!System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(System.Runtime.InteropServices.OSPlatform.Windows)) return;
+
+        var usedLetters = new System.Collections.Generic.HashSet<char>();
+        foreach (var drive in DriveInfo.GetDrives()) usedLetters.Add(char.ToUpperInvariant(drive.Name[0]));
+        char? missing = null;
+        for (char c = 'Z'; c >= 'D'; c--)
+        {
+            if (!usedLetters.Contains(c)) { missing = c; break; }
+        }
+        if (missing == null) return;
+
+        // No existing parent folder is found up to the root.
+        Assert.False(DiskSpace.TryGetAvailableFreeSpace($"{missing}:\\folder\\file.txt", out long bytes));
+        Assert.Equal(0, bytes);
+    }
 }

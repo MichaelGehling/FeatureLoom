@@ -26,20 +26,30 @@ namespace FeatureLoom.Helpers
         /// <param name="y">Second object to compare.</param>
         /// <param name="strictTypeCheck">
         /// If true, objects must be of exactly the same runtime type to be considered equal.
-        /// If false, allows comparison of objects with compatible types.
+        /// If false and the runtime types of <paramref name="x"/> and <paramref name="y"/> differ, only the fields declared
+        /// on <typeparamref name="T"/> (and its base types) are compared. This only applies to the top-level objects:
+        /// nested values (fields, collection elements) are always compared by their runtime type and are unequal if those differ.
         /// </param>
         /// <returns>True if the objects are deeply equal; otherwise, false.</returns>
+        /// <remarks>
+        /// Values typed as <see cref="object"/>, an interface or a base class are compared by their runtime type.
+        /// </remarks>
         public static bool AreEqual<T>(T x, T y, bool strictTypeCheck = true)
         {
-            if (strictTypeCheck && x != null && y != null && x.GetType() != y.GetType()) return false;
-
-            bool? result = BasicChecks(x, y);
-            if (result.HasValue) return result.Value;
+            if (ReferenceEquals(x, y)) return true;
+            if (x is null || y is null) return false;
+            bool sameRuntimeType = x.GetType() == y.GetType();
+            if (strictTypeCheck && !sameRuntimeType) return false;
 
             var visited = visitedPool.Take();
-            result = InternalDeepEquals(x, y, visited);
-            visitedPool.Return(visited);
-            return result.Value;
+            try
+            {
+                return sameRuntimeType ? InternalDeepEquals(x, y, visited) : BasicChecks(x, y) ?? CompareAsDeclaredType(x, y, visited);
+            }
+            finally
+            {
+                visitedPool.Return(visited);
+            }
         }
 
         /// <summary>
@@ -66,8 +76,23 @@ namespace FeatureLoom.Helpers
         internal static bool InternalDeepEquals<T>(T x, T y, ISet<ReferencePair> visited)
         {
             bool? result = BasicChecks(x, y);
-            if (result.HasValue) return result.Value;       
+            if (result.HasValue) return result.Value;
 
+            // A value typed as object, interface or base class must be compared by its runtime type,
+            // otherwise only the (possibly empty) field set of T would be compared.
+            // Value types are skipped to avoid boxing (the JIT removes this branch for them).
+            if (!typeof(T).IsValueType)
+            {
+                Type runtimeType = x.GetType();
+                if (runtimeType != y.GetType()) return false;
+                if (runtimeType != typeof(T)) return RuntimeTypeDispatcher.Compare(runtimeType, x, y, visited);
+            }
+
+            return CompareAsDeclaredType(x, y, visited);
+        }
+
+        private static bool CompareAsDeclaredType<T>(T x, T y, ISet<ReferencePair> visited)
+        {
             // Cycle detection: record the current pair (by reference).
             var pair = new ReferencePair(x, y);
             if (!visited.Add(pair)) return true; // already compared this pair
@@ -75,6 +100,29 @@ namespace FeatureLoom.Helpers
             // Retrieve or create a compiled delegate for type T.
             var comparer = ComparerCache<T>.GetOrCreateComparer();
             return comparer(x, y, visited);
+        }
+
+        /// <summary>
+        /// Invokes <see cref="InternalDeepEquals{T}"/> with a runtime type as type argument.
+        /// </summary>
+        private static class RuntimeTypeDispatcher
+        {
+            private static readonly ConcurrentDictionary<Type, Func<object, object, ISet<ReferencePair>, bool>> cache = new();
+            private static readonly MethodInfo compareTypedMethod = typeof(RuntimeTypeDispatcher).GetMethod(nameof(CompareTyped), BindingFlags.NonPublic | BindingFlags.Static);
+
+            public static bool Compare(Type runtimeType, object x, object y, ISet<ReferencePair> visited)
+            {
+                if (!cache.TryGetValue(runtimeType, out var compare)) compare = cache.GetOrAdd(runtimeType, CreateDelegate);
+                return compare(x, y, visited);
+            }
+
+            private static Func<object, object, ISet<ReferencePair>, bool> CreateDelegate(Type runtimeType)
+            {
+                return (Func<object, object, ISet<ReferencePair>, bool>)compareTypedMethod.MakeGenericMethod(runtimeType)
+                    .CreateDelegate(typeof(Func<object, object, ISet<ReferencePair>, bool>));
+            }
+
+            private static bool CompareTyped<TRuntime>(object x, object y, ISet<ReferencePair> visited) => InternalDeepEquals((TRuntime)x, (TRuntime)y, visited);
         }
 
         private static bool? BasicChecks<T>(T x, T y)

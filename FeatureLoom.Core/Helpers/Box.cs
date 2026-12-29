@@ -145,10 +145,12 @@ public class Box<T> : IBox
     /// Throws an exception if the type does not match.
     /// </summary>
     /// <typeparam name="T1">The type to cast the value to.</typeparam>
-    /// <returns>The contained value as type T1.</returns>
+    /// <returns>The contained value as type T1 (null if the box holds null and <typeparamref name="T1"/> is assignable from T).</returns>
     public T1 GetValue<T1>()
     {
         if (value is T1 castedValue) return castedValue;
+        // A null value never matches a type pattern.
+        if (value == null && typeof(T1).IsAssignableFrom(typeof(T))) return default;
         throw new Exception($"Wrong type! Box has a value of type {typeof(T)}, while requested was a {typeof(T1)}");
     }
 
@@ -157,12 +159,17 @@ public class Box<T> : IBox
     /// Throws an exception if the type does not match.
     /// </summary>
     /// <typeparam name="T1">The type of the value to set.</typeparam>
-    /// <param name="value">The value to set.</param>
+    /// <param name="value">The value to set; null is accepted if T is nullable.</param>
     public void SetValue<T1>(T1 value)
     {
         if (value is T castedValue)
         {
             this.value = castedValue;
+            return;
+        }
+        if (value == null && default(T) == null)
+        {
+            this.value = default;
             return;
         }
         throw new Exception($"Wrong type! Box has a value of type {typeof(T)}, while set was a {typeof(T1)}");

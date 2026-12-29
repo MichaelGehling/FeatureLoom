@@ -193,5 +193,84 @@ namespace FeatureLoom.MessageFlow
             Assert.False(receiver.IsEmpty);
             Assert.True(receiver.Count >= 1);
         }
+
+        [Theory]
+        [InlineData(0)]
+        [InlineData(1)]
+        [InlineData(2)]
+        public async Task RejectedAndWrongTypedMessagesAreForwardedToElse(int variant)
+        {
+            using var testContext = TestHelper.PrepareTestContext();
+
+            var receiver = new PriorityMessageReceiver<int>(new IntComparer());
+            var rejected = new QueueReceiver<object>();
+            receiver.Else.ConnectTo(rejected);
+            Assert.Equal(typeof(int), receiver.ConsumedMessageType);
+
+            await MessageFlowTestContracts.PostVariant(receiver, 5, variant);
+            await MessageFlowTestContracts.PostVariant(receiver, 3, variant);
+            await MessageFlowTestContracts.PostVariant(receiver, "text", variant);
+            await MessageFlowTestContracts.PostVariant(receiver, 8, variant);
+
+            Assert.Equal(new object[] { 3, "text" }, MessageFlowTestContracts.Drain(rejected));
+            Assert.True(receiver.TryReceive(out int latest));
+            Assert.Equal(8, latest);
+        }
+
+        [Fact]
+        public void WrongTypedMessagesAreDroppedWithoutElse()
+        {
+            using var testContext = TestHelper.PrepareTestContext();
+
+            var receiver = new PriorityMessageReceiver<int>(new IntComparer());
+            receiver.Post("text");
+            object boxed = "text";
+            receiver.Post(in boxed);
+
+            Assert.True(receiver.IsEmpty);
+        }
+
+        [Fact]
+        public async Task WaitOverloadsAndNotifierReflectAvailability()
+        {
+            using var testContext = TestHelper.PrepareTestContext();
+
+            var receiver = new PriorityMessageReceiver<int>(new IntComparer());
+            var notifications = new QueueReceiver<bool>();
+            receiver.Notifier.ConnectTo(notifications);
+
+            Assert.False(receiver.WaitingTask.IsCompleted);
+            await MessageFlowTestContracts.AssertNotSignaledAsync(receiver);
+            await MessageFlowTestContracts.AssertNotSignaledAsync(receiver.WaitHandle);
+
+            receiver.Post(1);
+
+            Assert.True(receiver.WaitingTask.IsCompleted);
+            await MessageFlowTestContracts.AssertSignaledAsync(receiver);
+            await MessageFlowTestContracts.AssertSignaledAsync(receiver.WaitHandle);
+            Assert.Contains(true, MessageFlowTestContracts.Drain(notifications));
+        }
+
+        [Fact]
+        public void ReceiveManyAndPeekManyWithBufferReturnLatestMessage()
+        {
+            using var testContext = TestHelper.PrepareTestContext();
+
+            var receiver = new PriorityMessageReceiver<int>(new IntComparer());
+            var buffer = new SlicedBuffer<int>(8);
+            Assert.Equal(0, receiver.PeekMany(10, buffer).Count);
+
+            receiver.Post(4);
+            var peeked = receiver.PeekMany(10, buffer);
+            Assert.Equal(new[] { 4 }, System.Linq.Enumerable.ToArray(peeked));
+            var received = receiver.ReceiveMany(10, buffer);
+            Assert.Equal(new[] { 4 }, System.Linq.Enumerable.ToArray(received));
+            Assert.True(receiver.IsEmpty);
+
+            // After receiving, lower priority messages are accepted again.
+            receiver.Post(1);
+            Assert.True(receiver.TryPeek(out int next));
+            Assert.Equal(1, next);
+        }
     }
 }

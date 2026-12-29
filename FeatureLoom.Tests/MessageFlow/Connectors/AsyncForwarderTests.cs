@@ -158,6 +158,27 @@ namespace FeatureLoom.MessageFlow
         }
 
         [Fact]
+        public void ConnectionManagement()
+        {
+            using var testContext = FeatureLoom.Helpers.TestHelper.PrepareTestContext();
+
+            MessageFlowTestContracts.AssertConnectionManagement(new AsyncForwarder());
+        }
+
+        [Fact]
+        public void ExceptionsInSinksAreLogged()
+        {
+            using var testContext = FeatureLoom.Helpers.TestHelper.PrepareTestContext();
+
+            var fwd = new AsyncForwarder();
+            fwd.ConnectTo(new RecordingSink("Faulty", new List<string>(), _ => Task.FromException(new InvalidOperationException("boom"))));
+
+            fwd.Post("Z");
+
+            Assert.True(MessageFlowTestContracts.WaitForLoggedErrors(testContext));
+        }
+
+        [Fact]
         public async Task Post_by_ref_and_by_value_delegate_to_async_path()
         {
             var fwd = new AsyncForwarder();

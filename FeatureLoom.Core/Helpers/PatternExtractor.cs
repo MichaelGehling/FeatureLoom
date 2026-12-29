@@ -45,15 +45,9 @@ public class PatternExtractor
     public PatternExtractor(TextSegment pattern, out TextSegment firstStaticElement, bool removeFirstStaticElement)
     {
         Init(pattern);
-        if (staticParts.Count > 0)
-        {
-            firstStaticElement = staticParts[0];
-            if (removeFirstStaticElement) staticParts[0] = TextSegment.Empty;
-        }
-        else
-        {
-            firstStaticElement = TextSegment.Empty;
-        }
+        // Init always adds at least one static part (the text after the last placeholder).
+        firstStaticElement = staticParts[0];
+        if (removeFirstStaticElement) staticParts[0] = TextSegment.Empty;
     }
 
     /// <summary>
@@ -64,17 +58,9 @@ public class PatternExtractor
     /// <param name="firstStaticElement">Outputs the first static element of the pattern.</param>
     /// <param name="removeFirstStaticElement">If true, removes the first static element from the extractor.</param>
     public PatternExtractor(TextSegment pattern, out string firstStaticElement, bool removeFirstStaticElement)
+        : this(pattern, out TextSegment firstStaticSegment, removeFirstStaticElement)
     {
-        Init(pattern);
-        if (staticParts.Count > 0)
-        {
-            firstStaticElement = staticParts[0];
-            if (removeFirstStaticElement) staticParts[0] = TextSegment.Empty;
-        }
-        else
-        {
-            firstStaticElement = TextSegment.Empty;
-        }
+        firstStaticElement = firstStaticSegment;
     }
 
     /// <summary>

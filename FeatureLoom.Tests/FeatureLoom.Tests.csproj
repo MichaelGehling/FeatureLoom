@@ -31,6 +31,11 @@
     </PackageReference>
   </ItemGroup>
 
+  <!-- .NET Framework needs an explicit reference for ZipArchive (FileLogger archive tests). -->
+  <ItemGroup Condition="'$(TargetFramework)' == 'net48'">
+    <Reference Include="System.IO.Compression" />
+  </ItemGroup>
+
   <!--
     Each test TFM exercises a different build of FeatureLoom.Core, so all variants show up side by side in Test Explorer:
       net11.0 -> Core net11.0

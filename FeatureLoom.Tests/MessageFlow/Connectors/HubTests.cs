@@ -10,6 +10,26 @@ namespace FeatureLoom.MessageFlow
 {
     public class HubTests
     {
+        [Fact]
+        public async Task PostingThroughDisposedSocket_IsIgnored()
+        {
+            using var testContext = TestHelper.PrepareTestContext();
+
+            var hub = new Hub();
+            var socketA = hub.CreateSocket();
+            var socketB = hub.CreateSocket();
+            var counterB = new MessageCounter();
+            socketB.ConnectTo(counterB);
+
+            socketA.Dispose();
+            int value = 1;
+            socketA.Post(value);
+            socketA.Post(in value);
+            await socketA.PostAsync(value);
+
+            Assert.Equal(0, counterB.Counter);
+        }
+
         [Theory]
         [InlineData(42)]
         [InlineData("test string")]
@@ -157,6 +177,131 @@ namespace FeatureLoom.MessageFlow
             await postTask;
             Assert.True(postTask.IsCompletedSuccessfully);
             Assert.Equal(1, awaitableSink.PostAsyncCalls);
+        }
+
+        [Fact]
+        public void SocketConnectionManagement()
+        {
+            using var testContext = TestHelper.PrepareTestContext();
+
+            MessageFlowTestContracts.AssertConnectionManagement(new Hub().CreateSocket());
+        }
+
+        [Theory]
+        [InlineData(0)]
+        [InlineData(1)]
+        [InlineData(2)]
+        public async Task AllPostVariantsBroadcastToOtherSockets(int postVariant)
+        {
+            using var testContext = TestHelper.PrepareTestContext();
+
+            var hub = new Hub();
+            var a = hub.CreateSocket();
+            var b = hub.CreateSocket();
+            var c = hub.CreateSocket(hub); // owner == hub disables auto-removal
+            var sinkA = new QueueReceiver<int>();
+            var sinkB = new QueueReceiver<int>();
+            var sinkC = new QueueReceiver<int>();
+            a.ConnectTo(sinkA);
+            b.ConnectTo(sinkB);
+            c.ConnectTo(sinkC);
+
+            await MessageFlowTestContracts.PostVariant(a, 1, postVariant);
+            await MessageFlowTestContracts.PostVariant(c, 2, postVariant);
+
+            Assert.Equal(new[] { 2 }, MessageFlowTestContracts.Drain(sinkA));
+            Assert.Equal(new[] { 1, 2 }, MessageFlowTestContracts.Drain(sinkB));
+            Assert.Equal(new[] { 1 }, MessageFlowTestContracts.Drain(sinkC));
+            Assert.False(c.IsOwnedBy(hub));
+        }
+
+        [Theory]
+        [InlineData(0)]
+        [InlineData(1)]
+        [InlineData(2)]
+        public async Task SingleOrRemovedSocketDoesNotForward(int postVariant)
+        {
+            using var testContext = TestHelper.PrepareTestContext();
+
+            var hub = new Hub();
+            var single = hub.CreateSocket();
+            var sink = new QueueReceiver<int>();
+            single.ConnectTo(sink);
+            await MessageFlowTestContracts.PostVariant(single, 1, postVariant);
+            Assert.True(sink.IsEmpty);
+
+            var other = hub.CreateSocket();
+            var otherSink = new QueueReceiver<int>();
+            other.ConnectTo(otherSink);
+            hub.RemoveSocket(single);
+            hub.RemoveSocket(single); // idempotent
+            await MessageFlowTestContracts.PostVariant(single, 2, postVariant);
+            await MessageFlowTestContracts.PostVariant(other, 3, postVariant);
+
+            Assert.True(otherSink.IsEmpty);
+            Assert.True(sink.IsEmpty);
+        }
+
+        [Fact]
+        public void RemovingMiddleSocketKeepsOthersConnected()
+        {
+            using var testContext = TestHelper.PrepareTestContext();
+
+            var hub = new Hub();
+            var first = hub.CreateSocket();
+            var middle = hub.CreateSocket();
+            var last = hub.CreateSocket();
+            var firstSink = new QueueReceiver<int>();
+            var middleSink = new QueueReceiver<int>();
+            var lastSink = new QueueReceiver<int>();
+            first.ConnectTo(firstSink);
+            middle.ConnectTo(middleSink);
+            last.ConnectTo(lastSink);
+
+            middle.Dispose();
+            first.Post(1);
+            last.Post(2);
+
+            Assert.Equal(new[] { 2 }, MessageFlowTestContracts.Drain(firstSink));
+            Assert.True(middleSink.IsEmpty);
+            Assert.Equal(new[] { 1 }, MessageFlowTestContracts.Drain(lastSink));
+        }
+
+        [Theory]
+        [InlineData(1)]
+        [InlineData(2)]
+        public async Task OwnedSocketIsAutoRemovedForByRefAndAsyncPosts(int postVariant)
+        {
+            using var testContext = TestHelper.PrepareTestContext();
+
+            var hub = new Hub();
+            var senderSocket = hub.CreateSocket();
+            var counterOwned = new MessageCounter();
+            var ownerWeak = CreateOwnedSocket(hub, counterOwned);
+
+            await MessageFlowTestContracts.PostVariant(senderSocket, 1, postVariant);
+            Assert.Equal(1, counterOwned.Counter);
+
+            CollectUntilDead(ownerWeak);
+            await MessageFlowTestContracts.PostVariant(senderSocket, 2, postVariant);
+            await MessageFlowTestContracts.PostVariant(senderSocket, 3, postVariant);
+            Assert.Equal(1, counterOwned.Counter);
+        }
+
+        [Fact]
+        public void IsOwnedByReflectsOwner()
+        {
+            using var testContext = TestHelper.PrepareTestContext();
+
+            var hub = new Hub();
+            var owner = new object();
+            var owned = hub.CreateSocket(owner);
+            var unowned = hub.CreateSocket();
+
+            Assert.True(owned.IsOwnedBy(owner));
+            Assert.False(owned.IsOwnedBy(new object()));
+            Assert.False(unowned.IsOwnedBy(owner));
+            GC.KeepAlive(owner);
         }
 
         // Helper: create owned socket and return only a weak reference to the owner.

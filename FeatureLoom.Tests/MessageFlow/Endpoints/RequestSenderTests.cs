@@ -172,5 +172,106 @@ namespace FeatureLoom.MessageFlow
                 completion.TrySetResult(true);
             }
         }
+
+        /// <summary>
+        /// Minimal replier answering int requests with "R{content}" via the posting variant used for the request.
+        /// </summary>
+        private sealed class EchoReplier : IReplier
+        {
+            private readonly Sender sender = new Sender();
+            public int CountConnectedSinks => sender.CountConnectedSinks;
+            public bool NoConnectedSinks => sender.NoConnectedSinks;
+            public void ConnectTo(IMessageSink sink, bool weakReference = false) => sender.ConnectTo(sink, weakReference);
+            public IMessageSource ConnectTo(IMessageFlowConnection sink, bool weakReference = false) => sender.ConnectTo(sink, weakReference);
+            public void DisconnectAll() => sender.DisconnectAll();
+            public void DisconnectFrom(IMessageSink sink) => sender.DisconnectFrom(sink);
+            public IMessageSink[] GetConnectedSinks() => sender.GetConnectedSinks();
+            public bool IsConnected(IMessageSink sink) => sender.IsConnected(sink);
+
+            public void Post<M>(in M message)
+            {
+                if (message is IRequestMessage<int> req)
+                {
+                    var response = Respond(req);
+                    sender.Send(in response);
+                }
+            }
+
+            public void Post<M>(M message)
+            {
+                if (message is IRequestMessage<int> req) sender.Send(Respond(req));
+            }
+
+            public Task PostAsync<M>(M message)
+            {
+                if (message is IRequestMessage<int> req) return sender.SendAsync(Respond(req));
+                return Task.CompletedTask;
+            }
+
+            private static IResponseMessage<string> Respond(IRequestMessage<int> req) => new ResponseMessage<string>($"R{req.Content}", req.RequestId);
+        }
+
+        [Fact]
+        public void ConnectionManagementAndTypes()
+        {
+            using var testContext = TestHelper.PrepareTestContext();
+
+            var requester = new RequestSender<int, string>();
+            Assert.Equal(typeof(IRequestMessage<int>), requester.SentMessageType);
+            Assert.Equal(typeof(IResponseMessage<string>), requester.ConsumedMessageType);
+            MessageFlowTestContracts.AssertConnectionManagement(requester);
+        }
+
+        [Fact]
+        public async Task ConnectToAndBackRoundTripsSyncAndAsyncRequests()
+        {
+            using var testContext = TestHelper.PrepareTestContext();
+
+            var requester = new RequestSender<int, string>(TimeSpan.FromSeconds(10));
+            var replier = new EchoReplier();
+            requester.ConnectToAndBack(replier);
+
+            Assert.True(requester.IsConnected(replier));
+            Assert.True(replier.IsConnected(requester));
+            Assert.Equal("R1", requester.SendRequest(1));
+            Assert.Equal("R2", await requester.SendRequestAsync(2));
+        }
+
+        [Theory]
+        [InlineData(0)]
+        [InlineData(1)]
+        [InlineData(2)]
+        public async Task ResponsesAreCorrelatedForAllPostVariantsAndOthersAreIgnored(int variant)
+        {
+            using var testContext = TestHelper.PrepareTestContext();
+
+            var requester = new RequestSender<int, string>(TimeSpan.FromSeconds(10));
+            var requests = new QueueReceiver<IRequestMessage<int>>();
+            requester.ConnectTo(requests);
+
+            // Responses without any pending request are ignored.
+            await MessageFlowTestContracts.PostVariant<IResponseMessage<string>>(requester, new ResponseMessage<string>("none", 1), variant);
+
+            var t1 = requester.SendRequestAsync(1);
+            var t2 = requester.SendRequestAsync(2);
+            Assert.True(requests.TryReceive(out var r1));
+            Assert.True(requests.TryReceive(out var r2));
+
+            // Unknown request ids and other message types are ignored while several requests are pending.
+            await MessageFlowTestContracts.PostVariant<IResponseMessage<string>>(requester, new ResponseMessage<string>("unknown", r1.RequestId ^ r2.RequestId ^ 1), variant);
+            await MessageFlowTestContracts.PostVariant(requester, "not a response", variant);
+            Assert.False(t1.IsCompleted);
+            Assert.False(t2.IsCompleted);
+
+            await MessageFlowTestContracts.PostVariant<IResponseMessage<string>>(requester, new ResponseMessage<string>("A", r1.RequestId), variant);
+            Assert.Equal("A", await t1);
+
+            // Single pending request with a non-matching id is ignored as well.
+            await MessageFlowTestContracts.PostVariant<IResponseMessage<string>>(requester, new ResponseMessage<string>("unknown", r1.RequestId), variant);
+            Assert.False(t2.IsCompleted);
+
+            await MessageFlowTestContracts.PostVariant<IResponseMessage<string>>(requester, new ResponseMessage<string>("B", r2.RequestId), variant);
+            Assert.Equal("B", await t2);
+        }
     }
 }

@@ -11,24 +11,32 @@ using System.Threading.Tasks;
 namespace FeatureLoom.MessageFlow;
 
 /// <summary>
-///     An endpoint with a queue to receive messages asynchronously and process them in one or
-///     multiple threads. It is thread-safe. When the maximum queue limit is exceeded, the
-///     oldest elements are removed until the queue size is back to its limit. Optionally the
-///     sender has to wait until a timeout exceeds or a consumer has dequeued an element.
+///     An endpoint with a FIFO queue to receive messages asynchronously and process them in one or
+///     multiple threads. It is thread-safe. When the queue is full (<see cref="maxQueueSize"/>), the newest
+///     message is rejected by default (<see cref="dropLatestMessageOnFullQueue"/>); otherwise the oldest
+///     queued message is evicted. Rejected or evicted messages are forwarded to <see cref="Else"/>.
+///     Optionally the sender waits until a timeout expires or a consumer has dequeued an element.
 /// </summary>
+/// <remarks>
 /// Uses a normal queue plus locking instead of a concurrent queue because of better performance
 /// in usual scenarios.
+/// </remarks>
 /// <typeparam name="T"> The expected message type </typeparam>
 public sealed class QueueReceiver<T> : IReceiver<T>, IAlternativeMessageSource, IAsyncWaitHandle, IMessageSink<T>
 {
     private Queue<T> queue = new Queue<T>();
     private MicroLock queueLock = new MicroLock();
-    
+
+    /// <summary>Gets the message type accepted by this receiver (<typeparamref name="T"/>). Other messages are forwarded to <see cref="Else"/>.</summary>
     public Type ConsumedMessageType => typeof(T);
 
+    /// <summary>If true, a sender posting to a full queue waits up to <see cref="timeoutOnFullQueue"/> for free capacity before the full-queue behavior applies.</summary>
     public bool waitOnFullQueue = false;
+    /// <summary>Maximum time a sender waits for free capacity when <see cref="waitOnFullQueue"/> is enabled.</summary>
     public TimeSpan timeoutOnFullQueue;
+    /// <summary>Maximum number of queued messages before the full-queue behavior applies.</summary>
     public int maxQueueSize = int.MaxValue;
+    /// <summary>If true (default), a message arriving at a full queue is rejected; if false, the oldest queued message is evicted instead. Either way the dropped message is forwarded to <see cref="Else"/>.</summary>
     public bool dropLatestMessageOnFullQueue = true;
 
     private AsyncManualResetEvent readerWakeEvent = new AsyncManualResetEvent(false);
@@ -44,7 +52,7 @@ public sealed class QueueReceiver<T> : IReceiver<T>, IAlternativeMessageSource, 
     /// Optional duration senders are willing to wait while the queue is full. Non-default values enable the waiting mode.
     /// </param>
     /// <param name="dropLatestMessageOnFullQueue">
-    /// When true, the newest message is forwarded to <see cref="Else"/> when the queue is full; otherwise the oldest entry is dropped.
+    /// When true, the newest message is rejected and forwarded to <see cref="Else"/> when the queue is full; otherwise the oldest entry is evicted and forwarded to <see cref="Else"/>.
     /// </param>
     public QueueReceiver(int maxQueueSize = int.MaxValue, TimeSpan maxWaitOnFullQueue = default, bool dropLatestMessageOnFullQueue = true)
     {
@@ -339,7 +347,7 @@ public sealed class QueueReceiver<T> : IReceiver<T>, IAlternativeMessageSource, 
     {
         bool success = false;
         TimeFrame timeout = new TimeFrame(timeoutOnFullQueue);
-        while (await writerWakeEvent.WaitAsync(timeout.Remaining()))
+        while (await writerWakeEvent.WaitAsync(timeout.Remaining()).ConfiguredAwait())
         {
             using (queueLock.Lock())
             {
@@ -359,7 +367,7 @@ public sealed class QueueReceiver<T> : IReceiver<T>, IAlternativeMessageSource, 
 
         if (dropLatestMessageOnFullQueue)
         {
-            if (alternativeSendingHelper.Exists) await alternativeSendingHelper.Obj.ForwardAsync(message);
+            if (alternativeSendingHelper.Exists) await alternativeSendingHelper.Obj.ForwardAsync(message).ConfiguredAwait();
             return;
         }
 
@@ -376,7 +384,7 @@ public sealed class QueueReceiver<T> : IReceiver<T>, IAlternativeMessageSource, 
             if (IsFull) writerWakeEvent.Reset();
         }
         readerWakeEvent.Set();
-        if (dropOldest && alternativeSendingHelper.Exists) await alternativeSendingHelper.Obj.ForwardAsync(message);
+        if (dropOldest && alternativeSendingHelper.Exists) await alternativeSendingHelper.Obj.ForwardAsync(message).ConfiguredAwait();
         return;
     }
 

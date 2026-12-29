@@ -221,9 +221,9 @@ public sealed class ProcessingEndpoint<T> : IMessageSink<T>, IAlternativeMessage
     /// <returns>A task that completes when processing and any forwarding finish.</returns>
     private async Task ProcessWithAlternativeAsync(T message)
     {
-        if (!await ((Func<T, Task<bool>>)action)(message) && alternativeSendingHelper.Exists)
+        if (!await ((Func<T, Task<bool>>)action)(message).ConfiguredAwait() && alternativeSendingHelper.Exists)
         {
-            await alternativeSendingHelper.Obj.ForwardAsync(message);
+            await alternativeSendingHelper.Obj.ForwardAsync(message).ConfiguredAwait();
         }
     }
 }

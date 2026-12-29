@@ -4,6 +4,10 @@ using System.Threading.Tasks;
 
 namespace FeatureLoom.Helpers
 {
+    /// <summary>
+    /// Executes actions and functions without throwing: exceptions are caught and reported as a <c>false</c> success result
+    /// (optionally together with the caught exception).
+    /// </summary>
     public static class TryHelper
     {
         /// <summary>

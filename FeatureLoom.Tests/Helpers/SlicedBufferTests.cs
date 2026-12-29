@@ -103,6 +103,29 @@ public class SlicedBufferTests
         Assert.Equal(0, slice2.Offset);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Reset_WithoutReuse_RenewsBufferAndOptionallyResetsCapacity(bool threadSafe)
+    {
+        var buffer = new SlicedBuffer<byte>(64, 256, 4, true, threadSafe);
+        for (int i = 0; i < 5; i++) buffer.GetSlice(16); // grow the buffer and the slice limit
+        int grownLimit = GetSliceLimit(buffer);
+        Assert.True(grownLimit > 16);
+
+        var before = buffer.GetSlice(8);
+        buffer.Reset(false);
+        var renewed = buffer.GetSlice(8);
+        // A new array is used, so slices handed out before stay untouched; the grown capacity is kept.
+        Assert.NotSame(before.Array, renewed.Array);
+        Assert.Equal(0, renewed.Offset);
+        Assert.Equal(grownLimit, GetSliceLimit(buffer));
+
+        buffer.Reset(false, resetCapacity: true);
+        Assert.Equal(16, GetSliceLimit(buffer));
+        Assert.Equal(0, buffer.GetSlice(8).Offset);
+    }
+
     [Fact]
     public void ThreadSafe_AllowsConcurrentAccess()
     {

@@ -477,4 +477,79 @@ public class DeepComparerTests
     }
 
     #endregion
+
+    #region Runtime Types
+
+    private interface IShape { }
+
+    private sealed class Circle : IShape
+    {
+        public int Radius;
+    }
+
+    private sealed class Holder
+    {
+        public object Payload;
+        public IShape Shape;
+        public List<object> Items;
+        public Queue<int> Queue;
+    }
+
+    private sealed class Empty { }
+
+    [Fact]
+    public void ObjectTypedValues_AreComparedByRuntimeType()
+    {
+        Assert.False(DeepComparer.AreEqual<object>(1, 2));
+        Assert.True(DeepComparer.AreEqual<object>(1, 1));
+        Assert.False(DeepComparer.AreEqual<object>(new Circle { Radius = 1 }, new Circle { Radius = 2 }));
+        Assert.True(DeepComparer.AreEqual<IShape>(new Circle { Radius = 3 }, new Circle { Radius = 3 }));
+    }
+
+    [Fact]
+    public void ObjectAndInterfaceTypedFieldsAndElements_AreComparedByRuntimeType()
+    {
+        Holder Create(int payload, int radius, int item) => new Holder
+        {
+            Payload = new Circle { Radius = payload },
+            Shape = new Circle { Radius = radius },
+            Items = new List<object> { "a", item, new Circle { Radius = item } },
+            Queue = new Queue<int>(new[] { 1, 2 }),
+        };
+
+        Assert.True(DeepComparer.AreEqual(Create(1, 2, 3), Create(1, 2, 3)));
+        Assert.False(DeepComparer.AreEqual(Create(1, 2, 3), Create(9, 2, 3)));
+        Assert.False(DeepComparer.AreEqual(Create(1, 2, 3), Create(1, 9, 3)));
+        Assert.False(DeepComparer.AreEqual(Create(1, 2, 3), Create(1, 2, 9)));
+
+        var differentQueue = Create(1, 2, 3);
+        differentQueue.Queue.Enqueue(3);
+        Assert.False(DeepComparer.AreEqual(Create(1, 2, 3), differentQueue));
+
+        var nullItems = Create(1, 2, 3);
+        nullItems.Items = null;
+        Assert.False(DeepComparer.AreEqual(Create(1, 2, 3), nullItems));
+    }
+
+    [Fact]
+    public void NonListEnumerablesAndFieldlessTypes_AreCompared()
+    {
+        Assert.True(DeepComparer.AreEqual(new Queue<int>(new[] { 1, 2 }), new Queue<int>(new[] { 1, 2 })));
+        Assert.False(DeepComparer.AreEqual(new Queue<int>(new[] { 1, 2 }), new Queue<int>(new[] { 1 })));
+        Assert.False(DeepComparer.AreEqual(new Queue<int>(new[] { 1, 2 }), new Queue<int>(new[] { 2, 1 })));
+        Assert.True(DeepComparer.AreEqual(new Empty(), new Empty()));
+    }
+
+    [Fact]
+    public void DictionaryKeysWithoutValueEquality_AreMatchedDeeply()
+    {
+        var a = new Dictionary<Circle, int> { [new Circle { Radius = 1 }] = 10 };
+        var b = new Dictionary<Circle, int> { [new Circle { Radius = 1 }] = 10 };
+        var c = new Dictionary<Circle, int> { [new Circle { Radius = 2 }] = 10 };
+
+        Assert.True(DeepComparer.AreEqual(a, b));
+        Assert.False(DeepComparer.AreEqual(a, c));
+    }
+
+    #endregion
 }

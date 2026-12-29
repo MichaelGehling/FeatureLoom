@@ -226,8 +226,10 @@ public class ArgsHelper : IEnumerable<KeyValuePair<string, string>>
                 {
                     if (args[i] == quoteChar)
                     {
-                        i++; // skip closing quote
-                        break;
+                        // Closing quote only ends the quoted section, not the argument (like common shells: "a b"c -> a bc).
+                        i++;
+                        inQuotes = false;
+                        continue;
                     }
                     // Handle escaped quote
                     if (args[i] == '\\' && i + 1 < args.Length && args[i + 1] == quoteChar)
@@ -262,6 +264,10 @@ public class ArgsHelper : IEnumerable<KeyValuePair<string, string>>
         return result.ToArray();
     }
 
+    /// <summary>
+    /// Enumerates the parsed arguments in their original order as key/value pairs.
+    /// Keys are lower-case; unnamed arguments have an empty key.
+    /// </summary>
     public IEnumerator<KeyValuePair<string, string>> GetEnumerator()
     {
         return ((IEnumerable<KeyValuePair<string, string>>)namedArgs).GetEnumerator();

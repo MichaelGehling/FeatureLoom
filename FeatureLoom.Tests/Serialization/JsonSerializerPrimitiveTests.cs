@@ -706,6 +706,23 @@ namespace FeatureLoom.Serialization
             AssertSerialized(value, expected, new JsonSerializer.Settings { enumAsString = true });
         }
 
+        [Flags]
+        public enum TestFlags { None = 0, A = 1, B = 2, C = 4 }
+
+        [Fact]
+        public void Serialize_EnumWithoutDefinedName_AsString_RoundTrips()
+        {
+            var settings = new JsonSerializer.Settings { enumAsString = true };
+            AssertSerialized(TestFlags.A | TestFlags.C, "\"A, C\"", settings);
+            AssertSerialized((TestEnum)42, "\"42\"", settings);
+
+            var deserializer = new JsonDeserializer();
+            Assert.True(deserializer.TryDeserialize("\"A, C\"", out TestFlags flags));
+            Assert.Equal(TestFlags.A | TestFlags.C, flags);
+            Assert.True(deserializer.TryDeserialize("\"42\"", out TestEnum undefined));
+            Assert.Equal((TestEnum)42, undefined);
+        }
+
         [Fact]
         public void Serialize_String_UnicodeAndSurrogates()
         {

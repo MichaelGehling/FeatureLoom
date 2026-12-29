@@ -148,6 +148,10 @@ namespace FeatureLoom.MessageFlow
     /// </summary>
     public interface IAlternativeMessageSource
     {
+        /// <summary>
+        /// Source that emits messages the element did not handle on its main path (e.g. filtered out, wrong type, dropped from a full queue).
+        /// Typically created lazily on first access; nothing is forwarded until it is accessed and connected.
+        /// </summary>
         IMessageSource Else { get; }
     }
 
@@ -201,6 +205,7 @@ namespace FeatureLoom.MessageFlow
     /// topics. Implementations of this interface should provide the topic name associated with the message.</remarks>
     public interface ITopicMessage
     {
+        /// <summary>The topic the message is associated with.</summary>
         string Topic { get; }
     }    
 }

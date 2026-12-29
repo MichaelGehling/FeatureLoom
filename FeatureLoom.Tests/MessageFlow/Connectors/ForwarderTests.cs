@@ -1,6 +1,7 @@
 ﻿using FeatureLoom.Diagnostics;
 using FeatureLoom.Helpers;
 using System;
+using System.Threading.Tasks;
 using Xunit;
 
 namespace FeatureLoom.MessageFlow
@@ -46,6 +47,55 @@ namespace FeatureLoom.MessageFlow
 
             intForwarder2.ConnectTo(objectForwarder);
             Assert.True(intForwarder2.CountConnectedSinks == 1);
+        }
+
+        [Fact]
+        public void ConnectionManagementAndTypes()
+        {
+            using var testContext = TestHelper.PrepareTestContext();
+
+            var typed = new Forwarder<int>();
+            Assert.Equal(typeof(int), typed.SentMessageType);
+            Assert.Equal(typeof(int), typed.ConsumedMessageType);
+            MessageFlowTestContracts.AssertConnectionManagement(typed);
+            MessageFlowTestContracts.AssertConnectionManagement(new Forwarder());
+        }
+
+        [Theory]
+        [InlineData(0)]
+        [InlineData(1)]
+        [InlineData(2)]
+        public async Task UntypedForwarderForwardsEverything(int postVariant)
+        {
+            using var testContext = TestHelper.PrepareTestContext();
+
+            var forwarder = new Forwarder();
+            var sink = new QueueReceiver<object>();
+            forwarder.ConnectTo(sink);
+
+            await MessageFlowTestContracts.PostVariant(forwarder, 1, postVariant);
+            await MessageFlowTestContracts.PostVariant(forwarder, "two", postVariant);
+
+            Assert.Equal(new object[] { 1, "two" }, MessageFlowTestContracts.Drain(sink));
+        }
+
+        [Theory]
+        [InlineData(0)]
+        [InlineData(1)]
+        [InlineData(2)]
+        public async Task TypedForwarderDropsOtherTypesSilently(int postVariant)
+        {
+            using var testContext = TestHelper.PrepareTestContext();
+
+            var forwarder = new Forwarder<int>();
+            var sink = new QueueReceiver<object>();
+            forwarder.ConnectTo(sink);
+
+            await MessageFlowTestContracts.PostVariant(forwarder, 1, postVariant);
+            await MessageFlowTestContracts.PostVariant(forwarder, "dropped", postVariant);
+            await MessageFlowTestContracts.PostVariant(forwarder, 2, postVariant);
+
+            Assert.Equal(new object[] { 1, 2 }, MessageFlowTestContracts.Drain(sink));
         }
     }
 }

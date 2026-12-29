@@ -5,6 +5,9 @@ using System.Threading.Tasks;
 
 namespace FeatureLoom.MessageFlow;
 
+/// <summary>
+/// Convenience extensions for <see cref="ISender"/> and <see cref="ISender{T}"/>, e.g. sending request/response messages.
+/// </summary>
 public static class SenderExtensions
 {
     /// <summary>

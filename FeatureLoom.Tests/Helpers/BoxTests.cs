@@ -98,4 +98,52 @@ public class BoxTests
         var box = new Box<int>();
         Assert.Throws<System.Exception>(() => box.SetValue("not an int"));
     }
+
+    [Fact]
+    public void Box_GetAndSetValue_ViaIBox_WithMatchingAndBaseTypes()
+    {
+        IBox box = new Box<string>("a");
+        Assert.Equal("a", box.GetValue<string>());
+        Assert.Equal("a", box.GetValue<object>());
+
+        box.SetValue("b");
+        Assert.Equal("b", box.GetValue<string>());
+        box.SetValue<object>("c");
+        Assert.Equal("c", box.GetValue<string>());
+
+        box.Clear();
+        Assert.Null(box.GetValue<string>());
+    }
+
+    [Fact]
+    public void Box_GetAndSetValue_WithNull()
+    {
+        // Before the fix, a null value never matched the type pattern, so reading or writing null threw.
+        IBox box = new Box<string>(null);
+        Assert.Null(box.GetValue<string>());
+        Assert.Null(box.GetValue<object>());
+        Assert.Throws<System.Exception>(() => box.GetValue<System.Uri>());
+
+        box.SetValue("x");
+        box.SetValue<string>(null);
+        Assert.Null(box.GetValue<string>());
+
+        IBox nullableBox = new Box<int?>(5);
+        nullableBox.SetValue<object>(null);
+        Assert.Null(nullableBox.GetValue<int?>());
+        Assert.Throws<System.Exception>(() => nullableBox.GetValue<int>());
+
+        IBox intBox = new Box<int>(1);
+        Assert.Throws<System.Exception>(() => intBox.SetValue<object>(null));
+    }
+
+    [Fact]
+    public void Box_Equals_SameInstance_And_OtherTypes()
+    {
+        var box = new Box<int>(1);
+        Assert.True(box.Equals((object)box));
+        Assert.True(box.Equals((object)1));
+        Assert.False(box.Equals("1"));
+        Assert.False(box.Equals(null));
+    }
 }

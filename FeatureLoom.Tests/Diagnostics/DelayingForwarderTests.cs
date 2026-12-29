@@ -20,7 +20,8 @@ namespace FeatureLoom.MessageFlow
             sender.ConnectTo(forwarder).ConnectTo(sink);
             sender.Send(message);
             Assert.False(sink.HasMessage);
-            Assert.True(sink.WaitHandle.Wait(10.Milliseconds()));
+            // Generous timeout: the 1 ms delay can take a full timer tick (~15 ms) on .NET Framework.
+            Assert.True(sink.WaitHandle.Wait(1.Seconds()));
             Assert.True(sink.HasMessage);
             Assert.Equal(message, sink.LatestMessageOrDefault);
 

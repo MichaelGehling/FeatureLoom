@@ -114,8 +114,8 @@ public sealed class RequestSender<REQ, RESP> : IMessageSource<IRequestMessage<RE
 
         var request = new RequestMessage<REQ>(message, handler.requestId);
 
-        await sourceHelper.ForwardAsync(request);
-        return await handler.tcs.Task;
+        await sourceHelper.ForwardAsync(request).ConfiguredAwait();
+        return await handler.tcs.Task.ConfiguredAwait();
     }
 
     private DateTime GetNow()

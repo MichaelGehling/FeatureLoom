@@ -40,9 +40,6 @@ public static class Utf8Converter
 #endif
 
 #if !(NETSTANDARD2_0 || NETFRAMEWORK)
-    // Chunk size for stack-based ASCII widening. Keeps the stack usage bounded (512 bytes)
-    // while still amortizing the per-append overhead over many characters.
-    const int AsciiChunkSize = 256;
     // Above this length the decode target is rented from the array pool instead of the stack.
     const int MaxStackDecodeChars = 512;
 #endif
@@ -210,12 +207,9 @@ public static class Utf8Converter
                         }
                         else
                         {
-                            // Not a valid surrogate pair: append high surrogate as char,
-                            // then append the literal \uXXXX for the low surrogate and skip it
+                            // Not a valid surrogate pair: append the lone high surrogate and leave the
+                            // following escape to the main loop, which decodes it like any other escape.
                             stringBuilder.Append((char)codepoint);
-                            stringBuilder.Append("\\u");
-                            for (int j = 0; j < 4; j++) stringBuilder.Append((char)buffer[lowStart + j]);
-                            i += 6; // Skip over the low surrogate
                         }
                     }
                     else
@@ -452,19 +446,13 @@ public static class Utf8Converter
                         else if (hex >= 'a' && hex <= 'f') lowSurrogate |= (hex - 'a' + 10);
                         else { lowValid = false; break; }
                     }
+                    destination[w++] = (char)codepoint;
                     if (lowValid && lowSurrogate >= 0xDC00 && lowSurrogate <= 0xDFFF)
                     {
-                        destination[w++] = (char)codepoint;
                         destination[w++] = (char)lowSurrogate;
+                        i += 6;
                     }
-                    else
-                    {
-                        destination[w++] = (char)codepoint;
-                        destination[w++] = '\\';
-                        destination[w++] = 'u';
-                        for (int j = 0; j < 4; j++) destination[w++] = (char)buffer[lowStart + j];
-                    }
-                    i += 6;
+                    // Otherwise the lone high surrogate stays and the main loop decodes the following escape.
                 }
                 else
                 {
@@ -515,28 +503,16 @@ public static class Utf8Converter
 #endif
     }
 
+    #if NETSTANDARD2_0 || NETFRAMEWORK
     /// <summary>
     /// Appends a range of bytes that is known to contain only plain ASCII to a StringBuilder.
     /// </summary>
+    /// <remarks>Only the netstandard2.0 decoder uses a StringBuilder; newer targets decode straight into a char span.</remarks>
     private static void AppendAsciiRun(StringBuilder stringBuilder, byte[] buffer, int offset, int count)
     {
-#if NETSTANDARD2_0 || NETFRAMEWORK
         for (int i = 0; i < count; i++) stringBuilder.Append((char)buffer[offset + i]);
-#else
-        // Widen through a small stack chunk, so the run is appended with a few span appends
-        // instead of one virtual Append call per character, without allocating a scratch buffer.
-        Span<char> chunk = stackalloc char[AsciiChunkSize];
-        int done = 0;
-        while (done < count)
-        {
-            int length = Math.Min(AsciiChunkSize, count - done);
-            Span<char> target = chunk.Slice(0, length);
-            WidenAsciiToChars(new ReadOnlySpan<byte>(buffer, offset + done, length), target);
-            stringBuilder.Append(target);
-            done += length;
-        }
-#endif
     }
+#endif
 
 #if !(NETSTANDARD2_0 || NETFRAMEWORK)
     /// <summary>
@@ -635,7 +611,8 @@ public static class Utf8Converter
     public static ByteSegment EncodeToUtf8(this string str, SlicedBuffer<byte> slicedBuffer = null)
     {
         if (slicedBuffer == null) slicedBuffer = sharedSlicedByteBuffer;
-        ArraySegment<byte> bytes = slicedBuffer.GetSlice(str.Length);
+        // Non-ASCII chars need up to 3 bytes; the slice is shrunk to the actual size afterwards.
+        ArraySegment<byte> bytes = slicedBuffer.GetSlice(Encoding.UTF8.GetMaxByteCount(str.Length));
         int bytesCount = Encoding.UTF8.GetBytes(str, 0, str.Length, bytes.Array, bytes.Offset);
         slicedBuffer.ResizeSlice(ref bytes, bytesCount);
         return bytes;
@@ -650,7 +627,8 @@ public static class Utf8Converter
     public static ByteSegment EncodeToUtf8(this TextSegment text, SlicedBuffer<byte> slicedBuffer = null)
     {
         if (slicedBuffer == null) slicedBuffer = sharedSlicedByteBuffer;
-        ArraySegment<byte> bytes = slicedBuffer.GetSlice(text.Count);
+        // Non-ASCII chars need up to 3 bytes; the slice is shrunk to the actual size afterwards.
+        ArraySegment<byte> bytes = slicedBuffer.GetSlice(Encoding.UTF8.GetMaxByteCount(text.Count));
         int bytesCount = Encoding.UTF8.GetBytes(text.UnderlyingString, text.Offset, text.Count, bytes.Array, bytes.Offset);
         slicedBuffer.ResizeSlice(ref bytes, bytesCount);
         return bytes;

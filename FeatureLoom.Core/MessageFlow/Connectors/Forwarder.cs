@@ -23,15 +23,20 @@ public sealed class Forwarder : IMessageFlowConnection
 {
     private SourceValueHelper sourceHelper;
 
+    /// <inheritdoc/>
     public int CountConnectedSinks => sourceHelper.CountConnectedSinks;
+    /// <inheritdoc/>
     public bool NoConnectedSinks => sourceHelper.NoConnectedSinks;
 
+    /// <inheritdoc/>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public IMessageSink[] GetConnectedSinks() => sourceHelper.GetConnectedSinks();
 
+    /// <inheritdoc/>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void DisconnectAll() => sourceHelper.DisconnectAll();
 
+    /// <inheritdoc/>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void DisconnectFrom(IMessageSink sink) => sourceHelper.DisconnectFrom(sink);
 
@@ -53,12 +58,15 @@ public sealed class Forwarder : IMessageFlowConnection
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public Task PostAsync<M>(M message) => sourceHelper.ForwardAsync(message);
 
+    /// <inheritdoc/>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void ConnectTo(IMessageSink sink, bool weakReference = false) => sourceHelper.ConnectTo(sink, weakReference);
 
+    /// <inheritdoc/>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public IMessageSource ConnectTo(IMessageFlowConnection sink, bool weakReference = false) => sourceHelper.ConnectTo(sink, weakReference);
 
+    /// <inheritdoc/>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool IsConnected(IMessageSink sink) => sourceHelper.IsConnected(sink);
 }
@@ -94,24 +102,32 @@ public sealed class Forwarder<T> : IMessageFlowConnection<T>
     /// <summary>Static message type consumed (same as sent).</summary>
     public Type ConsumedMessageType => typeof(T);
 
+    /// <inheritdoc/>
     public int CountConnectedSinks => sourceHelper.CountConnectedSinks;
+    /// <inheritdoc/>
     public bool NoConnectedSinks => sourceHelper.NotConnected;
 
+    /// <inheritdoc/>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void ConnectTo(IMessageSink sink, bool weakReference = false) => sourceHelper.ConnectTo(sink, weakReference);
 
+    /// <inheritdoc/>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public IMessageSource ConnectTo(IMessageFlowConnection sink, bool weakReference = false) => sourceHelper.ConnectTo(sink, weakReference);
 
+    /// <inheritdoc/>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void DisconnectAll() => sourceHelper.DisconnectAll();
 
+    /// <inheritdoc/>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public void DisconnectFrom(IMessageSink sink) => sourceHelper.DisconnectFrom(sink);
 
+    /// <inheritdoc/>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public IMessageSink[] GetConnectedSinks() => sourceHelper.GetConnectedSinks();
 
+    /// <inheritdoc/>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool IsConnected(IMessageSink sink) => sourceHelper.IsConnected(sink);
 

@@ -144,9 +144,9 @@ sender.Send("System started");
 ### Filter with Else Branch
 
 ```csharp
-IMessageSource source = new Sender<object>();
+var source = new Sender<object>();
 
-var accepted = source.FilterMessage<int>(x => x >= 0, out var rejected);
+var accepted = source.FilterMessage<int>(x => x >= 0, out var rejected, forwardOtherMessages: false);
 accepted.ProcessMessage<int>(x => Console.WriteLine($"Accepted: {x}"));
 rejected.ProcessMessage<object>(x => Console.WriteLine($"Rejected: {x}"));
 
@@ -163,7 +163,7 @@ source.Send("not an int");
 ### Convert Message
 
 ```csharp
-IMessageSource source = new Sender<string>();
+var source = new Sender<string>();
 
 source
     .ConvertMessage<string, int>(text => int.Parse(text))
@@ -178,7 +178,7 @@ source.Send("21");
 ### Split Message
 
 ```csharp
-IMessageSource source = new Sender<string>();
+var source = new Sender<string>();
 
 source
     .SplitMessage<string, string>(line => line.Split(','))
@@ -253,7 +253,7 @@ if (latest.TryReceive(out var current))
 ### Dedup plus Delay
 
 ```csharp
-IMessageSource source = new Sender<string>();
+var source = new Sender<string>();
 
 source
     .SuppressDuplicateMessages<string>(TimeSpan.FromMilliseconds(500))
@@ -264,7 +264,7 @@ source.Send("A");
 source.Send("A");
 source.Send("B");
 
-// Expected output (with duplicate suppression active):
+// Expected output (the second "A" is suppressed; each message is delayed independently, so A and B may arrive in either order):
 // Forwarded: A
 // Forwarded: B
 ```
@@ -453,6 +453,7 @@ var autoGate = new DeactivatableForwarder(
         _ => wasActive
     });
 
+autoGate.Active = false; // forwarders start active
 autoSource.ConnectTo(autoGate);
 autoGate.ProcessMessage<string>(msg => Console.WriteLine($"Auto-passed: {msg}"));
 
@@ -529,7 +530,7 @@ wrapped.UnwrapAndSend(sender);
 ### Topic filtering and unwrapping
 
 ```csharp
-IMessageSource source = new Sender<object>();
+var source = new Sender<object>();
 
 source
     .FilterByTopic("orders.*", unwrap: true)
@@ -545,7 +546,7 @@ source.Send(new TopicMessageWrapper<string>("ignored", "health.ok"));
 ### BatchMessages
 
 ```csharp
-IMessageSource source = new Sender<int>();
+var source = new Sender<int>();
 
 source
     .BatchMessages<int>(maxBatchSize: 3, maxCollectionTime: TimeSpan.FromMilliseconds(200))

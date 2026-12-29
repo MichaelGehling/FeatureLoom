@@ -45,10 +45,10 @@ TCP/RPC get no separate test/doc work in phase 3; they are covered by phase 4.
 | Collections | 80 → 99 | 89 → 100 | ✔ | ✅ phase 3, wave B (E68–E77) |
 | DependencyInversion | 92 | 77 → 100 | ✔ | ✅ phase 3, wave B (E62–E67) |
 | Extensions | 35 | 14 → 100 | ✔ | ✅ phase 3, wave A (E26–E45) |
-| Helpers | 78 | 88 | ✔ | phase 3, wave C (+ Statemachine from phase 4) |
-| Logging | 51 | 0 | – | phase 3, wave B |
+| Helpers | 78 → 96 | 88 → 100 | ✔ | ✅ phase 3, wave C (E93–E115, E119) (+ Statemachine from phase 4) |
+| Logging | 51 → 97 | 0 → 100 | ✔ | ✅ phase 3, wave B (E78–E92) |
 | LogStorage | 96 | 72 | ✔ | phase 3, wave D (XML only) |
-| MessageFlow | 60–73 | 90+ | ✔ | phase 3, wave C (+ TCP/RPC from phase 4) |
+| MessageFlow | 60–73 → 97 | 90+ → 100 | ✔ | ✅ phase 3, wave C (E116–E118) (+ TCP/RPC from phase 4) |
 | RPC | 57 | 2 | – | phase 4 |
 | Scheduling | 73 | 15 → 100 | ✔ | ✅ phase 3, wave A (E22–E25) |
 | ~~Security~~ | – | – | – | moved to `FeatureLoom.Web` (D4) |

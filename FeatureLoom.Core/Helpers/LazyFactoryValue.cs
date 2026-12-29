@@ -58,24 +58,35 @@ public struct LazyFactoryValue<T> where T : class
     /// <summary>
     /// Gets the lazily initialized value, creating it if necessary using the provided factory.
     /// Throws <see cref="InvalidOperationException"/> if the factory was cleared and the value does not exist.
+    /// Setting the value replaces an existing value and always clears the factory, so a later <see cref="RemoveObj"/> cannot re-initialize it.
     /// </summary>
     public T Obj
     {
-        get
-        {
-            if (obj != null) return obj;
-            if (factory == null) throw new InvalidOperationException("Factory was already cleared.");
-            var value = factory();
-            if (threadSafe) Interlocked.CompareExchange(ref obj, value, null);
-            else obj = value;
-            if (clearFactoryAfterConstruction) factory = null;
-            return obj;
-        }
+        get => obj ?? Create();
         set
         {
             obj = value;
             factory = null;
         }
+    }
+
+    private T Create()
+    {
+        var currentFactory = factory;
+        if (currentFactory == null)
+        {
+            // A concurrent initialization may have stored the value and cleared the factory after obj was checked.
+            var existing = Volatile.Read(ref obj);
+            if (existing != null) return existing;
+            throw new InvalidOperationException("Factory was already cleared.");
+        }
+
+        var value = currentFactory();
+        if (threadSafe) value = Interlocked.CompareExchange(ref obj, value, null) ?? value;
+        else obj = value;
+        // Cleared only after obj was stored, so a reader that finds no factory also finds the value.
+        if (clearFactoryAfterConstruction) factory = null;
+        return value;
     }
 
     /// <summary>
@@ -88,7 +99,9 @@ public struct LazyFactoryValue<T> where T : class
     /// </summary>
     public bool Exists => obj != null;
 
+    /// <summary>Gets or sets whether initialization and <see cref="SetObj"/> are synchronized for concurrent access.</summary>
     public bool ThreadSafe { get => threadSafe; set => threadSafe = value; }
+    /// <summary>Gets or sets whether the factory is cleared after the value was created or set via <see cref="SetObj"/>.</summary>
     public bool ClearFactoryAfterConstruction { get => clearFactoryAfterConstruction; set => clearFactoryAfterConstruction = value; }
 
     /// <summary>
@@ -100,10 +113,15 @@ public struct LazyFactoryValue<T> where T : class
         if (clearFactoryAfterConstruction) factory = null;
     }
 
+    /// <summary>
+    /// Sets the value only if it was not created yet, as if the factory had produced it; an existing value is kept.
+    /// If <c>clearFactoryAfterConstruction</c> is <c>true</c>, the factory is cleared.
+    /// </summary>
+    /// <param name="value">The value to use if none exists yet.</param>
     public void SetObj(T value)
     {
         if (threadSafe) Interlocked.CompareExchange(ref obj, value, null);
-        else obj = value;
+        else if (obj == null) obj = value;
         if (clearFactoryAfterConstruction) factory = null;
     }
 

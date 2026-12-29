@@ -20,6 +20,7 @@ Helpers collects reusable building blocks for:
 - [Feature Catalog](#feature-catalog)
 - [Helper Reference](#helper-reference)
 - [Common Patterns and Examples](#common-patterns-and-examples)
+- [Pitfalls](#pitfalls)
 - [Performance and Concurrency Notes](#performance-and-concurrency-notes)
 - [Target Framework Notes](#target-framework-notes)
 - [Related Namespaces](#related-namespaces)
@@ -64,6 +65,8 @@ If you are unsure where to start, jump to the feature group that matches your us
   `DeepCloner`, `DeepComparer`.
 - Text and encoding helpers:
   `PatternExtractor`, `Utf8Converter`, `Utf8Format`, `EncodableStringWriter`, `ReadOnlyMemoryStream`.
+- Binary encoding and file helpers:
+  `Crc32`, `Crc32C`, `LittleEndian`, `VarUInt`, `AtomicFile`, `FileRetry`, `DiskSpace`.
 - Workflow/testing helpers:
   `UndoRedo`, `TestHelper`.
 
@@ -126,9 +129,17 @@ If you are unsure where to start, jump to the feature group that matches your us
 - `EncodableStringWriter`: `StringWriter` with explicit encoding exposure.
 - `RandomGenerator`: Thread-local pseudo-random plus optional crypto-random helpers.
 
+### Binary Encoding and Checksums
+
+- `Crc32`, `Crc32C`: Allocation-free CRC-32 (zip/gzip) and CRC-32C (Castagnoli, hardware-accelerated on .NET 6+) checksums, incremental.
+- `LittleEndian`: Reads and writes unsigned integers of 1-8 bytes in little-endian order on any platform.
+- `VarUInt`: Variable-length unsigned integers (LEB128), 1 byte for values below 128.
+
 ### Files
 
 - `AtomicFile`: Creates or replaces files atomically (temp file, optional flush to disk, rename).
+- `FileRetry`: Retries file operations that fail because another process briefly holds the file (Windows).
+- `DiskSpace`: Free space of the volume holding a path, including network shares and mounted folders.
 
 ### Workflow and Test Helpers
 
@@ -146,6 +157,7 @@ If you are unsure where to start, jump to the feature group that matches your us
   `ArgsHelper(string argsString, char bullet = '-', char assignment = '=')`
   `bullet` controls key prefix (`-x`, `/x`), `assignment` controls key/value separator (`=`, `:`).
 - Key APIs: `TryGetFirstByKey<T>`, `GetAllByKey`, `GetAllAfterKey`, `TryGetByIndex<T>`, `HasKey`.
+- String parsing: whitespace separates arguments; single or double quotes group text (`-path="C:\My Files"\sub` is one argument, quotes are removed); `\"` inside quotes is a literal quote.
 
 ```csharp
 var args = new ArgsHelper("/mode:fast /retry:3 input.txt", bullet: '/', assignment: ':');
@@ -180,6 +192,20 @@ AtomicFile.Write("export.csv", stream => WriteRows(stream), flushToDisk: false);
 
 ```csharp
 using var stream = FileRetry.Run(() => new FileStream(path, FileMode.Open, FileAccess.ReadWrite));
+```
+
+### DiskSpace
+
+- Purpose: Query the free bytes available to the current user on the volume holding a file or folder path.
+- Benefit vs usual approach: `DriveInfo` on Windows supports neither network shares (UNC paths) nor mounted folders; `DiskSpace` does, respects disk quotas and resolves paths that don't exist yet to their nearest existing parent folder.
+- Limits: Returns false (and 0 bytes) instead of throwing if the space can't be determined (invalid path, unavailable share, missing permissions, unsupported platform).
+- Key APIs: `TryGetAvailableFreeSpace(path, out bytes)`.
+
+```csharp
+if (DiskSpace.TryGetAvailableFreeSpace("logs/archive", out long freeBytes) && freeBytes < 100 * 1024 * 1024)
+{
+    // less than 100 MB left: clean up before writing
+}
 ```
 
 ### Box<T> and IBox
@@ -262,7 +288,7 @@ values.TryCastAllElementsToList<string>(out var list);
   `GetCommonBaseType(Type type1, Type type2)`.
 - Behavior notes:
   For `GetCommonType`, if all elements share one concrete type, that exact type is returned.
-  If types differ, the helper prefers the closest common base type or the most specific common interface.
+  If types differ, the helper prefers the closest common base class; the most specific common interface is used only when it is not already implemented by that base class (or when there is no common base class besides `object`/`ValueType`/`Enum`). Example: `ArgumentException` + `InvalidOperationException` → `SystemException`, `int` + `long` → a shared interface (which one among incomparable candidates is unspecified).
   If no meaningful shared type exists, it falls back to `typeof(object)`.
   For `GetCommonBaseType`, the same logic is applied to exactly two `Type` values.
 
@@ -275,7 +301,7 @@ Type common = CommonTypeFinder.GetCommonType(values);
 ```csharp
 IEnumerable values = new object[] { new ArgumentException(), new InvalidOperationException() };
 Type common = CommonTypeFinder.GetCommonType(values);
-// common == typeof(Exception)
+// common == typeof(SystemException)
 ```
 
 ```csharp
@@ -290,7 +316,7 @@ Type common = CommonTypeFinder.GetCommonBaseType(typeof(List<int>), typeof(HashS
 ```
 
 ```csharp
-IEnumerable values = new object[] { 1, "two", DateTime.UtcNow };
+IEnumerable values = new object[] { 1, "two", new List<int>() };
 Type common = CommonTypeFinder.GetCommonType(values);
 // common == typeof(object)
 ```
@@ -322,6 +348,23 @@ await ConsoleHelper.UseLockedAsync(
   backGroundColor: ConsoleColor.DarkBlue);
 ```
 
+### Crc32 and Crc32C
+
+- Purpose: Checksums to detect corrupted or truncated data: `Crc32` is the IEEE variant used by zip, gzip and PNG, `Crc32C` the Castagnoli variant used by iSCSI, ext4 and RocksDB.
+- Benefit vs usual approach: No allocation and no extra package (`System.IO.Hashing` is a separate NuGet package); `Crc32C` uses the CPU's CRC instructions on .NET 6+ (`IsHardwareAccelerated`) and a fast table-based implementation otherwise, with identical results.
+- Main options: pass a previous result as `crc` to continue a checksum over several buffers.
+- Key APIs: `Compute(data)`, `Compute(data, offset, count, crc = 0)`, `Crc32C.IsHardwareAccelerated`.
+
+```csharp
+byte[] data = Encoding.ASCII.GetBytes("123456789");
+uint crc = Crc32.Compute(data);   // 0xCBF43926
+uint crcC = Crc32C.Compute(data); // 0xE3069283
+
+// Incremental: the same result over two parts.
+uint part = Crc32C.Compute(data, 0, 4);
+uint whole = Crc32C.Compute(data, 4, 5, part); // == crcC
+```
+
 ### DeepCloner, Settings, and Clone Policies
 
 - Purpose: `DeepCloner` performs deep cloning for arbitrary object graphs (classes, structs, arrays, collections, dictionaries, shared references, cyclic references); `DeepCloner.Settings` plus policy enums (`DelegateCloneHandling`, `TaskCloneHandling`) define behavior for edge cases.
@@ -335,6 +378,7 @@ await ConsoleHelper.UseLockedAsync(
   `TryClone<T>(..., DelegateCloneHandling delegateHandling, TaskCloneHandling taskHandling)`
   `Settings(DelegateCloneHandling delegateHandling, TaskCloneHandling taskHandling)`
   `WithDelegateHandling(...)`, `WithTaskHandling(...)`, `Settings.Default`.
+- Behavior: values are cloned by their runtime type. Mutable collections are refilled via `Add`; read-only or fixed-size collections (e.g. `ReadOnlyCollection<T>`, `ReadOnlyDictionary<K,V>`) are cloned field-wise. A plain `object` instance (e.g. a lock field) becomes a new `object`.
 
 ```csharp
 // Deeply nested graph with collections + shared references.
@@ -413,8 +457,9 @@ bool ok = DeepCloner.TryClone(
 - Benefit vs usual approach: Removes large amounts of custom equality code and catches nested differences automatically.
 - Main options:
   `AreEqual<T>(T x, T y, bool strictTypeCheck = true)`.
-  `strictTypeCheck` toggles strict type equality vs assignable shape comparisons.
+  `strictTypeCheck: true` requires the same runtime type; `false` compares only the fields declared on `T` if the top-level runtime types differ.
 - Key APIs: `EqualsDeep<T>(this T x, T y)` extension shortcut.
+- Behavior: values typed as `object`, an interface or a base class (fields, collection elements) are compared by their runtime type; nested values with different runtime types are unequal. Lists and arrays are compared in order, dictionaries order-independently, other enumerables in enumeration order. Cycles are detected.
 
 ```csharp
 bool same = DeepComparer.AreEqual(new[] { 1, 2 }, new[] { 1, 2 });
@@ -478,8 +523,10 @@ writer.Write("payload");
 - Benefit vs usual approach: Consolidates enum parsing/flag logic and avoids repeated conversion code.
 - Performance emphasis: Generic static caches are initialized once per enum type, enabling fast repeated parse/convert operations.
 - Main options:
-  `EnumHelper<T>`: `ToName`, `ToInt`, `TryFromString`, `TryFromInt`, `Compare`, `IsFlagSet`.
-  `EnumHelper`: `ToName<T>`, `ToInt<T>`, `TryFromString<T>`, `TryFromInt<T>`, `IsFlagSet<T>`.
+  `EnumHelper<T>`: `ToName`, `ToUtf8Name`, `ToInt`, `TryFromString`, `TryFromUtf8Name`, `TryFromInt`, `Compare`, `IsFlagSet`.
+  `EnumHelper`: the same operations as generic methods (except `Compare`).
+- Supported underlying types: `int`, `short`, `ushort`, `byte`, `sbyte`; others throw `NotSupportedException`.
+- Values without a defined name (flag combinations, out-of-range values) return `Enum.ToString()` (e.g. `"A, C"`, `"42"`), which allocates; `TryFromInt` returns false for them.
 
 ```csharp
 string name = EnumHelper<DayOfWeek>.ToName(DayOfWeek.Friday);
@@ -521,6 +568,20 @@ lazy.Obj.Add(1);
 ```csharp
 LazyValue<List<int>> lazy = default;
 int count = lazy.Obj.Count;
+```
+
+### LittleEndian
+
+- Purpose: Read and write unsigned integers of 1 to 8 bytes in little-endian byte order, independent of the platform's endianness (e.g. for file formats and network protocols).
+- Benefit vs usual approach: `BinaryPrimitives` needs spans (an extra package on netstandard2.0) and has no odd sizes like 3, 5, 6 or 7 bytes; `LittleEndian` works on byte arrays on all targets and accesses whole machine words on little-endian platforms.
+- Main options: `size` (1-8) for `Write`/`Read`; writes never touch bytes outside the requested range.
+- Key APIs: `Write(buffer, offset, value, size)`, `Read(buffer, offset, size)`, `WriteUInt16/32/64`, `ReadUInt16/32/64`.
+
+```csharp
+var buffer = new byte[8];
+LittleEndian.WriteUInt32(buffer, 0, 0x04030201); // bytes 01 02 03 04
+LittleEndian.Write(buffer, 4, 0x070605, size: 3); // bytes 05 06 07
+ulong value = LittleEndian.Read(buffer, 4, size: 3); // 0x070605
 ```
 
 ### PatternExtractor
@@ -571,6 +632,10 @@ var pool = new Pool<byte[]>(
   `crypto` flag on several APIs (`Int32`, `Int64`, `Double`, `GUID`, `Bytes`, `String`) for cryptographic RNG.
   Range overloads for integer/float/double methods.
 - Key APIs: `Reset(seed)`, `Bool(probability)`, `Int32/Int64`, `Double/Float`, `GUID`, `Bytes`, `String`.
+- Behavior notes:
+  Range overloads include the upper bound; `max` is clamped to `MaxValue - 1` of the type.
+  `Reset(seed)` only affects the calling thread's pseudo-random generator; crypto calls and `GUID(crypto: false)` (`Guid.NewGuid`) are not reproducible.
+  `String(length, crypto, allowedChars)` picks unbiased characters from any set of 1 to 65536 characters (default: ASCII letters and digits).
 
 ```csharp
 RandomGenerator.Reset(1234);
@@ -723,7 +788,8 @@ bool ok = ((Func<int>)(() => int.Parse("42"))).Try(out int result);
 ```
 
 ```csharp
-var (success, value, ex) = await (async () => await Task.FromResult(42)).TryAsyncWithException();
+Func<Task<int>> loadAsync = async () => await Task.FromResult(42);
+var (success, value, ex) = await loadAsync.TryAsyncWithException();
 ```
 
 ### TypeNameHelper
@@ -872,13 +938,29 @@ bool valid = Utf8Format.TryReadUtcTimestamp(buffer, 0, out DateTime timestamp);
 - Key lifecycle rule: call `UnwrapAndDispose()` exactly once per wrapped instance.
 
 ```csharp
-IValueWrapper wrapper = ValueWrapper<int>.Wrap(7);
-Type wrappedType = wrapper.WrappedType;
+var wrapped = ValueWrapper<int>.Wrap(7);
+IValueWrapper wrapper = wrapped;          // non-generic view, e.g. after receiving it as object
+Type wrappedType = wrapper.WrappedType;   // typeof(int)
+wrapped.UnwrapAndDispose();               // return the wrapper to the pool
 ```
 
 ```csharp
 var wrapped = ValueWrapper<int>.Wrap(42);
 int value = wrapped.UnwrapAndDispose();
+```
+
+### VarUInt
+
+- Purpose: Variable-length encoding of unsigned integers (unsigned LEB128, as in protobuf varints): 7 bits per byte, values below 128 take one byte, a `uint` at most 5 and a `ulong` at most 10 bytes.
+- Benefit vs usual approach: Compact length prefixes and counters without a serialization framework; `BinaryWriter.Write7BitEncodedInt` needs a stream and is not public on netstandard2.0.
+- Main options: `TryRead` reads at most `count` bytes and returns the number of bytes read, 0 if the data ends before the value is complete (read more and retry), or -1 for an invalid encoding.
+- Key APIs: `GetSize(value)`, `Write(buffer, offset, value)`, `TryRead(buffer, offset, count, out value)`, `MaxSize`, `MaxSize32`.
+
+```csharp
+var buffer = new byte[VarUInt.MaxSize];
+int written = VarUInt.Write(buffer, 0, 300); // 2 bytes: AC 02
+int read = VarUInt.TryRead(buffer, 0, written, out ulong value); // read == 2, value == 300
+int incomplete = VarUInt.TryRead(buffer, 0, 1, out _); // 0: more data needed
 ```
 
 ## Common Patterns and Examples
@@ -1054,6 +1136,21 @@ Console.WriteLine($"After scope: {left}");
 // Inside scope: True
 // After scope: True
 ```
+
+## Pitfalls
+
+- **`ValueWrapper<T>` is single-use.** Call `UnwrapAndDispose()` exactly once; the wrapper returns to a shared pool and is reused by others.
+- **Return pooled bytes only once.** `Utf8Converter.ReturnBytesToPool` clears the segment so it can't be returned twice by accident; don't keep copies of the segment.
+- **`SlicedBuffer<T>` reclaims only the newest slices.** Freeing slices out of order keeps the space until `Reset()` or a new buffer is used.
+- **`Pool<T>` doesn't reset on `Take`.** The reset action runs on `Return`; objects created by the factory are not reset.
+- **`LazyUnsafeValue<T>` and pools with `threadSafe: false` are not thread-safe.** Use them only with external synchronization or from one thread.
+- **`RandomGenerator` is predictable without `crypto: true`.** Use the crypto variants for tokens, keys and anything security related; `Reset(seed)` only affects the calling thread.
+- **The UTF-8 decoders don't validate.** Invalid byte sequences are decoded without error instead of being replaced by U+FFFD; validate untrusted input separately if that matters.
+- **`UndoRedo`: an undo or redo action that throws is lost.** No inverse action is recorded, so history and state may diverge; let actions handle their own errors.
+- **`PatternExtractor`: an unterminated `{` is a placeholder until the end of the pattern.** It is not reported as an error.
+- **`TestHelper.PrepareTestContext` replaces services and the storage factories.** It is meant for tests only; dispose the context at the end of the test to return borrowed ports.
+- **`DeepCloner` and `DeepComparer` use reflection.** They cache per type, but are meant for tooling and correctness, not for every hot loop.
+- **`ArgsHelper`: values starting with the bullet are keys.** `-offset -5` yields the keys `offset` and `5`; use the assignment form `-offset=-5`.
 
 ## Performance and Concurrency Notes
 

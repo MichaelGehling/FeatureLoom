@@ -40,49 +40,28 @@ public static class CommonTypeFinder
             var lockHandle = cacheLock.LockReadOnly();
             try
             {
-                var enumerator = types.GetEnumerator();
-                if (!enumerator.MoveNext())
-                    return typeof(object);
+                bool nullFound = false;
+                Type commonBaseType = null;
 
-                Type firstType = enumerator.Current;
-                bool nullFound = firstType == null;
-                bool notNullableTypeFound = firstType != null && !firstType.IsNullable();
-                Type commonBaseType = firstType;
-
-                while (enumerator.MoveNext())
+                // The common type is computed from the non-null types only; nulls just make a value type nullable at the end.
+                foreach (var type in types)
                 {
-                    var type = enumerator.Current;
                     if (type == null)
                     {
                         nullFound = true;
-                        if (notNullableTypeFound)
-                        {
-                            if (commonBaseType == null) commonBaseType = type;
-                            commonBaseType = typeof(Nullable<>).MakeGenericType(commonBaseType);
-                            notNullableTypeFound = false; // Reset for next iteration
-                        }
-                        continue;
                     }
-                    if (!type.IsNullable()) notNullableTypeFound = true;
-                    if (nullFound && notNullableTypeFound)
-                    {
-                        if (commonBaseType == null) commonBaseType = type;
-                        commonBaseType = typeof(Nullable<>).MakeGenericType(commonBaseType);
-                        notNullableTypeFound = false; // Reset for next iteration
-                    }
-
-                    if (commonBaseType == null)
+                    else if (commonBaseType == null)
                     {
                         commonBaseType = type;
                     }
                     else
                     {
-                        commonBaseType = GetCommonBaseType(commonBaseType, type, ref lockHandle);                        
+                        commonBaseType = GetCommonBaseType(commonBaseType, type, ref lockHandle);
                         if (commonBaseType == null) return typeof(object);
-                        notNullableTypeFound = !commonBaseType.IsNullable();
                     }
                 }
                 if (commonBaseType == null) return typeof(object);
+                if (nullFound && !commonBaseType.IsNullable()) commonBaseType = typeof(Nullable<>).MakeGenericType(commonBaseType);
                 return commonBaseType;
             }
             finally
@@ -151,30 +130,28 @@ public static class CommonTypeFinder
         var interfaces1 = type1.GetInterfaces();
         var interfaces2 = type2.GetInterfaces();
         var mostDerived = FindMostDerivedCommonInterface(interfaces1, interfaces2);
-        if (mostDerived != null)
-        {
-            lockHandle.UpgradeToWriteMode();
-            typeCache[normalizedKey] = mostDerived;
-            return mostDerived;
-        }
 
-        // Find the closest common base type (excluding object)
-        Type baseType1 = type1;
-        while (baseType1 != null && baseType1 != typeof(object))
+        // Find the closest common base class. object, ValueType and Enum are too general to be useful.
+        Type commonBaseClass = null;
+        for (Type baseType1 = type1.BaseType; baseType1 != null; baseType1 = baseType1.BaseType)
         {
+            if (baseType1 == typeof(object) || baseType1 == typeof(ValueType) || baseType1 == typeof(Enum)) break;
             if (baseType1.IsAssignableFrom(type2))
             {
-                lockHandle.UpgradeToWriteMode();
-                typeCache[normalizedKey] = baseType1;
-                return baseType1;
+                commonBaseClass = baseType1;
+                break;
             }
-            baseType1 = baseType1.BaseType;
         }
 
-        // No common base type found, cache the result as null
+        // A common base class that implements the common interface is more specific than the interface.
+        // If both are unrelated, the interface is preferred.
+        Type result = commonBaseClass != null && (mostDerived == null || mostDerived.IsAssignableFrom(commonBaseClass))
+            ? commonBaseClass
+            : mostDerived;
+
         lockHandle.UpgradeToWriteMode();
-        typeCache[normalizedKey] = null;
-        return null;
+        typeCache[normalizedKey] = result;
+        return result;
     }
 
     /// <summary>

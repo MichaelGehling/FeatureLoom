@@ -148,13 +148,18 @@ public static class ConsoleHelper
         {
             var oldBgColor = Console.BackgroundColor;
             var oldFgColor = Console.ForegroundColor;
-            if (backGroundColor.HasValue) Console.BackgroundColor = backGroundColor.Value;
-            if (foreGroundColor.HasValue) Console.ForegroundColor = foreGroundColor.Value;
+            try
+            {
+                if (backGroundColor.HasValue) Console.BackgroundColor = backGroundColor.Value;
+                if (foreGroundColor.HasValue) Console.ForegroundColor = foreGroundColor.Value;
 
-            consoleAction();
-
-            Console.BackgroundColor = oldBgColor;
-            Console.ForegroundColor = oldFgColor;
+                consoleAction();
+            }
+            finally
+            {
+                Console.BackgroundColor = oldBgColor;
+                Console.ForegroundColor = oldFgColor;
+            }
         }
     }
 
@@ -165,13 +170,18 @@ public static class ConsoleHelper
         {
             var oldBgColor = Console.BackgroundColor;
             var oldFgColor = Console.ForegroundColor;
-            if (backGroundColor.HasValue) Console.BackgroundColor = backGroundColor.Value;
-            if (foreGroundColor.HasValue) Console.ForegroundColor = foreGroundColor.Value;
+            try
+            {
+                if (backGroundColor.HasValue) Console.BackgroundColor = backGroundColor.Value;
+                if (foreGroundColor.HasValue) Console.ForegroundColor = foreGroundColor.Value;
 
-            consoleAction();
-
-            Console.BackgroundColor = oldBgColor;
-            Console.ForegroundColor = oldFgColor;
+                consoleAction();
+            }
+            finally
+            {
+                Console.BackgroundColor = oldBgColor;
+                Console.ForegroundColor = oldFgColor;
+            }
         }
     }
 
@@ -182,13 +192,18 @@ public static class ConsoleHelper
         {
             var oldBgColor = Console.BackgroundColor;
             var oldFgColor = Console.ForegroundColor;
-            if (backGroundColor.HasValue) Console.BackgroundColor = backGroundColor.Value;
-            if (foreGroundColor.HasValue) Console.ForegroundColor = foreGroundColor.Value;
+            try
+            {
+                if (backGroundColor.HasValue) Console.BackgroundColor = backGroundColor.Value;
+                if (foreGroundColor.HasValue) Console.ForegroundColor = foreGroundColor.Value;
 
-            await consoleAction();
-
-            Console.BackgroundColor = oldBgColor;
-            Console.ForegroundColor = oldFgColor;
+                await consoleAction();
+            }
+            finally
+            {
+                Console.BackgroundColor = oldBgColor;
+                Console.ForegroundColor = oldFgColor;
+            }
         }
     }
 

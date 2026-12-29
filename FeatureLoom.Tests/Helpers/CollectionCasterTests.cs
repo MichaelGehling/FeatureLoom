@@ -70,6 +70,55 @@ public class CollectionCasterTests
     }
 
     [Fact]
+    public void TryCastAllElements_NullInput_ReturnsFalse()
+    {
+        IEnumerable input = null;
+        Assert.False(input.TryCastAllElementsToArray<int>(out var array));
+        Assert.Null(array);
+        Assert.False(input.TryCastAllElementsToList<int>(out var list));
+        Assert.Null(list);
+        Assert.False(input.TryCastAllElementsToArray(typeof(int), out Array _));
+        Assert.False(input.TryCastAllElementsToList(typeof(int), out IList _));
+    }
+
+    [Fact]
+    public void TryCastAllElements_NonGenericEmptyInput_ReturnsFalse()
+    {
+        IEnumerable input = new object[0];
+        Assert.False(input.TryCastAllElementsToArray(typeof(int), out Array _));
+        Assert.False(input.TryCastAllElementsToList(typeof(int), out IList _));
+    }
+
+    [Fact]
+    public void TryCastAllElements_NonGenericRepeatedTargetType_UsesCachedCaster()
+    {
+        var caster = new CollectionCaster();
+        for (int i = 0; i < 2; i++)
+        {
+            Assert.True(caster.TryCastAllElementsToList(new object[] { "a", "b" }, typeof(string), out IList list));
+            Assert.Equal(new List<string> { "a", "b" }, list);
+            Assert.True(caster.TryCastAllElementsToArray(new object[] { 1, 2 }, typeof(int), out Array array));
+            Assert.Equal(new[] { 1, 2 }, array);
+        }
+
+        Assert.True(caster.TryCastAllElementsToList(new object[] { 1 }, typeof(int), out IList intList));
+        Assert.IsType<List<int>>(intList);
+        Assert.False(caster.TryCastAllElementsToList(new object[] { 1, "x" }, typeof(int), out IList _));
+        Assert.True(caster.TryCastAllElementsToList(new object[] { 1, "x" }, typeof(object), out IList objectList, skipCheck: true));
+        Assert.Equal(2, objectList.Count);
+    }
+
+    [Fact]
+    public void CastToCommonTypeArray_NonArrayInputOfUnrelatedTypes_ReturnsObjectArray()
+    {
+        var input = new List<object> { new A(), new B() };
+        var array = input.CastToCommonTypeArray(out var commonType);
+        Assert.Equal(typeof(object), commonType);
+        Assert.IsType<object[]>(array);
+        Assert.Equal(2, array.Length);
+    }
+
+    [Fact]
     public void CastToCommonTypeArray_ReturnsTypedArray()
     {
         IEnumerable input = new object[] { 1, 2, 3 };

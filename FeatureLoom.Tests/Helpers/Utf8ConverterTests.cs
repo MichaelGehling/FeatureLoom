@@ -172,17 +172,26 @@ namespace FeatureLoom.Helpers
         }
 
         [Fact]
-        public void DecodeUtf8_HighSurrogateWithInvalidLow_HandlesGracefully()
+        public void DecodeUtf8_HighSurrogateFollowedByNonLowSurrogateEscape_DecodesBoth()
         {
-            // Arrange - high surrogate followed by invalid low surrogate
+            // The second escape is valid but no low surrogate: it must still be decoded and not be kept as literal text.
             var input = "Invalid surrogate pair: \\uD83D\\u1234";
             var bytes = new ByteSegment(Encoding.UTF8.GetBytes(input));
 
-            // Act
             var result = bytes.DecodeUtf8ToString();
 
-            // Assert
-            Assert.Equal("Invalid surrogate pair: \uD83D\\u1234", result);
+            Assert.Equal("Invalid surrogate pair: \uD83D\u1234", result);
+        }
+
+        [Fact]
+        public void DecodeUtf8_HighSurrogateFollowedByInvalidEscape_KeepsInvalidEscapeLiteral()
+        {
+            var input = "x\\uD83D\\uZZZZy";
+            var bytes = new ByteSegment(Encoding.UTF8.GetBytes(input));
+
+            var result = bytes.DecodeUtf8ToString();
+
+            Assert.Equal("x\uD83D\\uZZZZy", result);
         }
 
         #endregion
@@ -378,6 +387,102 @@ namespace FeatureLoom.Helpers
             // Basic verification that the result contains expected content
             Assert.Contains("Line 0:", result);
             Assert.Contains("Line 999:", result);
+        }
+
+        #endregion
+
+        #region EncodeToUtf8
+
+        [Fact]
+        public void EncodeToUtf8_WithMultiByteChars_EncodesAllBytes()
+        {
+            // A slice beyond the slice limit gets its own exactly sized array; before the fix it was sized by char count and GetBytes threw.
+            string text = new string('€', 20) + "aä";
+            var slicedBuffer = new SlicedBuffer<byte>(64);
+
+            var fromString = text.EncodeToUtf8(slicedBuffer);
+            Assert.Equal(Encoding.UTF8.GetBytes(text), fromString.ToArray());
+
+            var fromSegment = new TextSegment("x" + text + "x", 1, text.Length).EncodeToUtf8(slicedBuffer);
+            Assert.Equal(Encoding.UTF8.GetBytes(text), fromSegment.ToArray());
+        }
+
+        #endregion
+
+        #region Decoder Consistency
+
+        // The string decoder has its own span-based implementation on modern targets; all public decoders must agree.
+        [Theory]
+        [InlineData("plain ascii", "plain ascii")]
+        [InlineData("ä, € and \U0001F600 mixed with ascii", "ä, € and \U0001F600 mixed with ascii")]
+        [InlineData("\\\\ \\b \\f \\n \\r \\t \\/ \\\"", "\\ \b \f \n \r \t / \"")]
+        [InlineData("\\u00e4\\u00C4\\u20AC", "äÄ€")]
+        [InlineData("\\uD83D\\uDE00!", "\U0001F600!")]
+        [InlineData("\\u12G4", "\\u12G4")]
+        [InlineData("end \\u12", "end \\u12")]
+        [InlineData("end \\", "end \\")]
+        public void AllDecoders_ProduceTheSameResult(string input, string expected)
+        {
+            AssertAllDecoders(input, expected);
+        }
+
+        [Fact]
+        public void AllDecoders_HandleLoneHighSurrogateEscapes()
+        {
+            // Lone surrogates can't be passed via attribute data, as attribute strings are stored as UTF-8.
+            string high = "\uD83D";
+            AssertAllDecoders("\\uD83D\\u0041", high + "A");
+            AssertAllDecoders("\\uD83D\\uZZZZ", high + "\\uZZZZ");
+            AssertAllDecoders("\\uD83D!", high + "!");
+        }
+
+        private static void AssertAllDecoders(string input, string expected)
+        {
+            var bytes = new ByteSegment(Encoding.UTF8.GetBytes(input));
+
+            Assert.Equal(expected, bytes.DecodeUtf8ToString());
+            Assert.Equal(expected, bytes.DecodeUtf8ToString(new StringBuilder("stale")));
+
+            var sb = new StringBuilder();
+            bytes.DecodeUtf8ToStringBuilder(sb);
+            Assert.Equal(expected, sb.ToString());
+
+            var chars = bytes.DecodeUtf8ToChars(new StringBuilder("stale"), new SlicedBuffer<char>(64));
+            Assert.Equal(expected, new string(chars.Array, chars.Offset, chars.Count));
+        }
+
+        [Fact]
+        public void DecodeUtf8ToString_LongNonAsciiInputAtOffset_DecodesOnlyTheSegment()
+        {
+            // Longer than the stack-decoding limit, so the rented-buffer path is used.
+            string text = new string('ä', 400) + "\\n" + new string('x', 300);
+            byte[] encoded = Encoding.UTF8.GetBytes("##" + text + "##");
+            var bytes = new ByteSegment(encoded, 2, encoded.Length - 4);
+
+            Assert.Equal(new string('ä', 400) + "\n" + new string('x', 300), bytes.DecodeUtf8ToString());
+        }
+
+        [Fact]
+        public void ReturnBytesToPool_ResetsTheSegment()
+        {
+            var bytes = "pooled".EncodeToUtf8();
+
+            Utf8Converter.ReturnBytesToPool(ref bytes);
+
+            Assert.Equal(0, bytes.Count);
+        }
+
+        [Fact]
+        public void Decode_OverlongFourByteSequence_IsDecodedLeniently()
+        {
+            // F0 80 81 81 is an overlong (invalid) encoding of 'A'; the decoders don't validate and yield the code point as a single char.
+            var bytes = new ByteSegment(new byte[] { (byte)'x', 0xF0, 0x80, 0x81, 0x81, (byte)'y' });
+
+            Assert.Equal("xAy", bytes.DecodeUtf8ToString());
+
+            var sb = new StringBuilder();
+            bytes.DecodeUtf8ToStringBuilder(sb);
+            Assert.Equal("xAy", sb.ToString());
         }
 
         #endregion

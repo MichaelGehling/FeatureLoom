@@ -79,6 +79,16 @@ namespace FeatureLoom.Helpers
         }
 
         [Fact]
+        public void GetTypeFromSimplifiedName_ShouldReturnNullForViolatedGenericConstraint()
+        {
+            TypeNameHelper typeNameHelper = new TypeNameHelper();
+
+            // Before the fix, MakeGenericType threw an ArgumentException (Nullable<T> requires a value type).
+            Assert.Null(typeNameHelper.GetTypeFromSimplifiedName("System.Nullable<System.String>"));
+            Assert.Equal(typeof(int?), typeNameHelper.GetTypeFromSimplifiedName("System.Nullable<System.Int32>"));
+        }
+
+        [Fact]
         public void MethodsShouldBeThreadSafe()
         {
             TypeNameHelper typeNameHelper = new TypeNameHelper();
@@ -104,6 +114,46 @@ namespace FeatureLoom.Helpers
             }
 
             System.Threading.Tasks.Task.WaitAll(tasks.ToArray());
+        }
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public void AllNameFormats_RoundTrip(bool threadSafe)
+        {
+            var typeNameHelper = new TypeNameHelper(threadSafe);
+            var types = new[] { typeof(int), typeof(List<string>[]), typeof(int[,]), typeof(int[][]), typeof(Dictionary<string, TypeNameHelperTests>) };
+
+            foreach (var type in types)
+            {
+                string simplified = typeNameHelper.GetSimplifiedTypeName(type);
+                Assert.Same(simplified, typeNameHelper.GetSimplifiedTypeName(type));
+                Assert.Equal(type, typeNameHelper.GetTypeFromSimplifiedName(simplified));
+                Assert.Equal(type, typeNameHelper.GetTypeFromSimplifiedName(simplified));
+
+                Assert.Equal(type.FullName, typeNameHelper.GetFullTypeName(type));
+
+                // The short assembly qualified name must still be resolvable by the runtime.
+                string assemblyQualified = typeNameHelper.GetAssemblyQualifiedTypeName(type);
+                Assert.Same(assemblyQualified, typeNameHelper.GetAssemblyQualifiedTypeName(type));
+                Assert.Equal(type, Type.GetType(assemblyQualified));
+            }
+
+            string coreLib = typeof(int).Assembly.GetName().Name;
+            Assert.Equal("System.Int32[,], " + coreLib, typeNameHelper.GetAssemblyQualifiedTypeName(typeof(int[,])));
+            Assert.Null(typeNameHelper.GetFullTypeName(null));
+            Assert.Null(typeNameHelper.GetAssemblyQualifiedTypeName(null));
+        }
+
+        [Fact]
+        public void GetTypeFromSimplifiedName_WithUnloadableSupplementaryAssembly_LogsErrorAndReturnsNull()
+        {
+            using var testContext = TestHelper.PrepareTestContext();
+            var typeNameHelper = new TypeNameHelper();
+            typeNameHelper.SupplementaryAssemblies.Add(System.IO.Path.Combine(System.IO.Path.GetTempPath(), "FeatureLoom.DoesNotExist.dll"));
+
+            Assert.Null(typeNameHelper.GetTypeFromSimplifiedName("Some.Unknown.Type"));
+            Assert.True(TestHelper.HasAnyLogError());
         }
     }
 }

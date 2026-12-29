@@ -239,5 +239,21 @@ namespace FeatureLoom.MessageFlow
             await waitTask;
             Assert.True(waitTask.IsCompleted);
         }
+
+        [Fact]
+        public async Task InMemoryLogExposesTypeStorageAndSignalsNewMessages()
+        {
+            using var testContext = FeatureLoom.Helpers.TestHelper.PrepareTestContext();
+            var log = new MessageLog<int>(4);
+            Assert.Equal(typeof(int), log.ConsumedMessageType);
+            Assert.Null(log.Storage);
+
+            var waitingTask = log.WaitHandle.WaitingTask;
+            Assert.False(waitingTask.IsCompleted);
+            log.AddRange(new[] { 1, 2 });
+
+            Assert.Same(waitingTask, await Task.WhenAny(waitingTask, Task.Delay(TimeSpan.FromSeconds(5))));
+            Assert.Equal(new[] { 1, 2 }, log.GetAllAvailable(0, out _, out _));
+        }
     }
 }

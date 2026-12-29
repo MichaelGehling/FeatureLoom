@@ -27,10 +27,12 @@ public class CollectionCaster
 
     /// <summary>
     /// Attempts to cast an <see cref="IEnumerable"/> to a strongly-typed array of <typeparamref name="T"/>.
+    /// Returns false for null input; an empty input results in an empty array.
     /// </summary>
     public bool TryCastAllElementsToArray<T>(IEnumerable objects, out T[] typedArray, bool skipCheck = false)
     {
         typedArray = null;
+        if (objects == null) return false;
         Type targetType = typeof(T);
         if (!skipCheck && !CheckIfAllAreAssignable(targetType, objects)) return false;
         typedArray = objects.Cast<T>().ToArray();
@@ -39,6 +41,7 @@ public class CollectionCaster
 
     /// <summary>
     /// Attempts to cast an <see cref="IEnumerable"/> to a strongly-typed array of the specified element type.
+    /// Returns false for null or empty input.
     /// </summary>
     public bool TryCastAllElementsToArray(IEnumerable objects, Type targetType, out Array typedArray, bool skipCheck = false)
     {
@@ -69,10 +72,12 @@ public class CollectionCaster
 
     /// <summary>
     /// Attempts to cast an <see cref="IEnumerable"/> to a strongly-typed list of <typeparamref name="T"/>.
+    /// Returns false for null input; an empty input results in an empty list.
     /// </summary>
     public bool TryCastAllElementsToList<T>(IEnumerable objects, out List<T> typedList, bool skipCheck = false)
     {
         typedList = null;
+        if (objects == null) return false;
         Type targetType = typeof(T);
         if (!skipCheck && !CheckIfAllAreAssignable(targetType, objects)) return false;
         typedList = objects.Cast<T>().ToList();
@@ -81,6 +86,7 @@ public class CollectionCaster
 
     /// <summary>
     /// Attempts to cast an <see cref="IEnumerable"/> to a strongly-typed list of the specified element type.
+    /// Returns false for null or empty input.
     /// </summary>
     public bool TryCastAllElementsToList(IEnumerable objects, Type targetType, out IList typedList, bool skipCheck = false)
     {

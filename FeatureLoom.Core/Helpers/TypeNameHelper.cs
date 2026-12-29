@@ -11,10 +11,22 @@ using System.Runtime.CompilerServices;
 
 namespace FeatureLoom.Helpers
 {
+    /// <summary>
+    /// Converts types to simplified, assembly-independent names (e.g. <c>System.Collections.Generic.List&lt;System.String&gt;</c>)
+    /// and resolves such names back to types. Results are cached in both directions.
+    /// </summary>
     public class TypeNameHelper
     {
+        /// <summary>
+        /// A shared, thread-safe instance.
+        /// </summary>
         public static TypeNameHelper Shared { get; } = new TypeNameHelper();
 
+        /// <summary>
+        /// File paths of assemblies that are loaded (via <see cref="Assembly.LoadFrom(string)"/>) when a type name can't be
+        /// resolved from the currently loaded assemblies. Only add trusted paths, because loading executes the assembly's code.
+        /// The list itself is not synchronized; configure it before resolving types concurrently.
+        /// </summary>
         public List<string> SupplementaryAssemblies { get; } = new List<string>();
         readonly private Dictionary<Assembly, Box<int>> checkedAssemblies = new();
 
@@ -25,7 +37,10 @@ namespace FeatureLoom.Helpers
         readonly private Dictionary<string, Type> nameToType = new Dictionary<string, Type>();
         readonly private FeatureLock nameToTypeLock = null;
 
-        
+        /// <summary>
+        /// Creates a new instance with its own caches.
+        /// </summary>
+        /// <param name="threadSafe">If true, cache access is synchronized; use false only if the instance is used by a single thread.</param>
         public TypeNameHelper(bool threadSafe)
         {
             if (threadSafe)
@@ -34,8 +49,10 @@ namespace FeatureLoom.Helpers
                 nameToTypeLock = new();
             }
         }
-        
 
+        /// <summary>
+        /// Creates a new thread-safe instance with its own caches.
+        /// </summary>
         public TypeNameHelper()
         {
             typeToNameLock = new();
@@ -192,13 +209,12 @@ namespace FeatureLoom.Helpers
                 var genericTypeDef = GetTypeFromAssemblies(genericTypeDefName, AppDomain.CurrentDomain.GetAssemblies().OrderByDescending(ass => checkedAssemblies.TryGetValue(ass, out var count) ? count.value : 0));
                 if (genericTypeDef == null) genericTypeDef = LoadAndGetTypeFromSupplementaryAssemblies(genericTypeDefName);
                 
+                type = null;
                 if (genericTypeDef != null)
                 {
-                    type = genericTypeDef.MakeGenericType(genericTypeArgs);
-                }
-                else
-                {
-                    type = null;
+                    // Type arguments that violate the generic constraints (e.g. Nullable<String>) make the name invalid.
+                    try { type = genericTypeDef.MakeGenericType(genericTypeArgs); }
+                    catch (ArgumentException) { }
                 }
             }
             else
@@ -211,7 +227,8 @@ namespace FeatureLoom.Helpers
             if (type == null)
             {
                 // Could not find type as Simplified, try normal type naming
-                type = Type.GetType(typeName, false, true);
+                try { type = Type.GetType(typeName, false, true); }
+                catch (Exception) { type = null; }
             }
 
             if (type != null) nameToType[typeName] = type;

@@ -124,4 +124,63 @@ public class CommonTypeFinderTests
         var list = new object[] { "a", "b", new object() };
         Assert.Equal(typeof(object), CommonTypeFinder.GetCommonType(list));
     }
+
+    [Theory]
+    [InlineData(1, null, 2L)]
+    [InlineData(null, 1, 2L)]
+    [InlineData(1, 2L, null)]
+    public void HandlesNullAndDifferentValueTypes(object a, object b, object c)
+    {
+        // Before the fix, a null between two value types wrapped int? into Nullable<> again and threw.
+        Type commonType = CommonTypeFinder.GetCommonType(new object[] { a, b, c });
+
+        Assert.True(commonType.IsAssignableFrom(typeof(int)));
+        Assert.True(commonType.IsAssignableFrom(typeof(long)));
+        Assert.False(commonType.IsValueType);
+    }
+
+    [Fact]
+    public void HandlesNullBeforeSameValueTypes()
+    {
+        var list = new object[] { null, 1, 2 };
+        Assert.Equal(typeof(int?), CommonTypeFinder.GetCommonType(list));
+    }
+
+    class BaseWithInterface : IBase { }
+    class X : BaseWithInterface { }
+    class Y : BaseWithInterface { }
+    class Plain { }
+    class P : Plain, IDisposable { public void Dispose() { } }
+    class Q : Plain, IDisposable { public void Dispose() { } }
+    class PlainChild1 : Plain { }
+    class PlainChild2 : Plain { }
+
+    [Fact]
+    public void PrefersCommonBaseClassThatImplementsTheCommonInterface()
+    {
+        Assert.Equal(typeof(BaseWithInterface), CommonTypeFinder.GetCommonType(new object[] { new X(), new Y() }));
+        Assert.Equal(typeof(SystemException), CommonTypeFinder.GetCommonType(new object[] { new ArgumentException(), new InvalidOperationException() }));
+    }
+
+    [Fact]
+    public void PrefersInterfaceIfUnrelatedToTheCommonBaseClass()
+    {
+        Assert.Equal(typeof(IDisposable), CommonTypeFinder.GetCommonType(new object[] { new P(), new Q() }));
+    }
+
+    [Fact]
+    public void ReturnsCommonBaseClassWithoutInterfaces()
+    {
+        Assert.Equal(typeof(Plain), CommonTypeFinder.GetCommonType(new object[] { new PlainChild1(), new PlainChild2(), new PlainChild1() }));
+    }
+
+    [Fact]
+    public void GetCommonBaseType_ForTwoTypes()
+    {
+        Assert.Equal(typeof(BaseWithInterface), CommonTypeFinder.GetCommonBaseType(typeof(X), typeof(Y)));
+        Assert.Equal(typeof(IBase), CommonTypeFinder.GetCommonBaseType(typeof(A), typeof(IBase)));
+        Assert.Equal(typeof(object), CommonTypeFinder.GetCommonBaseType(typeof(A), typeof(F)));
+        // Cached result, symmetric
+        Assert.Equal(typeof(object), CommonTypeFinder.GetCommonBaseType(typeof(F), typeof(A)));
+    }
 }

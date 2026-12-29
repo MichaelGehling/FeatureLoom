@@ -6,6 +6,17 @@ using Xunit;
 
 namespace FeatureLoom.Helpers;
 
+/// <summary>
+/// Tests that redirect the global <see cref="Console"/> streams must run in this collection,
+/// so no other test writes into or replaces the redirected streams meanwhile.
+/// </summary>
+[CollectionDefinition(Name, DisableParallelization = true)]
+public sealed class ConsoleRedirectionCollection
+{
+    public const string Name = "Console redirection";
+}
+
+[Collection(ConsoleRedirectionCollection.Name)]
 public class ConsoleHelperTests
 {
     [Fact]
@@ -141,9 +152,102 @@ public class ConsoleHelperTests
     }
 
     [Fact]
-    public void CheckHasConsole_ReturnsBool()
+    public void CheckHasConsole_CachesResultUntilReset()
     {
-        bool result = ConsoleHelper.CheckHasConsole();
-        Assert.IsType<bool>(result);
+        bool result = ConsoleHelper.CheckHasConsole(resetCachedResult: true);
+        Assert.Equal(result, ConsoleHelper.CheckHasConsole());
+        Assert.Equal(result, ConsoleHelper.CheckHasConsole(resetCachedResult: true));
+    }
+
+    [Fact]
+    public async Task ColoredWriteLineOverloads_WriteToTheRightStream()
+    {
+        var outWriter = new StringWriter();
+        var errWriter = new StringWriter();
+        var originalOut = Console.Out;
+        var originalErr = Console.Error;
+        Console.SetOut(outWriter);
+        Console.SetError(errWriter);
+
+        try
+        {
+            ConsoleHelper.WriteLine("out sync", ConsoleColor.Yellow);
+            await ConsoleHelper.WriteLineAsync("out async", ConsoleColor.Yellow, ConsoleColor.Black);
+            ConsoleHelper.WriteLineToError("err sync", ConsoleColor.Red);
+            await ConsoleHelper.WriteLineToErrorAsync("err async", null, ConsoleColor.Black);
+            await ConsoleHelper.UseLockedAsync(() => Console.Out.WriteLine("out action"), ConsoleColor.Cyan);
+        }
+        finally
+        {
+            Console.SetOut(originalOut);
+            Console.SetError(originalErr);
+        }
+
+        string expectedOut = "out sync" + Environment.NewLine + "out async" + Environment.NewLine + "out action" + Environment.NewLine;
+        string expectedErr = "err sync" + Environment.NewLine + "err async" + Environment.NewLine;
+        Assert.Equal(expectedOut, outWriter.ToString());
+        Assert.Equal(expectedErr, errWriter.ToString());
+    }
+
+    [Fact]
+    public async Task UseLocked_SerializesConcurrentActions()
+    {
+        int inside = 0;
+        int maxInside = 0;
+        var tasks = new Task[8];
+        for (int i = 0; i < tasks.Length; i++)
+        {
+            tasks[i] = Task.Run(() => ConsoleHelper.UseLockedAsync(async () =>
+            {
+                int now = System.Threading.Interlocked.Increment(ref inside);
+                if (now > maxInside) maxInside = now;
+                await Task.Delay(1);
+                System.Threading.Interlocked.Decrement(ref inside);
+            }));
+        }
+        await Task.WhenAll(tasks);
+        Assert.Equal(1, maxInside);
+    }
+
+    [Fact]
+    public async Task ClearConsole_DoesNotFailOtherThanForMissingConsole()
+    {
+        // Test hosts usually have no console handle; then Console.Clear throws an IOException, which is passed through.
+        try { ConsoleHelper.ClearConsole(); } catch (IOException) { }
+        try { await ConsoleHelper.ClearConsoleAsync(); } catch (IOException) { }
+    }
+
+    [Fact]
+    public void UseLocked_WithColors_RestoresColorsIfActionThrows()
+    {
+        var oldColor = Console.ForegroundColor;
+        var newColor = oldColor == ConsoleColor.Red ? ConsoleColor.Green : ConsoleColor.Red;
+        ConsoleColor colorInAction = oldColor;
+
+        Assert.Throws<InvalidOperationException>(() => ConsoleHelper.UseLocked(() =>
+        {
+            colorInAction = Console.ForegroundColor;
+            throw new InvalidOperationException();
+        }, newColor));
+
+        // Hosts without a console may ignore color changes; then there is nothing to restore.
+        if (colorInAction == newColor) Assert.Equal(oldColor, Console.ForegroundColor);
+    }
+
+    [Fact]
+    public async Task UseLockedAsync_WithColors_RestoresColorsIfActionThrows()
+    {
+        var oldColor = Console.ForegroundColor;
+        var newColor = oldColor == ConsoleColor.Red ? ConsoleColor.Green : ConsoleColor.Red;
+        ConsoleColor colorInAction = oldColor;
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => ConsoleHelper.UseLockedAsync(async () =>
+        {
+            await Task.Yield();
+            colorInAction = Console.ForegroundColor;
+            throw new InvalidOperationException();
+        }, newColor));
+
+        if (colorInAction == newColor) Assert.Equal(oldColor, Console.ForegroundColor);
     }
 }

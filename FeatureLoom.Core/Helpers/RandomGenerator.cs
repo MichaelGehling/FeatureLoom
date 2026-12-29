@@ -173,7 +173,9 @@ public static class RandomGenerator
         max = max.ClampHigh(long.MaxValue - 1);
         return Rng.NextInt64(min, max + 1);
 #else
+        max = max.ClampHigh(long.MaxValue - 1);
         if (min > max) throw new ArgumentOutOfRangeException(nameof(min), "min must be less than or equal to max");
+        // Unchecked wrap-around yields the correct unsigned distance, also for ranges wider than long.MaxValue.
         ulong range = (ulong)(max - min) + 1UL;
         ulong ulongRand;
         using var _ = eightBytesPool.TakeScoped(out byte[] buf);
@@ -199,8 +201,9 @@ public static class RandomGenerator
         {
             using var _ = eightBytesPool.TakeScoped(out byte[] bytes);
             CryptoRng.GetBytes(bytes);
-            var result = BitConverter.ToDouble(bytes, 0);
-            return result;
+            // The upper 53 random bits scaled to [0, 1); reinterpreting all 64 bits as a double would also yield negative values, NaN and infinity.
+            ulong randomBits = BitConverter.ToUInt64(bytes, 0) >> 11;
+            return randomBits * (1.0 / (1UL << 53));
         }
         else
         {
@@ -297,22 +300,22 @@ public static class RandomGenerator
             CryptoRng.GetBytes(bytes, offset, length);
             return bytes;
         }
-        else if (offset == 0 && length == bytes.Length)
+        else
         {
 #if NETSTANDARD2_0
+            if (offset == 0 && length == bytes.Length)
+            {
+                Rng.NextBytes(bytes);
+                return bytes;
+            }
             byte[] randomBytes = new byte[length];
             Rng.NextBytes(randomBytes);
-            randomBytes.CopyTo(bytes, offset);
+            Array.Copy(randomBytes, 0, bytes, offset, length);
             return bytes;
 #else
             Rng.NextBytes(bytes.AsSpan<byte>(offset, length));
             return bytes;
 #endif
-        }
-        else
-        {
-            Rng.NextBytes(bytes);
-            return bytes;
         }
     }
 
@@ -325,37 +328,41 @@ public static class RandomGenerator
     /// <param name="crypto">If <c>true</c>, uses a cryptographically secure random number generator.</param>
     /// <param name="allowedChars">An optional set of characters to use. If not provided, a default set of alphanumeric characters is used.</param>
     /// <returns>A random string of the specified length composed of characters from the provided or default character set.</returns>
+    /// <exception cref="ArgumentException">Thrown if <paramref name="allowedChars"/> is empty or longer than 65536 characters.</exception>
     public static string String(int length, bool crypto = false, string allowedChars = null)
     {
         if (length <= 0) return string.Empty;
 
         string characterSet = allowedChars ?? DefaultCharacters;
-        int maxValidByteValue = 256 - (256 % characterSet.Length);  // Highest byte value that doesn't introduce bias
+        if (characterSet.Length == 0 || characterSet.Length > 65536) throw new ArgumentException("The set of allowed characters must contain 1 to 65536 characters.", nameof(allowedChars));
+        // One random byte per sample covers up to 256 characters, larger sets need two bytes per sample.
+        int bytesPerSample = characterSet.Length <= 256 ? 1 : 2;
+        int sampleRange = bytesPerSample == 1 ? 256 : 65536;
+        int maxValidSample = sampleRange - (sampleRange % characterSet.Length);  // Highest sample value that doesn't introduce bias
+        // Twice the required samples per round allow skipping biased values without refilling too often.
+        int maxBytes = 2 * bytesPerSample * length;
 #if NETSTANDARD2_0
         char[] chars = new char[length];
-        // Allocate a byte buffer with twice the required length as initial size to allow skipping invalid values
-        byte[] randomBytes = new byte[2 * length];
+        byte[] randomBytes = new byte[maxBytes];
 #else
         char[] chars = ArrayPool<char>.Shared.Rent(length);
-        // Allocate a byte buffer with twice the required length as initial size to allow skipping invalid values
-        byte[] randomBytes = ArrayPool<byte>.Shared.Rent(2 * length);
+        byte[] randomBytes = ArrayPool<byte>.Shared.Rent(maxBytes);
 #endif
         int charsFilled = 0;
-
-        
         int numGeneratedBytes;
 
         while (charsFilled < length)
         {
-            numGeneratedBytes = 2 * (length - charsFilled);
+            numGeneratedBytes = 2 * bytesPerSample * (length - charsFilled);
             Bytes(randomBytes, 0, numGeneratedBytes, crypto);  // Fill the buffer with random bytes
 
-            for (int i = 0; i < numGeneratedBytes && charsFilled < length; i++)
+            for (int i = 0; i < numGeneratedBytes && charsFilled < length; i += bytesPerSample)
             {
-                // Ensure the value is in the calculated limit to avoid a bias, otherwise skip this byte
-                if (randomBytes[i] < maxValidByteValue)
+                int sample = bytesPerSample == 1 ? randomBytes[i] : randomBytes[i] | (randomBytes[i + 1] << 8);
+                // Ensure the value is in the calculated limit to avoid a bias, otherwise skip this sample
+                if (sample < maxValidSample)
                 {
-                    chars[charsFilled] = characterSet[randomBytes[i] % characterSet.Length];
+                    chars[charsFilled] = characterSet[sample % characterSet.Length];
                     charsFilled++;
                 }
             }

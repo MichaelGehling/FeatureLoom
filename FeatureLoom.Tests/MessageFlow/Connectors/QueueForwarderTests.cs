@@ -251,6 +251,24 @@ namespace FeatureLoom.MessageFlow
             }
         }
 
+        [Fact]
+        public void Message_posted_while_idle_worker_exits_is_still_forwarded()
+        {
+            using var testContext = TestHelper.PrepareTestContext();
+
+            // maxIdleMilliseconds: 0 lets the worker exit right after each message, so posts frequently hit the exit window.
+            var fwd = new QueueForwarder(threadLimit: 1, maxIdleMilliseconds: 0, spawnThresholdFactor: 50);
+            var sink = new QueueReceiver<int>();
+            fwd.ConnectTo(sink);
+
+            for (int i = 0; i < 2000; i++)
+            {
+                fwd.Post(i);
+                Assert.True(sink.TryReceive(out int received, 2.Seconds()), $"Message {i} was not forwarded.");
+                Assert.Equal(i, received);
+            }
+        }
+
         private static async Task<bool> SpinUntilAsync(Func<bool> condition, TimeSpan timeout, int delayMs = 10)
         {
             var start = DateTime.UtcNow;
@@ -269,6 +287,42 @@ namespace FeatureLoom.MessageFlow
                 token.ThrowIfCancellationRequested();
                 await Task.Delay(delayMs, token);
             }
+        }
+
+        [Fact]
+        public void ConnectionManagement()
+        {
+            using var testContext = TestHelper.PrepareTestContext();
+
+            var forwarder = new QueueForwarder();
+            Assert.Equal(0, forwarder.CountThreads);
+            MessageFlowTestContracts.AssertConnectionManagement(forwarder);
+        }
+
+        [Theory]
+        [InlineData(0)]
+        [InlineData(1)]
+        [InlineData(2)]
+        public async Task MessagesAreDroppedWhenNotConnectedAndSinkExceptionsAreLogged(int variant)
+        {
+            using var testContext = TestHelper.PrepareTestContext();
+
+            var forwarder = new QueueForwarder();
+            await MessageFlowTestContracts.PostVariant(forwarder, 0, variant);
+            Assert.Equal(0, forwarder.CountThreads);
+
+            var received = new QueueReceiver<int>();
+            forwarder.ConnectTo(new ProcessingEndpoint<int>((Action<int>)(m => { if (m == 1) throw new InvalidOperationException("sink failure"); })));
+            forwarder.ConnectTo(received);
+
+            await MessageFlowTestContracts.PostVariant(forwarder, 1, variant);
+            await MessageFlowTestContracts.PostVariant(forwarder, 2, variant);
+
+            Assert.True(MessageFlowTestContracts.WaitForLoggedErrors(testContext));
+            Assert.True(await received.WaitAsync(TimeSpan.FromSeconds(5)));
+            Assert.True(received.TryReceive(out int first));
+            Assert.Equal(2, first);
+            Assert.True(received.IsEmpty);
         }
     }
 }

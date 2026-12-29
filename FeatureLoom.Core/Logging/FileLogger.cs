@@ -15,25 +15,49 @@ using FeatureLoom.Helpers;
 
 namespace FeatureLoom.Logging
 {
-    public class FileLogger : IMessageSink
+    /// <summary>
+    /// A message sink that queues <see cref="LogMessage"/>s and writes them to a log file in a background loop.
+    /// Full log files are moved to an archive (a zip file or renamed files next to the log file) that is limited in size.
+    /// Writing is batched: after each write the loop waits <see cref="Config.delayAfterWritingInMs"/>, unless a message with
+    /// level <see cref="Config.skipDelayLogLevel"/> or more important arrives. Other message types are ignored.
+    /// The <see cref="LogService"/> connects a default instance to its synchronous log source.
+    /// Dispose a logger that is no longer needed: <see cref="Dispose"/> stops the loop and writes the messages still queued.
+    /// </summary>
+    public class FileLogger : IMessageSink, IDisposable
     {
 
+        /// <summary>
+        /// Configuration of the <see cref="FileLogger"/>. As a <see cref="Configuration"/> it can be loaded from and updated via storage.
+        /// </summary>
         public class Config : Configuration
         {
+            /// <summary>Path of the active log file.</summary>
             public string logFilePath = "logs/log.txt";
+            /// <summary>If true, an existing log file is archived when the logger starts.</summary>
             public bool newFileOnStartup = true;
+            /// <summary>If true, archived log files are added to the zip file <see cref="archiveFilePath"/>; otherwise they are renamed with a time range postfix and kept next to the log file.</summary>
             public bool compressedArchive = true;
+            /// <summary>Size in MB at which the log file is archived.</summary>
             public float logFileSizeLimitInMB = 5;
+            /// <summary>Path of the zip archive (only used if <see cref="compressedArchive"/> is true).</summary>
             public string archiveFilePath = "logs/logArchive.zip";
-            public int logFilesArchiveLimitInMB = 100;            
+            /// <summary>Size limit in MB of all archived log files; the oldest ones are deleted first. A log file larger than the limit is not kept in the archive.</summary>
+            public float logFilesArchiveLimitInMB = 100;            
+            /// <summary>Compression level for the zip archive.</summary>
             public CompressionLevel compressionLevel = CompressionLevel.Fastest;
+            /// <summary>Delay after each write to batch subsequent messages; 0 disables the delay.</summary>
             public int delayAfterWritingInMs = 100;
+            /// <summary>Messages with this level or a more important one end the delay early.</summary>
             public Loglevel skipDelayLogLevel = Loglevel.ERROR;
+            /// <summary>Least important level that is still written.</summary>
             public Loglevel logFileLoglevel = Loglevel.TRACE;
+            /// <summary>Composite format of a line (see <see cref="LogMessage.defaultFormat"/>); empty uses the default format.</summary>
             public string logFileLogFormat = "";
+            /// <summary>Maximum number of queued messages; while the queue is full, new messages are dropped and an overflow warning is written.</summary>
             public int maxQueueSize = 100_000;
         }
 
+        /// <summary>The active configuration; it is refreshed from storage in the writer loop.</summary>
         public Config config;
 
         private QueueReceiver<LogMessage> innerReceiver = null;
@@ -43,9 +67,13 @@ namespace FeatureLoom.Logging
         private CancellationTokenSource cts = new CancellationTokenSource();
         private Task runTask = Task.CompletedTask;
         private MicroLock startStopLock = new MicroLock();
+        private volatile bool disposed = false;
+        private static readonly TimeSpan disposeTimeout = TimeSpan.FromSeconds(5);
 
+        /// <inheritdoc/>
         public void Post<M>(in M message)
         {
+            if (disposed) return;
             if (message is LogMessage logMessage)
             {
                 ((IMessageSink)receiver).Post(in logMessage);
@@ -53,11 +81,13 @@ namespace FeatureLoom.Logging
             }
         }
 
+        /// <inheritdoc/>
         public void Post<M>(M message)
         {
             Post(in message);
         }
 
+        /// <inheritdoc/>
         public Task PostAsync<M>(M message)
         {
             Post(in message);
@@ -66,6 +96,10 @@ namespace FeatureLoom.Logging
 
         private static readonly Comparer<ZipArchiveEntry> nameComparer = Comparer<ZipArchiveEntry>.Create((f1, f2) => f2.Name.CompareTo(f1.Name));
 
+        /// <summary>
+        /// Creates a file logger and starts its writer loop. The loop begins after a short start-up delay of 200 ms.
+        /// </summary>
+        /// <param name="config">The configuration; null uses the defaults (log file <c>logs/log.txt</c>).</param>
         public FileLogger(Config config = null)
         {
             config = config ?? new Config();
@@ -73,7 +107,6 @@ namespace FeatureLoom.Logging
             innerReceiver = new QueueReceiver<LogMessage>(config.maxQueueSize);
             receiver = new ReceiverBuffer<LogMessage>(innerReceiver);
             Start();
-            this.AttachDestructor(_ => this.Stop());
         }
 
         /// <summary>
@@ -90,16 +123,45 @@ namespace FeatureLoom.Logging
         /// <summary>
         /// Starts the background writer loop. Calling it while the logger is already running has no effect.
         /// </summary>
+        /// <exception cref="ObjectDisposedException">The logger was disposed.</exception>
         public void Start()
         {
             using (startStopLock.Lock())
             {
+                if (disposed) throw new ObjectDisposedException(nameof(FileLogger));
                 // A second loop would write concurrently and share the string builder.
                 if (!cts.IsCancellationRequested && !runTask.IsCompleted) return;
 
                 cts = new CancellationTokenSource();
                 var token = cts.Token;
                 runTask = Task.Run(() => RunSafelyAsync(token));
+            }
+        }
+
+        /// <summary>
+        /// Stops the writer loop, waits until it has finished (at most 5 seconds) and writes the messages that are still queued.
+        /// Messages posted afterwards are ignored. Disconnect the logger from its sources before disposing it.
+        /// </summary>
+        public void Dispose()
+        {
+            Task loopTask;
+            using (startStopLock.Lock())
+            {
+                if (disposed) return;
+                disposed = true;
+                cts.Cancel();
+                loopTask = runTask;
+            }
+
+            try
+            {
+                // The loop finishes a write or archiving in progress; writing in parallel would corrupt the shared string builder.
+                if (!loopTask.Wait(disposeTimeout)) return;
+                WriteToLogFileAsync().WaitFor();
+            }
+            catch (Exception e)
+            {
+                OptLog.ERROR(this.GetType().Name + this.GetHandle().ToString())?.Build("Writing the remaining messages on dispose failed.", e);
             }
         }
 
@@ -120,8 +182,8 @@ namespace FeatureLoom.Logging
 
         async Task Run(CancellationToken token)
         {            
-            await AppTime.WaitAsync(200.Milliseconds()).ConfiguredAwait(); // wait a bit to let the system start up and avoid file access issues
-            if (token.IsCancellationRequested) return;
+            // wait a bit to let the system start up and avoid file access issues
+            if (!await AppTime.WaitAsync(200.Milliseconds(), token).ConfiguredAwait()) return;
 
             this.config.TryUpdateFromStorage(false);
             var logHandle = this.GetType().Name + this.GetHandle().ToString();
@@ -158,7 +220,7 @@ namespace FeatureLoom.Logging
                 }
                 if (config.delayAfterWritingInMs > 0)
                 {
-                    await delayBypass.WaitAsync(config.delayAfterWritingInMs.Milliseconds()).ConfiguredAwait();
+                    await delayBypass.WaitAsync(config.delayAfterWritingInMs.Milliseconds(), token).ConfiguredAwait();
                 }
             }
         }
@@ -179,7 +241,9 @@ namespace FeatureLoom.Logging
         {
             if (receiver.IsEmpty) return;
 
-            
+            // Reset before draining: a bypass request arriving while writing must survive until the next delay.
+            delayBypass.Reset();
+
             var logFileInfo = new FileInfo(config.logFilePath);
             logFileInfo.Directory?.Create();
 
@@ -199,8 +263,6 @@ namespace FeatureLoom.Logging
                     }
                 }
             }
-
-            delayBypass.Reset();
         }
 
         private Task ArchiveCurrentLogfileAsync()
@@ -235,9 +297,12 @@ namespace FeatureLoom.Logging
                 else
                 {
                     string postfix = "_" + logFileInfo.CreationTime.ToString("yyyy-MM-dd_HH-mm-ss") + " until " + logFileInfo.LastWriteTime.ToString("yyyy-MM-dd_HH-mm-ss");
-                    string archiveFilePath = config.logFilePath;
-                    if (archiveFilePath.Contains('.')) archiveFilePath = archiveFilePath.InsertBefore(".", postfix);                
-                    else archiveFilePath += postfix;
+                    string directory = logFileInfo.DirectoryName;
+                    string fileName = Path.GetFileNameWithoutExtension(logFileInfo.Name);
+                    string extension = Path.GetExtension(logFileInfo.Name);
+                    string archiveFilePath = Path.Combine(directory, fileName + postfix + extension);
+                    // Two archivings within the same second would otherwise collide.
+                    for (int i = 1; File.Exists(archiveFilePath); i++) archiveFilePath = Path.Combine(directory, $"{fileName}{postfix}_{i}{extension}");
 
                     logFileInfo.MoveTo(archiveFilePath);
 
@@ -259,14 +324,18 @@ namespace FeatureLoom.Logging
                 {
                     List<ZipArchiveEntry> entries = new List<ZipArchiveEntry>(archive.Entries);
                     entries.Sort(nameComparer);
+                    long limit = GetArchiveLimitInBytes();
                     long overallLength = 0;
+                    bool limitReached = false;
                     foreach (var entry in entries)
                     {
-                        if (overallLength > (long)config.logFilesArchiveLimitInMB * 1024 * 1024)
+                        // Once an entry exceeds the limit, it and all older entries are deleted.
+                        if (!limitReached && overallLength + entry.CompressedLength <= limit) overallLength += entry.CompressedLength;
+                        else
                         {
+                            limitReached = true;
                             entry.Delete();
                         }
-                        else overallLength += entry.CompressedLength;
                     }
                 }
             }
@@ -294,13 +363,21 @@ namespace FeatureLoom.Logging
             // Newest first, so oldest files are the ones deleted when the limit is exceeded.
             archiveFiles.Sort((f1, f2) => f2.LastWriteTimeUtc.CompareTo(f1.LastWriteTimeUtc));
 
-            long limit = (long)config.logFilesArchiveLimitInMB * 1024 * 1024;
+            long limit = GetArchiveLimitInBytes();
             long overallLength = 0;
+            bool limitReached = false;
             foreach (var file in archiveFiles)
             {
-                if (overallLength > limit) file.Delete();
-                else overallLength += file.Length;
+                // Once a file exceeds the limit, it and all older files are deleted.
+                if (!limitReached && overallLength + file.Length <= limit) overallLength += file.Length;
+                else
+                {
+                    limitReached = true;
+                    file.Delete();
+                }
             }
         }
+
+        private long GetArchiveLimitInBytes() => (long)((double)config.logFilesArchiveLimitInMB * 1024 * 1024);
     }
 }

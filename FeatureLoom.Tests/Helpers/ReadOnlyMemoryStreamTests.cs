@@ -68,6 +68,53 @@ namespace FeatureLoom.Helpers
             Assert.Equal(3, bytesRead);
             Assert.Equal(new byte[] { 1, 2, 3 }, buffer);
         }
+
+        [Fact]
+        public void Seek_WithOffsetBeyondIntRange_Throws()
+        {
+            var stream = new ReadOnlyMemoryStream(new byte[] { 1, 2, 3, 4, 5 });
+
+            // Before the fix, the offset was cast to int first and (1L << 32) + 2 wrapped to position 2.
+            Assert.Throws<IOException>(() => stream.Seek((1L << 32) + 2, SeekOrigin.Begin));
+            Assert.Throws<IOException>(() => stream.Seek((1L << 32) + 2, SeekOrigin.Current));
+            Assert.Throws<IOException>(() => stream.Seek(-(1L << 32), SeekOrigin.End));
+            Assert.Equal(0, stream.Position);
+        }
+
+        [Fact]
+        public void Read_WithOverflowingOffsetAndCount_ThrowsArgumentOutOfRange()
+        {
+            var stream = new ReadOnlyMemoryStream(new byte[] { 1, 2, 3, 4, 5 });
+            var buffer = new byte[3];
+
+            Assert.Throws<ArgumentOutOfRangeException>(() => stream.Read(buffer, 2, int.MaxValue));
+            Assert.Throws<ArgumentNullException>(() => stream.Read(null, 0, 0));
+        }
+
+        [Fact]
+        public void PropertiesAndPositionSetter_Work()
+        {
+            var stream = new ReadOnlyMemoryStream(new byte[] { 1, 2, 3, 4, 5 });
+
+            Assert.True(stream.CanRead);
+            Assert.True(stream.CanSeek);
+            Assert.False(stream.CanWrite);
+            Assert.Equal(5, stream.Length);
+
+            stream.Position = 3;
+            Assert.Equal(4, stream.ReadByte());
+            stream.Position = 5;
+            Assert.Equal(-1, stream.ReadByte());
+            Assert.Throws<ArgumentOutOfRangeException>(() => stream.Position = 6);
+            Assert.Throws<ArgumentOutOfRangeException>(() => stream.Position = -1);
+
+            Assert.Equal(1, stream.Seek(-4, SeekOrigin.End));
+            Assert.Equal(3, stream.Seek(2, SeekOrigin.Current));
+            Assert.Throws<ArgumentOutOfRangeException>(() => stream.Seek(0, (SeekOrigin)42));
+
+            stream.Flush();
+            Assert.Throws<NotSupportedException>(() => stream.SetLength(1));
+        }
     }
 }
 #endif

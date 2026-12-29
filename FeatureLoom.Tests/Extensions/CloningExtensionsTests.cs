@@ -1423,4 +1423,159 @@ public class CloningExtensionsTests
         Assert.True(source.TryCloneDeep(out Task<Node> defaultClone, s => s));
         Assert.Same(source, defaultClone);
     }
+
+    [Fact]
+    public void TryClone_DictionaryWithCustomComparer_KeepsComparer()
+    {
+        using var testContext = TestHelper.PrepareTestContext();
+
+        var source = new Dictionary<string, Node>(StringComparer.OrdinalIgnoreCase) { ["a"] = new Node { Value = 1 } };
+
+        Assert.True(DeepCloner.TryClone(source, out var clone));
+
+        Assert.Same(source.Comparer, clone.Comparer);
+        Assert.True(clone.ContainsKey("A"));
+        Assert.NotSame(source["a"], clone["a"]);
+        Assert.Equal(1, clone["A"].Value);
+    }
+
+    [Fact]
+    public void TryClone_ObjectTypedGenericCollections_ClonesElements()
+    {
+        using var testContext = TestHelper.PrepareTestContext();
+
+        var node = new Node { Value = 3 };
+        object source = new List<object> { new List<int> { 1, 2 }, new Dictionary<int, Node> { [1] = node }, node };
+
+        Assert.True(DeepCloner.TryClone(source, out object cloneObj));
+
+        var clone = Assert.IsType<List<object>>(cloneObj);
+        Assert.Equal(new[] { 1, 2 }, Assert.IsType<List<int>>(clone[0]));
+        var clonedDictionary = Assert.IsType<Dictionary<int, Node>>(clone[1]);
+        Assert.NotSame(node, clone[2]);
+        Assert.Same(clone[2], clonedDictionary[1]);
+    }
+
+    [Fact]
+    public void TryClone_LegacyOverloads_ApplyDelegateAndTaskHandling()
+    {
+        using var testContext = TestHelper.PrepareTestContext();
+
+        var task = Task.FromResult(new Node { Value = 7 });
+        Assert.True(DeepCloner.TryClone(task, out var taskClone, DeepCloner.DelegateCloneHandling.RebindKnownTargetsAfterClone, DeepCloner.TaskCloneHandling.CloneCompletedResult));
+        Assert.NotSame(task, taskClone);
+        Assert.Equal(7, taskClone.Result.Value);
+
+        Assert.True(DeepCloner.TryClone(task, out var taskReference, DeepCloner.DelegateCloneHandling.RebindKnownTargetsAfterClone, DeepCloner.TaskCloneHandling.CopyReference));
+        Assert.Same(task, taskReference);
+
+        var target = new DelegateExternalTarget { Value = 4 };
+        var holder = new DelegateHolder { Reader = target.Read };
+        Assert.True(DeepCloner.TryClone(holder, out var holderClone, DeepCloner.DelegateCloneHandling.RebindAllTargetsAfterClone));
+        Assert.NotSame(target, holderClone.Reader.Target);
+        Assert.Equal(4, holderClone.Reader());
+    }
+
+    private sealed class NotInstantiable
+    {
+        public int Value;
+
+        private NotInstantiable() => throw new InvalidOperationException("Cannot be created without arguments.");
+
+        public NotInstantiable(int value) => Value = value;
+
+        public int Read() => Value;
+    }
+
+    private struct NotInstantiableHolder
+    {
+        public NotInstantiable Item;
+    }
+
+    private sealed class NullableNotInstantiableHolder
+    {
+        public NotInstantiableHolder? Holder;
+    }
+
+    [Fact]
+    public void TryClone_ElementThatCannotBeInstantiated_FailsInEveryContainer()
+    {
+        using var testContext = TestHelper.PrepareTestContext();
+
+        var item = new NotInstantiable(1);
+        var multiDimensional = new NotInstantiable[1, 1];
+        multiDimensional[0, 0] = item;
+        var cloneResults = DeepCloner.Settings.Default.WithTaskHandling(DeepCloner.TaskCloneHandling.CloneCompletedResult);
+        var rebindAll = DeepCloner.Settings.Default.WithDelegateHandling(DeepCloner.DelegateCloneHandling.RebindAllTargetsAfterClone);
+
+        var cases = new (string name, object source, DeepCloner.Settings settings)[]
+        {
+            ("root", item, DeepCloner.Settings.Default),
+            ("List<T>", new List<NotInstantiable> { item }, DeepCloner.Settings.Default),
+            ("Dictionary value", new Dictionary<string, NotInstantiable> { ["a"] = item }, DeepCloner.Settings.Default),
+            ("Dictionary key", new Dictionary<NotInstantiable, int> { [item] = 1 }, DeepCloner.Settings.Default),
+            ("array", new[] { item }, DeepCloner.Settings.Default),
+            ("multi-dimensional array", multiDimensional, DeepCloner.Settings.Default),
+            ("Hashtable value", new Hashtable { ["a"] = item }, DeepCloner.Settings.Default),
+            ("Hashtable key", new Hashtable { [item] = 1 }, DeepCloner.Settings.Default),
+            ("ArrayList", new ArrayList { item }, DeepCloner.Settings.Default),
+            ("object field", new ObjectPayloadContainer { Payload = item }, DeepCloner.Settings.Default),
+            ("struct field", new NotInstantiableHolder { Item = item }, DeepCloner.Settings.Default),
+            ("nullable struct field", new NullableNotInstantiableHolder { Holder = new NotInstantiableHolder { Item = item } }, DeepCloner.Settings.Default),
+            ("completed task", Task.FromResult(item), cloneResults),
+            ("delegate target", new DelegateHolder { Reader = item.Read }, rebindAll),
+        };
+
+        foreach (var (name, source, settings) in cases)
+        {
+            Assert.False(DeepCloner.TryClone(source, out object clone, in settings), name);
+            Assert.Null(clone);
+        }
+    }
+
+    private sealed class LockHolder
+    {
+        public object SyncRoot = new object();
+        public int Value;
+    }
+
+    [Fact]
+    public void TryClone_PlainObject_CreatesNewInstance()
+    {
+        var source = new object();
+        Assert.True(DeepCloner.TryClone(source, out object clone));
+        Assert.NotNull(clone);
+        Assert.NotSame(source, clone);
+        Assert.Equal(typeof(object), clone.GetType());
+
+        // Typical lock-object field: the clone gets its own lock object.
+        var holder = new LockHolder { Value = 3 };
+        Assert.True(DeepCloner.TryClone(holder, out var holderClone));
+        Assert.NotNull(holderClone.SyncRoot);
+        Assert.NotSame(holder.SyncRoot, holderClone.SyncRoot);
+        Assert.Equal(3, holderClone.Value);
+
+        // Shared references stay shared within the cloned graph.
+        var shared = new object();
+        var array = new object[] { shared, shared };
+        Assert.True(DeepCloner.TryClone(array, out var arrayClone));
+        Assert.NotSame(shared, arrayClone[0]);
+        Assert.Same(arrayClone[0], arrayClone[1]);
+    }
+
+    [Fact]
+    public void TryClone_ReadOnlyCollections_AreClonedViaFields()
+    {
+        var list = new System.Collections.ObjectModel.ReadOnlyCollection<Node>(new List<Node> { new Node { Value = 1 }, new Node { Value = 2 } });
+        Assert.True(DeepCloner.TryClone(list, out var listClone));
+        Assert.NotSame(list, listClone);
+        Assert.Equal(new[] { 1, 2 }, listClone.Select(n => n.Value));
+        Assert.NotSame(list[0], listClone[0]);
+
+        var dictionary = new System.Collections.ObjectModel.ReadOnlyDictionary<string, Node>(new Dictionary<string, Node> { ["a"] = new Node { Value = 1 } });
+        Assert.True(DeepCloner.TryClone(dictionary, out var dictionaryClone));
+        Assert.NotSame(dictionary, dictionaryClone);
+        Assert.Equal(1, dictionaryClone["a"].Value);
+        Assert.NotSame(dictionary["a"], dictionaryClone["a"]);
+    }
 }

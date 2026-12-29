@@ -340,5 +340,42 @@ namespace FeatureLoom.Helpers
 
             Assert.Equal(1, SharedPool<ScopedDoubleItem>.LocalCount);
         }
+
+        class PartialSpillItem { }
+        [Fact]
+        public void Spill_DiscardsSurplus_WhenGlobalFillsUpDuringSpill()
+        {
+            int discarded = 0;
+            SharedPool<PartialSpillItem>.TryInit(
+                () => new PartialSpillItem(),
+                _ => { },
+                _ => discarded++,
+                globalCapacity: 2,
+                localCapacity: 3,
+                fetchOnEmpty: 0,
+                keepOnFull: 0);
+
+            Assert.Equal(2, SharedPool<PartialSpillItem>.GlobalCapacity);
+            Assert.Equal(3, SharedPool<PartialSpillItem>.LocalCapacity);
+
+            // The 4th return overflows the local stack while the global stack is still empty:
+            // two items are spilled to the global stack, the other two are discarded.
+            for (int i = 0; i < 4; i++) SharedPool<PartialSpillItem>.Return(new PartialSpillItem());
+
+            Assert.Equal(0, SharedPool<PartialSpillItem>.LocalCount);
+            Assert.Equal(2, SharedPool<PartialSpillItem>.GlobalCount);
+            Assert.Equal(2, discarded);
+
+            SharedPool<PartialSpillItem>.Return(null); // ignored
+            Assert.Equal(0, SharedPool<PartialSpillItem>.LocalCount);
+        }
+
+        class NullCreateItem { }
+        [Fact]
+        public void TryInit_WithoutFactory_Throws()
+        {
+            Assert.Throws<ArgumentNullException>(() => SharedPool<NullCreateItem>.TryInit(null, null));
+            Assert.Throws<InvalidOperationException>(() => SharedPool<NullCreateItem>.Return(new NullCreateItem()));
+        }
     }
 }

@@ -188,5 +188,85 @@ namespace FeatureLoom.MessageFlow
 
             Assert.Equal(1, receiver.Counter); // unchanged after disconnect
         }
+
+        [Fact]
+        public void ConnectionManagementAndTypes()
+        {
+            using var testContext = TestHelper.PrepareTestContext();
+
+            var filter = new Filter<int>(i => i > 0);
+            Assert.Equal(typeof(int), filter.SentMessageType);
+            Assert.Equal(typeof(int), filter.ConsumedMessageType);
+            MessageFlowTestContracts.AssertConnectionManagement(filter);
+        }
+
+        [Theory]
+        [InlineData(0, false)]
+        [InlineData(1, false)]
+        [InlineData(2, false)]
+        [InlineData(0, true)]
+        [InlineData(1, true)]
+        [InlineData(2, true)]
+        public async Task RoutesMessagesForAllPostVariants(int postVariant, bool forwardOtherMessages)
+        {
+            using var testContext = TestHelper.PrepareTestContext();
+
+            var filter = new Filter<int>(i => i > 0, forwardOtherMessages);
+            var accepted = new QueueReceiver<object>();
+            var declined = new QueueReceiver<object>();
+            filter.ConnectTo(accepted);
+            filter.Else.ConnectTo(declined);
+
+            await MessageFlowTestContracts.PostVariant(filter, 1, postVariant);
+            await MessageFlowTestContracts.PostVariant(filter, -1, postVariant);
+            await MessageFlowTestContracts.PostVariant(filter, "other", postVariant);
+
+            if (forwardOtherMessages)
+            {
+                Assert.Equal(new object[] { 1, "other" }, MessageFlowTestContracts.Drain(accepted));
+                Assert.Equal(new object[] { -1 }, MessageFlowTestContracts.Drain(declined));
+            }
+            else
+            {
+                Assert.Equal(new object[] { 1 }, MessageFlowTestContracts.Drain(accepted));
+                Assert.Equal(new object[] { -1, "other" }, MessageFlowTestContracts.Drain(declined));
+            }
+        }
+
+        [Theory]
+        [InlineData(0)]
+        [InlineData(1)]
+        [InlineData(2)]
+        public async Task WithoutPredicateAndWithoutElseAllTypedMessagesPassAndOthersAreDropped(int postVariant)
+        {
+            using var testContext = TestHelper.PrepareTestContext();
+
+            var filter = new Filter<int>();
+            var accepted = new QueueReceiver<object>();
+            filter.ConnectTo(accepted);
+
+            await MessageFlowTestContracts.PostVariant(filter, -5, postVariant);
+            await MessageFlowTestContracts.PostVariant(filter, "dropped", postVariant);
+
+            Assert.Equal(new object[] { -5 }, MessageFlowTestContracts.Drain(accepted));
+        }
+
+        [Theory]
+        [InlineData(0)]
+        [InlineData(1)]
+        [InlineData(2)]
+        public async Task DeclinedMessagesAreDroppedWithoutElse(int postVariant)
+        {
+            using var testContext = TestHelper.PrepareTestContext();
+
+            var filter = new Filter<int>(i => i > 0);
+            var accepted = new QueueReceiver<object>();
+            filter.ConnectTo(accepted);
+
+            await MessageFlowTestContracts.PostVariant(filter, -1, postVariant);
+            await MessageFlowTestContracts.PostVariant(filter, 1, postVariant);
+
+            Assert.Equal(new object[] { 1 }, MessageFlowTestContracts.Drain(accepted));
+        }
     }
 }

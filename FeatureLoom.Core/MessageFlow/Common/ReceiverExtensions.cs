@@ -9,6 +9,9 @@ using System.Threading.Tasks;
 
 namespace FeatureLoom.MessageFlow;
 
+/// <summary>
+/// Convenience extensions for <see cref="IReceiver{T}"/>: blocking/async receive with timeout or cancellation and request-message helpers.
+/// </summary>
 public static class ReceiverExtensions
 {
     /// <summary>

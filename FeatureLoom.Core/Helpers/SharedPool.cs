@@ -176,17 +176,27 @@ namespace FeatureLoom.Helpers
         }
 
         /// <summary>
-        /// Returns an item to the pool and provides a disposable handle that will return the item when disposed.
+        /// Disposable handle that returns a taken item to the shared pool when disposed.
+        /// The handle is a struct: dispose the original variable (e.g. via <c>using</c>), not a copy, to avoid returning the item twice.
         /// </summary>
         public struct ReturnHandle : IDisposable
         {
             private T item;
             private bool disposed;
+
+            /// <summary>
+            /// Creates a handle that returns <paramref name="item"/> to the shared pool when disposed.
+            /// </summary>
+            /// <param name="item">The item taken from the shared pool.</param>
             public ReturnHandle(T item)
             {
                 this.item = item;
                 this.disposed = false;
             }
+
+            /// <summary>
+            /// Returns the item to the shared pool. Further calls on the same handle have no effect.
+            /// </summary>
             public void Dispose()
             {
                 if (!disposed)

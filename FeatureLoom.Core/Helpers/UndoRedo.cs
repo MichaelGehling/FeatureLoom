@@ -136,7 +136,7 @@ public class UndoRedo
 
         /// <summary>
         /// Executes the action synchronously. If the action is async, it will be awaited blocking the current thread,
-        /// with the current <see cref="SynchronizationContext"/> suspended around the invocation to avoid a deadlock.
+        /// with the current <see cref="System.Threading.SynchronizationContext"/> suspended around the invocation to avoid a deadlock.
         /// The calling thread's context is restored again as soon as the call returns; only the action's own
         /// continuations are affected: they resume on thread pool threads, not on the calling context.
         /// </summary>
@@ -319,7 +319,7 @@ public class UndoRedo
     /// </summary>
     /// <remarks>
     /// If the action was registered as asynchronous, it is invoked with the current
-    /// <see cref="SynchronizationContext"/> suspended and awaited blocking, so its continuations run on
+    /// <see cref="System.Threading.SynchronizationContext"/> suspended and awaited blocking, so its continuations run on
     /// thread pool threads instead of the calling context. The calling thread's context is restored when
     /// this method returns. See <see cref="AddUndo(Func{Task}, string)"/>.
     /// </remarks>
@@ -376,7 +376,7 @@ public class UndoRedo
     /// </summary>
     /// <remarks>
     /// If the action was registered as asynchronous, it is invoked with the current
-    /// <see cref="SynchronizationContext"/> suspended and awaited blocking, so its continuations run on
+    /// <see cref="System.Threading.SynchronizationContext"/> suspended and awaited blocking, so its continuations run on
     /// thread pool threads instead of the calling context. The calling thread's context is restored when
     /// this method returns. See <see cref="AddUndo(Func{Task}, string)"/>.
     /// </remarks>
@@ -465,7 +465,7 @@ public class UndoRedo
     /// <param name="description">An optional description of what this action undoes.</param>
     /// <remarks>
     /// IMPORTANT: If the action is later executed via the synchronous <see cref="PerformUndo"/> /
-    /// <see cref="PerformRedo"/>, it is invoked with the current <see cref="SynchronizationContext"/>
+    /// <see cref="PerformRedo"/>, it is invoked with the current <see cref="System.Threading.SynchronizationContext"/>
     /// suspended and is then awaited blocking. This is required to avoid a deadlock, but it means the
     /// action's continuations do NOT resume on the calling thread's context: they run on thread pool
     /// threads. So an async undo action must not touch context-affine state (e.g. UI controls or

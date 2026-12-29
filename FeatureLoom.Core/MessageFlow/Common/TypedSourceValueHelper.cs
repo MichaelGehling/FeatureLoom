@@ -36,6 +36,9 @@ namespace FeatureLoom.MessageFlow
     /// </remarks>
     public struct TypedSourceValueHelper<T>
     {
+        /// <summary>
+        /// Storage of connected sinks (strong or weak). Exposed for performance only; treat as internal.
+        /// </summary>
         [JsonIgnore]
         public MessageSinkRef[] sinks;
 

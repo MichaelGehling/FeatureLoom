@@ -227,5 +227,148 @@ namespace FeatureLoom.MessageFlow
             Assert.Equal(42, sink.LatestMessageOrDefault);
         }
 
+        [Fact]
+        public void ConstructorsRejectNullHandlers()
+        {
+            using var testContext = TestHelper.PrepareTestContext();
+
+            Assert.Throws<ArgumentNullException>(() => new Aggregator<int>((Action<int, ISender>)null));
+            Assert.Throws<ArgumentNullException>(() => new Aggregator<int>((Func<int, ISender, Task>)null));
+        }
+
+        [Fact]
+        public void ConnectionManagementAndDispose()
+        {
+            using var testContext = TestHelper.PrepareTestContext();
+
+            var aggregator = new Aggregator<int>((msg, s) => s.Send(msg));
+            Assert.Equal(typeof(int), aggregator.ConsumedMessageType);
+            MessageFlowTestContracts.AssertConnectionManagement(aggregator);
+
+            var sink = new QueueReceiver<int>();
+            aggregator.ConnectTo(sink);
+            aggregator.Dispose();
+            Assert.True(aggregator.NoConnectedSinks);
+            aggregator.Post(1);
+            Assert.True(sink.IsEmpty);
+        }
+
+        [Theory]
+        [InlineData(0)]
+        [InlineData(1)]
+        [InlineData(2)]
+        public async Task ForwardsViaAllSendVariantsAndIgnoresOtherTypes(int postVariant)
+        {
+            using var testContext = TestHelper.PrepareTestContext();
+
+            var aggregator = new Aggregator<int>((msg, s) =>
+            {
+                if (msg == 1) s.Send(in msg);
+                else if (msg == 2) s.Send(msg);
+                else s.SendAsync(msg).Wait();
+            });
+            var sink = new QueueReceiver<object>();
+            aggregator.ConnectTo(sink);
+
+            await MessageFlowTestContracts.PostVariant(aggregator, 1, postVariant);
+            await MessageFlowTestContracts.PostVariant(aggregator, "ignored", postVariant);
+            await MessageFlowTestContracts.PostVariant(aggregator, 2, postVariant);
+            await MessageFlowTestContracts.PostVariant(aggregator, 3, postVariant);
+
+            Assert.Equal(new object[] { 1, 2, 3 }, MessageFlowTestContracts.Drain(sink));
+        }
+
+        [Theory]
+        [InlineData(0)]
+        [InlineData(1)]
+        public void SynchronousReentrantPostIsRejectedWhenAutoLocked(int postVariant)
+        {
+            using var testContext = TestHelper.PrepareTestContext();
+
+            var aggregator = new Aggregator<int>((msg, s) => s.Send(msg + 1));
+            aggregator.ProcessMessage<int>(msg =>
+            {
+                if (postVariant == 0) aggregator.Post(msg);
+                else aggregator.Post(in msg);
+            });
+
+            Assert.Throws<InvalidOperationException>(() => aggregator.Post(1));
+        }
+
+        [Fact]
+        public async Task AsyncReentrantPostIsRejectedWhenAutoLocked()
+        {
+            using var testContext = TestHelper.PrepareTestContext();
+
+            var aggregator = new Aggregator<int>((msg, s) => s.Send(msg + 1));
+            Task reentrantTask = null;
+            aggregator.ProcessMessage<int>(msg => { reentrantTask = aggregator.PostAsync(msg); });
+
+            aggregator.Post(1);
+
+            Assert.NotNull(reentrantTask);
+            await Assert.ThrowsAsync<InvalidOperationException>(() => reentrantTask);
+        }
+
+        [Fact]
+        public void ReentrantPostIsAllowedWithoutAutoLock()
+        {
+            using var testContext = TestHelper.PrepareTestContext();
+
+            var aggregator = new Aggregator<int>((msg, s) => s.Send(msg + 1), autoLock: false);
+            var received = new System.Collections.Generic.List<int>();
+            aggregator.ProcessMessage<int>(msg =>
+            {
+                received.Add(msg);
+                if (msg < 3) aggregator.Post(msg);
+            });
+
+            aggregator.Post(0);
+
+            Assert.Equal(new[] { 1, 2, 3 }, received);
+        }
+
+        [Theory]
+        [InlineData(true)]
+        [InlineData(false)]
+        public async Task AsyncHandlerIsUsedForSyncAndAsyncPosts(bool autoLock)
+        {
+            using var testContext = TestHelper.PrepareTestContext();
+
+            var aggregator = new Aggregator<int>(async (msg, s) =>
+            {
+                await Task.Yield();
+                await s.SendAsync(msg * 10);
+            }, autoLock: autoLock);
+            var sink = new QueueReceiver<int>();
+            aggregator.ConnectTo(sink);
+
+            aggregator.Post(1);
+            int two = 2;
+            aggregator.Post(in two);
+            await aggregator.PostAsync(3);
+            await aggregator.PostAsync("ignored");
+
+            Assert.Equal(new[] { 10, 20, 30 }, MessageFlowTestContracts.Drain(sink));
+        }
+
+        [Fact]
+        public async Task AsyncTimeoutHandlerIsInvoked()
+        {
+            using var testContext = TestHelper.PrepareTestContext();
+
+            var aggregator = new Aggregator<int>(
+                onMessageAsync: (msg, s) => Task.CompletedTask,
+                onTimeoutAsync: s => s.SendAsync("timeout"),
+                timeout: 50.Milliseconds());
+            var sink = new QueueReceiver<string>();
+            aggregator.ConnectTo(sink);
+
+            Assert.True(await sink.WaitAsync(5.Seconds()));
+            Assert.True(sink.TryReceive(out string message));
+            Assert.Equal("timeout", message);
+            GC.KeepAlive(aggregator);
+        }
+
     }
 }

@@ -203,4 +203,133 @@ public class DelayingForwarderTests2
         Assert.True(sink.HasMessage);
         Assert.Equal(321, sink.LatestMessageOrDefault);
     }
+
+    [Fact]
+    public void NegativeDelayIsRejected()
+    {
+        using var ctx = TestHelper.PrepareTestContext();
+        Assert.Throws<ArgumentOutOfRangeException>(() => new DelayingForwarder(TimeSpan.FromMilliseconds(-1)));
+    }
+
+    [Fact]
+    public void ConnectionManagement()
+    {
+        using var ctx = TestHelper.PrepareTestContext();
+        MessageFlowTestContracts.AssertConnectionManagement(new DelayingForwarder(TimeSpan.Zero));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task ZeroDelayAndBlockingModeForwardBeforeReturning(int postVariant)
+    {
+        using var ctx = TestHelper.PrepareTestContext();
+        var zeroDelay = new DelayingForwarder(TimeSpan.Zero);
+        var blocking = new DelayingForwarder(1.Milliseconds(), blocking: true);
+        var blockingPrecise = new DelayingForwarder(1.Milliseconds(), delayPrecisely: true, blocking: true);
+        var sink = new QueueReceiver<int>();
+        zeroDelay.ConnectTo(sink);
+        blocking.ConnectTo(sink);
+        blockingPrecise.ConnectTo(sink);
+
+        await MessageFlowTestContracts.PostVariant(blocking, 1, postVariant);
+        await MessageFlowTestContracts.PostVariant(blockingPrecise, 2, postVariant);
+        if (postVariant != 2) await MessageFlowTestContracts.PostVariant(zeroDelay, 3, postVariant);
+        else sink.Post(3); // non-blocking PostAsync always forwards in the background, see NonBlockingModeForwardsInBackground
+
+        Assert.Equal(new[] { 1, 2, 3 }, MessageFlowTestContracts.Drain(sink));
+    }
+
+    [Theory]
+    [InlineData(0, false)]
+    [InlineData(1, false)]
+    [InlineData(2, false)]
+    [InlineData(1, true)]
+    [InlineData(2, true)]
+    public async Task NonBlockingModeForwardsInBackground(int postVariant, bool delayPrecisely)
+    {
+        using var ctx = TestHelper.PrepareTestContext();
+        var forwarder = new DelayingForwarder(10.Milliseconds(), delayPrecisely: delayPrecisely);
+        var sink = new QueueReceiver<int>();
+        forwarder.ConnectTo(sink);
+
+        await MessageFlowTestContracts.PostVariant(forwarder, 7, postVariant);
+
+        Assert.True(await sink.WaitAsync(5.Seconds()));
+        Assert.Equal(new[] { 7 }, MessageFlowTestContracts.Drain(sink));
+    }
+
+    [Fact]
+    public async Task NonBlockingPostAsyncWithZeroDelayForwardsInBackground()
+    {
+        using var ctx = TestHelper.PrepareTestContext();
+        var forwarder = new DelayingForwarder(TimeSpan.Zero);
+        var sink = new QueueReceiver<int>();
+        forwarder.ConnectTo(sink);
+
+        await forwarder.PostAsync(5);
+
+        Assert.True(await sink.WaitAsync(5.Seconds()));
+        Assert.Equal(new[] { 5 }, MessageFlowTestContracts.Drain(sink));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task MessagesAreNotForwardedWhenNoSinkWasConnectedAtCallTime(int postVariant)
+    {
+        using var ctx = TestHelper.PrepareTestContext();
+        var zeroDelay = new DelayingForwarder(TimeSpan.Zero);
+        var blocking = new DelayingForwarder(1.Milliseconds(), blocking: true);
+        var nonBlocking = new DelayingForwarder(1.Milliseconds());
+
+        await MessageFlowTestContracts.PostVariant(zeroDelay, 1, postVariant);
+        await MessageFlowTestContracts.PostVariant(blocking, 2, postVariant);
+        await MessageFlowTestContracts.PostVariant(nonBlocking, 3, postVariant);
+
+        var sink = new QueueReceiver<int>();
+        zeroDelay.ConnectTo(sink);
+        blocking.ConnectTo(sink);
+        nonBlocking.ConnectTo(sink);
+        await Task.Delay(50);
+
+        Assert.True(sink.IsEmpty);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task UpdatedCancellationTokenShortensBlockingDelay(int postVariant)
+    {
+        using var ctx = TestHelper.PrepareTestContext();
+        var forwarder = new DelayingForwarder(30.Seconds(), blocking: true);
+        var sink = new QueueReceiver<int>();
+        forwarder.ConnectTo(sink);
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        forwarder.UpdateCancellationToken(cts.Token);
+
+        var postTask = Task.Run(() => MessageFlowTestContracts.PostVariant(forwarder, 9, postVariant));
+
+        Assert.Same(postTask, await Task.WhenAny(postTask, Task.Delay(5.Seconds())));
+        Assert.Equal(new[] { 9 }, MessageFlowTestContracts.Drain(sink));
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void ExceptionsOfBackgroundForwardingAreLogged(int postVariant)
+    {
+        using var ctx = TestHelper.PrepareTestContext();
+        var forwarder = new DelayingForwarder(1.Milliseconds());
+        forwarder.ConnectTo(new ProcessingEndpoint<int>((Action<int>)(_ => throw new InvalidOperationException("sink failed"))));
+
+        _ = MessageFlowTestContracts.PostVariant(forwarder, 1, postVariant);
+
+        Assert.True(MessageFlowTestContracts.WaitForLoggedErrors(ctx));
+    }
 }

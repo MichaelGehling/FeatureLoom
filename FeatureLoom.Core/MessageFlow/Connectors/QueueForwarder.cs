@@ -255,6 +255,10 @@ public sealed class QueueForwarder : IMessageFlowConnection
         }
 
         Interlocked.Decrement(ref numThreads);
+
+        // A message posted after the receive timed out but before the decrement saw this worker as active,
+        // so no new worker was spawned for it. Recheck to avoid leaving it stranded in the queue.
+        if (receiver.Count > 0) ManageThreadCount();
     }
 
     /// <summary>

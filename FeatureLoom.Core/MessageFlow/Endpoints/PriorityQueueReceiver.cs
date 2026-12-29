@@ -13,23 +13,28 @@ namespace FeatureLoom.MessageFlow;
 
 /// <summary>
 ///     An endpoint with a priority queue to receive messages asynchronously and process them in
-///     one or multiple threads. It is thread-safe. When the maximum queue limit is exceeded,
-///     items are removed in dequeue order (as defined by the comparer) until the queue size is
-///     back within the limit. Optionally the sender waits until either the timeout expires or a
-///     consumer frees capacity.
+///     one or multiple threads. It is thread-safe. Messages are received highest priority first (as defined by the comparer).
+///     When the queue exceeds <see cref="maxQueueSize"/>, the lowest-priority item is evicted and forwarded to <see cref="Else"/>.
+///     Optionally the sender waits until either the timeout expires or a consumer frees capacity.
 /// </summary>
+/// <remarks>
 /// Uses a priority queue plus locking instead of a concurrent queue because of better
 /// performance in usual scenarios.
+/// </remarks>
 /// <typeparam name="T"> The expected message type </typeparam>
 public sealed class PriorityQueueReceiver<T> : IReceiver<T>, IAlternativeMessageSource, IAsyncWaitHandle, IMessageSink<T>
 {
     private PriorityQueue<T> queue;
     private MicroLock queueLock = new MicroLock();
 
+    /// <summary>Gets the message type accepted by this receiver (<typeparamref name="T"/>). Other messages are forwarded to <see cref="Else"/>.</summary>
     public Type ConsumedMessageType => typeof(T);
 
+    /// <summary>If true, a sender posting to a full queue waits up to <see cref="timeoutOnFullQueue"/> for free capacity before the lowest-priority item is evicted.</summary>
     public bool waitOnFullQueue = false;
+    /// <summary>Maximum time a sender waits for free capacity when <see cref="waitOnFullQueue"/> is enabled.</summary>
     public TimeSpan timeoutOnFullQueue;
+    /// <summary>Maximum number of queued messages; exceeding it evicts the lowest-priority item.</summary>
     public int maxQueueSize = int.MaxValue;
 
     private AsyncManualResetEvent readerWakeEvent = new AsyncManualResetEvent(false);
@@ -288,7 +293,7 @@ public sealed class PriorityQueueReceiver<T> : IReceiver<T>, IAlternativeMessage
     {
         bool success = false;
         TimeFrame timeout = new TimeFrame(timeoutOnFullQueue);
-        while (await writerWakeEvent.WaitAsync(timeout.Remaining()))
+        while (await writerWakeEvent.WaitAsync(timeout.Remaining()).ConfiguredAwait())
         {
             using (queueLock.Lock())
             {
@@ -319,7 +324,7 @@ public sealed class PriorityQueueReceiver<T> : IReceiver<T>, IAlternativeMessage
             if (IsFull) writerWakeEvent.Reset();
         }
         readerWakeEvent.Set();
-        if (dropOldest && alternativeSendingHelper.Exists) await alternativeSendingHelper.Obj.ForwardAsync(message);
+        if (dropOldest && alternativeSendingHelper.Exists) await alternativeSendingHelper.Obj.ForwardAsync(message).ConfiguredAwait();
         return;
     }
 

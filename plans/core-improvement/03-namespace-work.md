@@ -45,19 +45,21 @@ Coverage numbers: baseline net11.0 run, see [../core-quality-overview.md](../cor
 - Tests: `BulkResult*`, `CacheItemInfo`, log buffer interfaces, `SplitEnumerator`, branch gaps.
 - Manual: catalog (ring buffers, caches, priority queue, `TextSegment`, `StringInternCache`, …) with when-to-use.
 
-### Logging (51 %, 0 %) ⬜
+### Logging (51 %, 0 %) ✅
+- Done: bugs E78–E92 fixed with regression tests (C38–C42 resolved as E88–E92; C43 moved to Helpers → E93); full XML docs, CS1591 enabled; coverage 51 % → 97 % (remaining: error catch paths of the `FileLogger` loop); tests for all types incl. 6 `LoggingGuideTests`; manual `FeatureLoom.Core/Logging/README.md`; `ConsoleRedirectionCollection` serializes tests that redirect `Console`.
 - Tests: `Log`, `OptLog`, `LogService`, `InMemoryLogger`, `ConsoleLogger`, `FileLogger` (B4, B5), filters.
 - Note: logger settings derive from the old `Storages.Configuration`; keep as is (D3), mention in the manual; migration comes with the Object Storage.
 - Manual: `Log` vs. `OptLog` (zero-cost disabled logging), loggers, MessageFlow integration, filters.
 
 ## Wave C – large documented namespaces, gap filling
-### Helpers (78 %, 88 %) ⬜
-- Tests: `TestHelper` (29 %), `CollectionCaster`, `Utf8Converter`, `ValueWrapper`, `PortPoolService`, `ReturnHandle`, branch gaps.
+### Helpers (78 %, 88 %) ✅
+- Done: bugs E93–E115 and E119 fixed with regression tests (incl. C43 → E93: test contexts dispose their file logger); open decisions C44–C46; full XML docs, CS1591 enabled; coverage 78 % → 95.9 % (remaining: rare `DeepCloner` paths, `AtomicFile`/`DiskSpace` I/O error paths); 44 `HelpersGuideTests` mirror the manual snippets; manual corrected where snippets were wrong.
 - Statemachine joins in phase 4 ([04-restructuring.md](04-restructuring.md)).
-- Manual exists (1058 lines): align to template; consider splitting into `docs/` pages (pooling, lazy values, deep clone/compare, files, undo/redo).
+- Later (optional): split the manual (1058 lines) into `docs/` pages (pooling, lazy values, deep clone/compare, files, undo/redo).
 
-### MessageFlow (60–73 %, 90 %+) ⬜
-- Tests: `ValueWrappingQueueReceiver` (0 %), `IMessageWrapper`/`TopicMessageWrapper`, `SourceHelper`/`TypedSourceHelper`, Sender/Receiver extensions, branch gaps in Connectors (60 %) and Endpoints (67 %); re-enable or justify the 3 skipped queue tests.
+### MessageFlow (60–73 %, 90 %+) ✅
+- Done: bug scan (Common, Connectors, Endpoints); E116–E118 fixed with regression tests; open C49–C51, C53; full XML docs, CS1591 enabled (class summaries of `QueueReceiver`/`PriorityQueueReceiver` corrected: default drops the newest / evicts the lowest priority); coverage 68 % → 96.7 % with MessageFlow tests only (99 % incl. LogStorage tests; remaining: rare concurrent paths, `CurrentContextForwarder` cancel catch); 25 `MessageFlowGuideTests` mirror the manual snippets; manual snippets fixed (`var source` instead of `IMessageSource`, `FilterMessage` else routing, auto-activation start state, delay ordering); empty `MessageFlowExtensions_Requester_Tests.cs` removed.
+- 3 skipped timing tests stay skipped with accurate reasons (±10 ms tolerances, even consumer split); deterministic full-queue tests cover the behavior.
 - TCP/RPC join in phase 4.
 - Manual exists (709 lines): align; add `docs/` pages for routing, request/response, remote (TCP), RPC.
 

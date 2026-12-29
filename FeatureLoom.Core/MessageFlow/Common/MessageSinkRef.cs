@@ -15,6 +15,11 @@ namespace FeatureLoom.MessageFlow
         private readonly IMessageSink strongRefSink;
         private readonly WeakReference<IMessageSink> weakRefSink;
 
+        /// <summary>
+        /// Creates a reference to <paramref name="sink"/>.
+        /// </summary>
+        /// <param name="sink">The sink to reference.</param>
+        /// <param name="weakReference">If true, the sink is held weakly and may be garbage collected while connected.</param>
         public MessageSinkRef(IMessageSink sink, bool weakReference)
         {
             if (weakReference)
@@ -27,6 +32,11 @@ namespace FeatureLoom.MessageFlow
             }
         }
 
+        /// <summary>
+        /// Tries to get the referenced sink.
+        /// </summary>
+        /// <param name="sink">The sink, or null if it was weakly referenced and has been collected.</param>
+        /// <returns>True if the sink is still alive.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public readonly bool TryGetTarget(out IMessageSink sink)
         {
@@ -36,6 +46,9 @@ namespace FeatureLoom.MessageFlow
             return false;
         }
 
+        /// <summary>
+        /// True if the referenced sink is still alive (always true for strong references to a non-null sink).
+        /// </summary>
         public bool IsValid
         {
             [MethodImpl(MethodImplOptions.AggressiveInlining)]

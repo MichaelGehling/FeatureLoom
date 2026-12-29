@@ -1,5 +1,6 @@
 ﻿using FeatureLoom.Diagnostics;
 using FeatureLoom.Helpers;
+using System;
 using System.Threading.Tasks;
 using Xunit;
 
@@ -184,6 +185,57 @@ namespace FeatureLoom.MessageFlow
             sender.Send(msg);
 
             Assert.False(intSink.HasMessage);
+        }
+
+        [Fact]
+        public void ConstructorRejectsNullAndConnectionManagementWorks()
+        {
+            using var testContext = TestHelper.PrepareTestContext();
+
+            Assert.Throws<ArgumentNullException>(() => new MessageConverter<int, string>(null));
+            var converter = new MessageConverter<int, string>(i => i.ToString());
+            Assert.Equal(typeof(string), converter.SentMessageType);
+            Assert.Equal(typeof(int), converter.ConsumedMessageType);
+            MessageFlowTestContracts.AssertConnectionManagement(converter);
+        }
+
+        [Theory]
+        [InlineData(0, true)]
+        [InlineData(1, true)]
+        [InlineData(2, true)]
+        [InlineData(0, false)]
+        [InlineData(1, false)]
+        [InlineData(2, false)]
+        public async Task ConvertsAndHandlesOtherMessagesForAllPostVariants(int postVariant, bool forwardOtherMessages)
+        {
+            using var testContext = TestHelper.PrepareTestContext();
+
+            var converter = new MessageConverter<int, string>(i => $"#{i}", forwardOtherMessages);
+            var sink = new QueueReceiver<object>();
+            converter.ConnectTo(sink);
+
+            await MessageFlowTestContracts.PostVariant(converter, 1, postVariant);
+            await MessageFlowTestContracts.PostVariant(converter, 2.5, postVariant);
+
+            var expected = forwardOtherMessages ? new object[] { "#1", 2.5 } : new object[] { "#1" };
+            Assert.Equal(expected, MessageFlowTestContracts.Drain(sink));
+        }
+
+        [Theory]
+        [InlineData(0)]
+        [InlineData(1)]
+        [InlineData(2)]
+        public async Task NonNumericStructOutputIsForwardedForAllPostVariants(int postVariant)
+        {
+            using var testContext = TestHelper.PrepareTestContext();
+
+            var converter = new MessageConverter<int, TimeSpan>(i => TimeSpan.FromSeconds(i));
+            var sink = new QueueReceiver<TimeSpan>();
+            converter.ConnectTo(sink);
+
+            await MessageFlowTestContracts.PostVariant(converter, 3, postVariant);
+
+            Assert.Equal(new[] { TimeSpan.FromSeconds(3) }, MessageFlowTestContracts.Drain(sink));
         }
     }
 }

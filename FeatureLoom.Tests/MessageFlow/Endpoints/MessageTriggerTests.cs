@@ -213,5 +213,18 @@ namespace FeatureLoom.MessageFlow
             trigger.Reset();
             Assert.True(trigger.WouldWait());
         }
+
+        [Fact]
+        public async Task AllWaitOverloadsFollowTriggerState()
+        {
+            using var testContext = TestHelper.PrepareTestContext();
+
+            var trigger = new MessageTrigger();
+            await MessageFlowTestContracts.AssertNotSignaledAsync(trigger);
+            trigger.Post("any");
+            await MessageFlowTestContracts.AssertSignaledAsync(trigger);
+            trigger.Reset();
+            await MessageFlowTestContracts.AssertNotSignaledAsync(trigger);
+        }
     }
 }

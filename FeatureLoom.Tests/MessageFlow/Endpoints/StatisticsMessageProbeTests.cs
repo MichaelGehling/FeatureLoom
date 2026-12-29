@@ -115,5 +115,75 @@ namespace FeatureLoom.MessageFlow
 
             Assert.True(waitingTask.IsCompleted);
         }
+
+        [Fact]
+        public void TimestampsAreDerivedFromMessageBufferWhenConverterIsUsed()
+        {
+            using var testContext = TestHelper.PrepareTestContext();
+
+            var probe = new StatisticsMessageProbe<int, string>("probe", converter: i => i.ToString(), messageBufferSize: 4);
+            probe.Post(1);
+            probe.Post(2);
+
+            long messagePos = 0;
+            var messages = probe.GetBufferedMessages(ref messagePos);
+            long timestampPos = 0;
+            var timestamps = probe.GetBufferedTimestamps(ref timestampPos);
+
+            Assert.Equal(new[] { "1", "2" }, messages.Select(m => m.message).ToArray());
+            Assert.Equal(messages.Select(m => m.timestamp).ToArray(), timestamps);
+            Assert.Equal(messagePos, timestampPos);
+        }
+
+        [Fact]
+        public async Task ProbeWithoutBuffersCountsAndSignalsWaiters()
+        {
+            using var testContext = TestHelper.PrepareTestContext();
+
+            var probe = new StatisticsMessageProbe<int, int>("probe", filter: i => i > 0);
+            long pos = 5;
+            Assert.Empty(probe.GetBufferedMessages(ref pos));
+            Assert.Equal(0, pos);
+            pos = 5;
+            Assert.Empty(probe.GetBufferedTimestamps(ref pos));
+            Assert.Equal(0, pos);
+            pos = 5;
+            Assert.Empty(probe.GetBufferedTimeSlices(ref pos));
+            Assert.Equal(0, pos);
+
+            var waitingTask = probe.WaitHandle.WaitingTask;
+            Assert.False(waitingTask.IsCompleted);
+            int rejected = -1;
+            probe.Post(in rejected);
+            Assert.False(waitingTask.IsCompleted);
+
+            int accepted = 1;
+            probe.Post(in accepted);
+            await probe.PostAsync(2);
+            await probe.PostAsync("other type");
+
+            Assert.True(waitingTask.IsCompleted);
+            Assert.Equal(2, probe.Counter);
+        }
+
+        [Fact]
+        public void PostByRefUpdatesTimeSlices()
+        {
+            using var testContext = TestHelper.PrepareTestContext();
+
+            var probe = new StatisticsMessageProbe<int, int>("probe", timeSliceSize: TimeSpan.FromMilliseconds(10), maxTimeSlices: 5);
+            int message = 1;
+            probe.Post(in message);
+            AppTime.Wait(TimeSpan.FromMilliseconds(20));
+            probe.Post(in message);
+            probe.Post(in message);
+
+            long pos = 0;
+            var slices = probe.GetBufferedTimeSlices(ref pos);
+            Assert.NotEmpty(slices);
+            Assert.Equal(1, slices[0].counter);
+            Assert.Equal(3, slices.Sum(s => s.counter) + probe.CurrentTimeSlize.counter);
+            Assert.Equal(3, probe.Counter);
+        }
     }
 }

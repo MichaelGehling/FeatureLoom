@@ -110,4 +110,34 @@ public class PatternExtractorTests
         Assert.True(extractor.TryExtract(new TextSegment("123baz"), out int bar));
         Assert.Equal(123, bar);
     }
+
+    [Theory]
+    [InlineData(false, "foo123baz")]
+    [InlineData(true, "123baz")]
+    public void PatternExtractor_WithFirstStaticElementAsString(bool removeFirst, string source)
+    {
+        var extractor = new PatternExtractor("foo{bar}baz", out string first, removeFirst);
+
+        Assert.Equal("foo", first);
+        Assert.True(extractor.TryExtract(source, out int bar));
+        Assert.Equal(123, bar);
+    }
+
+    [Fact]
+    public void PatternAndSize_ReflectTheParsedPattern()
+    {
+        var extractor = new PatternExtractor("({x},{y})");
+        Assert.Equal("({x},{y})", extractor.Pattern.ToString());
+        Assert.Equal(2, extractor.Size);
+    }
+
+    [Fact]
+    public void PatternWithoutPlaceholders_ExtractsNothing()
+    {
+        var extractor = new PatternExtractor("static", out string first, false);
+
+        Assert.Equal("static", first);
+        Assert.Equal(0, extractor.Size);
+        Assert.False(extractor.TryExtract("static", out string _));
+    }
 }

@@ -170,5 +170,47 @@ namespace FeatureLoom.MessageFlow
             Assert.Equal(10, r10);
             Assert.Equal(10, counter.Counter);
         }
+
+        [Fact]
+        public async Task RelativeWaitIsBasedOnCurrentCount()
+        {
+            using var testContext = FeatureLoom.Helpers.TestHelper.PrepareTestContext();
+            var counter = new MessageCounter();
+            counter.Post(1);
+            counter.Post(2);
+
+            var relative = counter.WaitForCountAsync(2, relative: true);
+            var alreadyMet = counter.WaitForCountAsync(2);
+            Assert.True(alreadyMet.IsCompleted);
+            Assert.Equal(2, await alreadyMet);
+
+            int value = 3;
+            counter.Post(in value);
+            Assert.False(relative.IsCompleted);
+            counter.Post(in value);
+
+            Assert.Equal(4, await relative);
+            Assert.Equal(4, counter.Counter);
+        }
+
+        [Fact]
+        public async Task SeveralWaitersReachingTheirCountAtOnceAreAllCompleted()
+        {
+            using var testContext = FeatureLoom.Helpers.TestHelper.PrepareTestContext();
+            var counter = new MessageCounter();
+            var waitA = counter.WaitForCountAsync(2);
+            var waitB = counter.WaitForCountAsync(2);
+            var waitC = counter.WaitForCountAsync(2);
+            var waitLater = counter.WaitForCountAsync(3);
+
+            counter.Post(1);
+            Assert.False(waitA.IsCompleted);
+            counter.Post(2);
+
+            Assert.Equal(new long[] { 2, 2, 2 }, await Task.WhenAll(waitA, waitB, waitC));
+            Assert.False(waitLater.IsCompleted);
+            counter.Post(3);
+            Assert.Equal(3, await waitLater);
+        }
     }
 }

@@ -336,5 +336,53 @@ namespace FeatureLoom.MessageFlow
             }
             Assert.False(buffer.TryReceive(out var _));
         }
+
+        [Fact]
+        public async Task ManyOperationsCombineLocalBatchAndUnderlyingReceiver()
+        {
+            using var testContext = TestHelper.PrepareTestContext();
+            var receiver = new QueueReceiver<int>();
+            var buffer = new ReceiverBuffer<int>(receiver, maxBufferSize: 3);
+            Assert.Equal(typeof(int), buffer.ConsumedMessageType);
+            for (int i = 1; i <= 3; i++) receiver.Post(i);
+
+            Assert.True(buffer.TryReceive(out int first));
+            Assert.Equal(1, first);
+            Assert.True(receiver.IsEmpty);
+            Assert.True(buffer.TryPeek(out int peekedLocal));
+            Assert.Equal(2, peekedLocal);
+
+            int four = 4;
+            buffer.Post(in four);
+            buffer.Post(5);
+            await buffer.PostAsync(6);
+            Assert.Equal(3, receiver.Count);
+
+            Assert.Empty(buffer.PeekMany(0).ToArray());
+            Assert.Empty(buffer.ReceiveMany(-1).ToArray());
+            Assert.Equal(new[] { 2, 3, 4, 5, 6 }, buffer.PeekMany(10).ToArray());
+            Assert.Equal(new[] { 2 }, buffer.ReceiveMany(1).ToArray());
+            Assert.Equal(new[] { 3, 4, 5, 6 }, buffer.ReceiveMany(10).ToArray());
+            Assert.True(buffer.IsEmpty);
+            Assert.Empty(buffer.ReceiveMany(10).ToArray());
+            Assert.Empty(buffer.PeekMany(10).ToArray());
+        }
+
+        [Fact]
+        public void ManyOperationsServeOnlyLocalBatchWhenUnderlyingReceiverIsEmpty()
+        {
+            using var testContext = TestHelper.PrepareTestContext();
+            var receiver = new QueueReceiver<int>(maxQueueSize: 3);
+            var buffer = new ReceiverBuffer<int>(receiver);
+            for (int i = 1; i <= 3; i++) receiver.Post(i);
+            Assert.True(buffer.IsFull);
+
+            Assert.True(buffer.TryReceive(out _));
+            Assert.False(buffer.IsFull);
+            Assert.Equal(new[] { 2, 3 }, buffer.PeekMany(10).ToArray());
+            Assert.Equal(new[] { 2, 3 }, buffer.ReceiveMany(10).ToArray());
+            Assert.True(buffer.IsEmpty);
+            Assert.False(buffer.TryPeek(out _));
+        }
     }
 }

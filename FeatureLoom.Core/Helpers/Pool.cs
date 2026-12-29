@@ -125,19 +125,30 @@ public sealed class Pool<T> where T : class
     }
 
     /// <summary>
-    /// Returns an item to the pool and provides a disposable handle that will return the item when disposed.
+    /// Disposable handle that returns a taken item to its pool when disposed.
+    /// The handle is a struct: dispose the original variable (e.g. via <c>using</c>), not a copy, to avoid returning the item twice.
     /// </summary>
     public struct ReturnHandle : IDisposable
     {
         private T item;
         private Pool<T> pool;
         private bool disposed;
+
+        /// <summary>
+        /// Creates a handle that returns <paramref name="item"/> to <paramref name="pool"/> when disposed.
+        /// </summary>
+        /// <param name="item">The item taken from the pool.</param>
+        /// <param name="pool">The pool the item is returned to.</param>
         public ReturnHandle(T item, Pool<T> pool)
         {
             this.item = item;
             this.pool = pool;
             this.disposed = false;
         }
+
+        /// <summary>
+        /// Returns the item to the pool. Further calls on the same handle have no effect.
+        /// </summary>
         public void Dispose()
         {
             if (!disposed)

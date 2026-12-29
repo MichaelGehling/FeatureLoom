@@ -212,6 +212,75 @@ namespace FeatureLoom.MessageFlow
             Assert.Throws<ArgumentNullException>(() => junction.ConnectOption<int>((IMessageFlowConnection)null, priority: 1));
         }
 
+        [Theory]
+        [InlineData(0, false)]
+        [InlineData(1, false)]
+        [InlineData(2, false)]
+        [InlineData(0, true)]
+        [InlineData(1, true)]
+        [InlineData(2, true)]
+        public async Task AllPostVariantsRouteToOptionsOrElse(int postVariant, bool multiOption)
+        {
+            using var testContext = FeatureLoom.Helpers.TestHelper.PrepareTestContext();
+
+            var junction = new Junction(multiOption);
+            var positive = new QueueReceiver<int>();
+            var even = new QueueReceiver<int>();
+            var fallback = new QueueReceiver<object>();
+            junction.ConnectOption<int>(positive, i => i > 0, priority: 2);
+            junction.ConnectOption<int>(even, i => i % 2 == 0, priority: 1);
+            junction.Else.ConnectTo(fallback);
+
+            await MessageFlowTestContracts.PostVariant(junction, 2, postVariant);   // positive and even
+            await MessageFlowTestContracts.PostVariant(junction, -2, postVariant);  // even only
+            await MessageFlowTestContracts.PostVariant(junction, -1, postVariant);  // no match
+            await MessageFlowTestContracts.PostVariant(junction, "text", postVariant); // wrong type
+
+            Assert.Equal(new[] { 2 }, MessageFlowTestContracts.Drain(positive));
+            Assert.Equal(multiOption ? new[] { 2, -2 } : new[] { -2 }, MessageFlowTestContracts.Drain(even));
+            Assert.Equal(new object[] { -1, "text" }, MessageFlowTestContracts.Drain(fallback));
+        }
+
+        [Theory]
+        [InlineData(0, true)]
+        [InlineData(1, true)]
+        [InlineData(2, true)]
+        [InlineData(0, false)]
+        [InlineData(1, false)]
+        [InlineData(2, false)]
+        public async Task UnmatchedMessagesAreDroppedWithoutElse(int postVariant, bool multiOption)
+        {
+            using var testContext = FeatureLoom.Helpers.TestHelper.PrepareTestContext();
+
+            var junction = new Junction(multiOption);
+            var option = new QueueReceiver<int>();
+            junction.ConnectOption<int>(option, i => i > 0);
+            junction.ConnectOption<string>(new QueueReceiver<string>());
+
+            await MessageFlowTestContracts.PostVariant(junction, -1, postVariant);
+            await MessageFlowTestContracts.PostVariant(junction, 1, postVariant);
+
+            Assert.Equal(new[] { 1 }, MessageFlowTestContracts.Drain(option));
+        }
+
+        [Fact]
+        public async Task MultiOptionWithSingleOptionUsesSingleOptionAsyncPath()
+        {
+            using var testContext = FeatureLoom.Helpers.TestHelper.PrepareTestContext();
+
+            var junction = new Junction(multiOption: true);
+            var option = new QueueReceiver<int>();
+            var fallback = new QueueReceiver<int>();
+            junction.ConnectOption<int>(option, i => i > 0);
+            junction.Else.ConnectTo(fallback);
+
+            await junction.PostAsync(1);
+            await junction.PostAsync(-1);
+
+            Assert.Equal(new[] { 1 }, MessageFlowTestContracts.Drain(option));
+            Assert.Equal(new[] { -1 }, MessageFlowTestContracts.Drain(fallback));
+        }
+
         [Fact]
         public void ConnectOption_OverloadSelection_WithExplicitCasts()
         {

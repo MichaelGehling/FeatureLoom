@@ -109,4 +109,77 @@ public class EnumHelperTests
     }
 
     enum NotSupportedEnum : ulong { A = 1 }
+
+    enum SparseEnum { A = 1, B = 5, C = 100 }
+
+    [Fact]
+    public void ToName_ValueWithoutDefinedName_FallsBackToEnumToString()
+    {
+        Assert.Equal("A, C", EnumHelper.ToName(FlagEnum.A | FlagEnum.C));
+        Assert.Equal("AB", EnumHelper.ToName(FlagEnum.A | FlagEnum.B));
+        Assert.Equal("42", EnumHelper.ToName((SequentialIntEnum)42));
+        Assert.Equal("-1", EnumHelper.ToName((SequentialIntEnum)(-1)));
+        Assert.Equal("7", EnumHelper.ToName((SparseEnum)7));
+        Assert.Equal("0", EnumHelper.ToName((EmptyEnum)0));
+    }
+
+    [Fact]
+    public void ToUtf8Name_ValueWithoutDefinedName_FallsBackToEnumToString()
+    {
+        Assert.Equal("A, C"u8.ToArray(), EnumHelper.ToUtf8Name(FlagEnum.A | FlagEnum.C));
+        Assert.Equal("42"u8.ToArray(), EnumHelper.ToUtf8Name((OffsetIntEnum)42));
+        Assert.Equal("7"u8.ToArray(), EnumHelper.ToUtf8Name((SparseEnum)7));
+    }
+
+    [Fact]
+    public void NonSequentialEnum_ResolvesNamesAndValues()
+    {
+        Assert.Equal("B", EnumHelper.ToName(SparseEnum.B));
+        Assert.Equal("C"u8.ToArray(), EnumHelper.ToUtf8Name(SparseEnum.C));
+        Assert.True(EnumHelper.TryFromInt(100, out SparseEnum value));
+        Assert.Equal(SparseEnum.C, value);
+        Assert.False(EnumHelper.TryFromInt(2, out SparseEnum _));
+    }
+
+    [Fact]
+    public void TryFromUtf8Name_ResolvesAllNamesIncludingAliases()
+    {
+        Assert.True(EnumHelper.TryFromUtf8Name(new ArraySegment<byte>("B"u8.ToArray()), out DuplicateEnum b));
+        Assert.Equal(DuplicateEnum.B, b);
+        Assert.True(EnumHelper.TryFromUtf8Name(new ArraySegment<byte>("C"u8.ToArray()), out DuplicateEnum c));
+        Assert.Equal(DuplicateEnum.C, c);
+        Assert.True(EnumHelper.TryFromUtf8Name(new ArraySegment<byte>("xxAByy"u8.ToArray(), 2, 2), out FlagEnum ab));
+        Assert.Equal(FlagEnum.AB, ab);
+    }
+
+    [Fact]
+    public void TryFromUtf8Name_UnknownOrCaseMismatch_ReturnsFalse()
+    {
+        Assert.False(EnumHelper.TryFromUtf8Name(new ArraySegment<byte>("b"u8.ToArray()), out DuplicateEnum _));
+        Assert.False(EnumHelper.TryFromUtf8Name(new ArraySegment<byte>("Z"u8.ToArray()), out DuplicateEnum _));
+        Assert.False(EnumHelper.TryFromUtf8Name(new ArraySegment<byte>("None2"u8.ToArray()), out FlagEnum _));
+        Assert.False(EnumHelper.TryFromUtf8Name(default, out FlagEnum _));
+        Assert.False(EnumHelper.TryFromUtf8Name(new ArraySegment<byte>("A"u8.ToArray()), out EmptyEnum _));
+    }
+
+    [Fact]
+    public void Compare_UsesUnderlyingValueOrder()
+    {
+        Assert.True(EnumHelper<ShortEnum>.Compare(ShortEnum.A, ShortEnum.C) < 0);
+        Assert.True(EnumHelper<SparseEnum>.Compare(SparseEnum.C, SparseEnum.A) > 0);
+        Assert.Equal(0, EnumHelper<SparseEnum>.Compare(SparseEnum.B, SparseEnum.B));
+    }
+
+    enum UShortEnum : ushort { A = 1, B = 60000 }
+    enum SByteEnum : sbyte { A = -5, B = 5 }
+
+    [Fact]
+    public void UShortAndSByteEnums_AreSupported()
+    {
+        Assert.Equal(60000, EnumHelper.ToInt(UShortEnum.B));
+        Assert.Equal("B", EnumHelper.ToName(UShortEnum.B));
+        Assert.Equal(-5, EnumHelper.ToInt(SByteEnum.A));
+        Assert.True(EnumHelper.TryFromInt(5, out SByteEnum value));
+        Assert.Equal(SByteEnum.B, value);
+    }
 }

@@ -104,6 +104,30 @@ public class LittleEndianTests
         Assert.Equal(new byte[] { 8, 7, 6, 5, 4, 3, 2, 1 }, buffer);
         Assert.Equal(0x0102030405060708UL, LittleEndian.ReadUInt64(buffer, 0));
     }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(3)]
+    [InlineData(5)]
+    [InlineData(8)]
+    public void BytewiseFallback_UsedOnBigEndianPlatforms_IsLittleEndian(int size)
+    {
+        // The big-endian branches can't run on the (little-endian) test machines, so the private fallbacks are checked directly.
+        var flags = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static;
+        var write = typeof(LittleEndian).GetMethod("WriteBytewise", flags);
+        var read = typeof(LittleEndian).GetMethod("ReadBytewise", flags);
+        const ulong value = 0x0807060504030201UL;
+        ulong expected = size == 8 ? value : value & ((1UL << (size * 8)) - 1);
+
+        var buffer = new byte[10];
+        write.Invoke(null, new object[] { buffer, 1, value, size });
+
+        for (int i = 0; i < size; i++) Assert.Equal((byte)(i + 1), buffer[1 + i]);
+        Assert.Equal(0, buffer[0]);
+        Assert.Equal(0, buffer[1 + size]);
+        Assert.Equal(expected, (ulong)read.Invoke(null, new object[] { buffer, 1, size }));
+        Assert.Equal(expected, LittleEndian.Read(buffer, 1, size));
+    }
 }
 
 public class Crc32Tests

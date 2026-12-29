@@ -40,6 +40,11 @@ public class SlicedBuffer<T>
 {
     [ThreadStatic]
     static LazyValue<SlicedBuffer<T>> shared;
+
+    /// <summary>
+    /// A lazily created buffer instance per thread (<see cref="ThreadStaticAttribute"/>), so it can be used without synchronization.
+    /// Slices must not be handed to other threads that may extend or reset them.
+    /// </summary>
     public static SlicedBuffer<T> Shared => shared.Obj;
 
     T[] buffer;
