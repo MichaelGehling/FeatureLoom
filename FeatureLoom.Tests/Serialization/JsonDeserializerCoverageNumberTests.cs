@@ -487,18 +487,86 @@ namespace FeatureLoom.Serialization
             Assert.Equal(2.5, holder.D);
         }
 
-        [Fact(Skip = "Open bug C56: double result depends on read path / buffer chunk boundaries (1 ULP)")]
+        [Fact]
         public void Double_ResultIsIndependentOfReadPath()
         {
-            // The scalar reader (general path) yields 15.357999999999999 while the number array bulk
-            // reader (compact path) yields the correctly rounded 15.358, so an array read from a stream
-            // can produce different values depending on where the buffer windows end.
+            // The scalar reader (general path) yielded 15.357999999999999 while the number array bulk
+            // reader (compact path) yielded the correctly rounded 15.358, so an array read from a stream
+            // could produce different values depending on where the buffer windows end.
             var deserializer = Create();
             Assert.True(deserializer.TryDeserialize("1535.80e-2", out double scalar));
             Assert.True(deserializer.TryDeserialize("[1535.80e-2]", out double[] array));
             Assert.True(deserializer.TryDeserialize(new ChunkedStream("[1535.80e-2]", 1), out double[] chunked));
+            Assert.Equal(15.358, scalar);
             Assert.Equal(array[0], scalar);
             Assert.Equal(array[0], chunked[0]);
+        }
+
+        [Fact]
+        public void Double_ShortMantissa_IsCorrectlyRoundedOnAllReadPaths()
+        {
+            // Values with up to 15 significant digits and a net decimal exponent within ±22 (the exact
+            // fast path range) must match the framework parser exactly, whether read as scalar, via the
+            // bulk array reader or from a stream that splits numbers across buffer windows.
+            var random = new Random(4711);
+            var texts = new List<string>();
+            for (int i = 0; i < 2000; i++)
+            {
+                long digits = (long)(random.NextDouble() * Math.Pow(10, random.Next(1, 16)));
+                string text = digits.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                int point = random.Next(0, text.Length + 1);
+                if (point < text.Length) text = text.Substring(0, point) + "." + text.Substring(point);
+                if (text.StartsWith(".")) text = "0" + text;
+                if (random.Next(3) == 0) text += "e" + random.Next(-7, 8).ToString(System.Globalization.CultureInfo.InvariantCulture);
+                if (random.Next(2) == 0) text = "-" + text;
+                texts.Add(text);
+            }
+
+            var deserializer = Create();
+            string json = "[" + string.Join(",", texts) + "]";
+            Assert.True(deserializer.TryDeserialize(json, out double[] array));
+            Assert.True(deserializer.TryDeserialize(new ChunkedStream(json, 7), out double[] chunked));
+            for (int i = 0; i < texts.Count; i++)
+            {
+                double expected = double.Parse(texts[i], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture);
+                Assert.True(deserializer.TryDeserialize(texts[i], out double scalar), texts[i]);
+                Assert.True(expected == scalar, $"{texts[i]}: expected {expected:R}, scalar {scalar:R}");
+                Assert.True(expected == array[i], $"{texts[i]}: expected {expected:R}, array {array[i]:R}");
+                Assert.True(expected == chunked[i], $"{texts[i]}: expected {expected:R}, chunked {chunked[i]:R}");
+            }
+        }
+
+        [Theory]
+        [InlineData("0.{z400}1e400", 0.1)]
+        [InlineData("-0.{z400}1e400", -0.1)]
+        [InlineData("1{z400}e-400", 1.0)]
+        [InlineData("125{z400}e-401", 12.5)]
+        [InlineData("1{z400}", double.PositiveInfinity)]
+        [InlineData("-1{z400}", double.NegativeInfinity)]
+        public void Double_HundredsOfDigitsWithCompensatingExponent(string pattern, double expected)
+        {
+            // The arithmetic path scaled the digits first, so the intermediate value underflowed to 0
+            // or overflowed to infinity before the exponent could compensate.
+            string json = pattern.Replace("{z400}", new string('0', 400));
+            var deserializer = Create();
+            Assert.True(deserializer.TryDeserialize(json, out double scalar));
+            Assert.Equal(expected, scalar);
+            Assert.True(deserializer.TryDeserialize("[" + json + "]", out double[] array));
+            Assert.Equal(expected, array[0]);
+        }
+
+        [Theory]
+        [InlineData("1.0287272E+09", 1.02872717E+09f)]
+        [InlineData("1028727200", 1.02872717E+09f)]
+        public void Float_ExactMidpoint_RoundsToEven(string json, float expected)
+        {
+            // The decimal lies exactly halfway between two floats. The former multi-step double
+            // composition was slightly above the midpoint, so the float conversion rounded up.
+            var deserializer = Create();
+            Assert.True(deserializer.TryDeserialize(json, out float value));
+            Assert.Equal(expected, value);
+            Assert.True(deserializer.TryDeserialize("[" + json + "]", out float[] array));
+            Assert.Equal(expected, array[0]);
         }
 
         public class DoubleHolder
@@ -506,13 +574,67 @@ namespace FeatureLoom.Serialization
             public double D;
         }
 
-        [Fact(Skip = "Open bug C55: exponent beyond int range wraps when cast to int")]
-        public void Double_HugeExponent_DoesNotWrap()
+        [Theory]
+        [InlineData("1e4294967297", double.PositiveInfinity)]
+        [InlineData("-1e4294967297", double.NegativeInfinity)]
+        [InlineData("1e99999999999999999999999", double.PositiveInfinity)]
+        [InlineData("1.5e2147483648", double.PositiveInfinity)]
+        [InlineData("1e-4294967295", 0.0)]
+        [InlineData("1e-99999999999999999999999", 0.0)]
+        [InlineData("0e99999999999", 0.0)]
+        [InlineData("1e000000000000000000000002", 100.0)]
+        public void Double_HugeExponent_DoesNotWrap(string json, double expected)
         {
-            TestHelper.PrepareTestContext();
+            // Exponents beyond the int range were cast with wrap-around, e.g. 1e4294967297 became 10.
             var deserializer = Create();
-            bool ok = deserializer.TryDeserialize("1e4294967297", out double value);
-            Assert.True(!ok || double.IsPositiveInfinity(value), $"ok={ok}, value={value:R}");
+            Assert.True(deserializer.TryDeserialize(json, out double value), json);
+            Assert.Equal(expected, value);
+            Assert.True(deserializer.TryDeserialize(json, out object boxed), json);
+            Assert.Equal(expected, Convert.ToDouble(boxed));
+            Assert.True(deserializer.TryDeserialize("[" + json + "]", out double[] array), json);
+            Assert.Equal(expected, array[0]);
+            Assert.True(deserializer.TryDeserialize("{\"D\":" + json + "}", out DoubleHolder holder), json);
+            Assert.Equal(expected, holder.D);
+        }
+
+        [Fact]
+        public void Double_HugeNegativeExponent_KeepsSignOfZero()
+        {
+            var deserializer = Create();
+            Assert.True(deserializer.TryDeserialize("-1e-4294967297", out double value));
+            Assert.Equal(0.0, value);
+            Assert.True(BitConverter.DoubleToInt64Bits(value) < 0);
+        }
+
+        [Fact]
+        public void Double_HugeExponent_SaturatesQuickly()
+        {
+            // The arithmetic exponent loop advances 19 powers per step and used to run to the end even
+            // after the value had saturated, i.e. about 50 million steps for the largest exponents.
+            var deserializer = Create();
+            var json = "[" + string.Join(",", Enumerable.Repeat("1e999999999,1e-999999999,1.5e-999999999", 200)) + "]";
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            Assert.True(deserializer.TryDeserialize(json, out double[] values));
+            sw.Stop();
+            Assert.Equal(600, values.Length);
+            Assert.True(sw.ElapsedMilliseconds < 2000, $"took {sw.ElapsedMilliseconds} ms");
+        }
+
+        [Theory]
+        [InlineData(40)]
+        [InlineData(100)]
+        [InlineData(1000)]
+        public void Double_CorrectlyRoundedPath_ManyFractionDigits(int zeros)
+        {
+            // Subnormal-range values are recomposed into a digit buffer; many leading fraction zeros
+            // behind a nonzero integer part used to overflow its fixed stack size.
+            string withInteger = "1." + new string('0', zeros) + "1e-300";
+            string withoutInteger = "0." + new string('0', zeros) + "25e-300";
+            var deserializer = Create();
+            Assert.True(deserializer.TryDeserialize(withInteger, out double a), withInteger);
+            Assert.Equal(double.Parse(withInteger, System.Globalization.CultureInfo.InvariantCulture), a);
+            Assert.True(deserializer.TryDeserialize(withoutInteger, out double b), withoutInteger);
+            Assert.Equal(double.Parse(withoutInteger, System.Globalization.CultureInfo.InvariantCulture), b);
         }
     }
 }

@@ -79,7 +79,7 @@ See [02 Settings model](02-settings-model.md) for how settings are compiled and 
 | Numbers in strings | accepted | deserializer `strict = true` |
 | Errors | `TryDeserialize` returns `false`, exception is logged | deserializer `rethrowExceptions`, `logCatchedExceptions` |
 | String cache | on | deserializer `useStringCache` ([03](03-type-configuration.md)) |
-| Nesting depth | max. 1024 levels of objects/arrays (`maxDepth` 1000, rounded up to a multiple of 32); exceeding fails with an exception instead of a stack overflow. Additionally the remaining stack is checked every 32 levels (`InsufficientExecutionStackException`), which protects small thread stacks. | serializer and deserializer `maxDepth` |
+| Nesting depth | max. 1024 levels of objects/arrays (`maxDepth` 1000, rounded up to a multiple of 32); exceeding fails with an exception instead of a stack overflow. Additionally the remaining stack is checked every 32 levels (`InsufficientExecutionStackException`), which protects small thread stacks but can fail earlier: with a 1 MB thread stack, reading as `object` reaches 1024 levels on .NET 8+, but only about 770 on .NET Framework (measured on x64). Read deeper input on a thread with a larger stack. | serializer and deserializer `maxDepth` |
 
 ## Next steps
 

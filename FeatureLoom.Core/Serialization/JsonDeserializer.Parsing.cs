@@ -1404,11 +1404,7 @@ public sealed partial class JsonDeserializer
             (isNegative && integerValue > 1UL + long.MaxValue))
         {
             int exp = 0;
-            if (hasExponentPart)
-            {
-                exp = (int)exponentPart;
-                if (isExponentNegative) exp = -exp;
-            }
+            if (hasExponentPart) exp = ToClampedExponent(exponentPart, isExponentNegative);
 
             return ComposeDouble(isNegative, integerPart, decimalPart, numDecimalDigits, exp, droppedIntegerDigits);
         }
@@ -1754,11 +1750,7 @@ public sealed partial class JsonDeserializer
             out int droppedIntegerDigits);
 
         int exponent = 0;
-        if (hasExponentPart)
-        {
-            exponent = (int)exponentPart;
-            if (isExponentNegative) exponent = -exponent;
-        }
+        if (hasExponentPart) exponent = ToClampedExponent(exponentPart, isExponentNegative);
 
         return ComposeDouble(isNegative, integerPart, decimalPart, numDecimalDigits, exponent, droppedIntegerDigits);
     }
@@ -1799,11 +1791,7 @@ public sealed partial class JsonDeserializer
         }
 
         int exponent = 0;
-        if (hasExponentPart)
-        {
-            exponent = (int)exponentPart;
-            if (isExponentNegative) exponent = -exponent;
-        }
+        if (hasExponentPart) exponent = ToClampedExponent(exponentPart, isExponentNegative);
 
         value = ComposeDouble(isNegative, integerPart, decimalPart, decimalDigits, exponent, droppedIntegerDigits);
         return true;
@@ -2200,19 +2188,64 @@ public sealed partial class JsonDeserializer
     const int correctlyRoundedExponentThreshold = -290;
 
     /// <summary>
+    /// Maximum number of fraction digits or dropped integer digits that <see cref="ComposeDouble"/>
+    /// scales arithmetically. Beyond that the intermediate value could underflow or overflow before
+    /// the exponent compensates, so the correctly-rounded conversion is used instead.
+    /// </summary>
+    const int maxArithmeticDigitShift = 290;
+
+    /// <summary>
+    /// Exponents are clamped to this magnitude before they enter the int arithmetic of
+    /// <see cref="ComposeDouble"/>. It lies far beyond the double range, so the result still
+    /// saturates to infinity or zero, while the sum with digit counts cannot wrap.
+    /// </summary>
+    const int maxExponentMagnitude = 1_000_000_000;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static int ToClampedExponent(ulong exponentPart, bool isExponentNegative)
+    {
+        int exponent = exponentPart > maxExponentMagnitude ? maxExponentMagnitude : (int)exponentPart;
+        return isExponentNegative ? -exponent : exponent;
+    }
+
+    /// <summary>
     /// Combines the parsed number components into a double.
     /// <para>
-    /// The common case scales the accumulated mantissa arithmetically, which is fast and accurate
-    /// to about 1 ULP for ordinary magnitudes. Values that scale down into the subnormal range are
-    /// recomposed and parsed with a correctly-rounded conversion instead, because there the
-    /// arithmetic path can be off by a large fraction of the value rather than a few ULP.
+    /// Most values take an exact fast path (Clinger): if all digits fit into a mantissa of at most
+    /// 2^53 and the net decimal exponent is within ±22, mantissa and power of ten are both exact
+    /// doubles, so the single multiplication or division is correctly rounded. This is the same
+    /// rule the number array bulk reader applies, so both paths yield identical results.
+    /// </para>
+    /// <para>
+    /// Other values scale the accumulated digits arithmetically, which is fast and accurate to
+    /// about 1 ULP for ordinary magnitudes. Values that scale down into the subnormal range or carry
+    /// hundreds of fraction or integer digits are recomposed and parsed with a correctly-rounded
+    /// conversion instead, because there the arithmetic path can be off by a large fraction of the
+    /// value (or underflow/overflow in between) rather than a few ULP.
     /// </para>
     /// </summary>
     double ComposeDouble(bool isNegative, ulong integerPart, ulong decimalPart, int numDecimalDigits,
         int exponent, int droppedIntegerDigits)
     {
+        if (droppedIntegerDigits == 0 && (uint)numDecimalDigits < (uint)maxIntegerPartForExactMantissa.Length &&
+            integerPart <= maxIntegerPartForExactMantissa[numDecimalDigits])
+        {
+            int netExponent = exponent - numDecimalDigits;
+            ulong mantissa = integerPart * exponentFactorMap[numDecimalDigits] + decimalPart;
+            if (mantissa <= maxExactMantissa && (uint)(netExponent + maxExactPowerOfTen) <= 2 * maxExactPowerOfTen)
+            {
+                double result = (long)mantissa;
+                if (netExponent > 0) result *= exactPowersOfTen[netExponent];
+                else if (netExponent < 0) result /= exactPowersOfTen[-netExponent];
+                return isNegative ? -result : result;
+            }
+        }
+
         int effectiveExponent = exponent + droppedIntegerDigits - numDecimalDigits;
-        if (effectiveExponent < correctlyRoundedExponentThreshold)
+        // Hundreds of fraction or dropped integer digits would underflow/overflow the intermediate
+        // value before a compensating exponent is applied (e.g. "0.<400 zeros>1e400").
+        if (effectiveExponent < correctlyRoundedExponentThreshold ||
+            numDecimalDigits > maxArithmeticDigitShift || droppedIntegerDigits > maxArithmeticDigitShift)
         {
             return ComposeDoubleCorrectlyRounded(isNegative, integerPart, decimalPart,
                 numDecimalDigits, effectiveExponent);
@@ -2229,38 +2262,85 @@ public sealed partial class JsonDeserializer
         return value;
     }
 
+    /// <summary>2^53: every integer up to this value is exactly representable as double.</summary>
+    const ulong maxExactMantissa = 1UL << 53;
+
+    /// <summary>10^22 is the largest power of ten that is exactly representable as double.</summary>
+    const int maxExactPowerOfTen = 22;
+
+    static readonly double[] exactPowersOfTen =
+    {
+        1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11,
+        1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22
+    };
+
+    /// <summary>
+    /// Largest integer part that, shifted left by the given number of fraction digits, stays
+    /// within <see cref="maxExactMantissa"/>. Precomputed to avoid a 64 bit division per value.
+    /// </summary>
+    static readonly ulong[] maxIntegerPartForExactMantissa = CreateMaxIntegerPartForExactMantissa();
+
+    static ulong[] CreateMaxIntegerPartForExactMantissa()
+    {
+        var limits = new ulong[20];
+        ulong factor = 1;
+        for (int i = 0; i < limits.Length; i++)
+        {
+            limits[i] = maxExactMantissa / factor;
+            factor *= 10;
+        }
+        return limits;
+    }
+
     /// <summary>
     /// Rebuilds the significant digits and defers to the framework parser, which performs a
     /// correctly-rounded decimal to binary conversion. Only reached for the rare subnormal range.
     /// <para>
-    /// The digits are written into a stack buffer so the conversion stays allocation free on
-    /// targets that can parse from a span. A ulong mantissa is at most 20 digits, plus sign,
-    /// decimal point, exponent marker and a 4 character exponent, so 48 chars is always enough.
+    /// With a zero integer part the fraction digits are written as an integer mantissa scaled by
+    /// the effective exponent, as its leading zeros do not change the value. Otherwise the digits
+    /// keep their decimal point, because some framework parsers lose precision when a very long
+    /// integer mantissa is paired with a large negative exponent. The digits are written into a
+    /// stack buffer so the conversion stays allocation free on targets that can parse from a span;
+    /// only a nonzero integer part combined with very many fraction digits needs a heap buffer.
     /// </para>
     /// </summary>
     static double ComposeDoubleCorrectlyRounded(bool isNegative, ulong integerPart, ulong decimalPart,
         int numDecimalDigits, int effectiveExponent)
     {
+        bool writeFractionAsMantissa = integerPart == 0 && numDecimalDigits > 0;
+        int exponent = writeFractionAsMantissa ? effectiveExponent : effectiveExponent + numDecimalDigits;
 #if !NETSTANDARD2_0
-        Span<char> buffer = stackalloc char[48];
+        // sign + 20 integer digits + decimal point + fraction digits + exponent marker + 11 exponent chars
+        int maxLength = 1 + 20 + 1 + (writeFractionAsMantissa ? 20 : numDecimalDigits) + 1 + 11;
+        Span<char> buffer = maxLength <= 64 ? stackalloc char[64] : new char[maxLength];
         int pos = 0;
+        int written;
 
         if (isNegative) buffer[pos++] = '-';
 
-        integerPart.TryFormat(buffer.Slice(pos), out int written, default, CultureInfo.InvariantCulture);
-        pos += written;
-
-        if (numDecimalDigits > 0)
+        if (writeFractionAsMantissa)
         {
-            // The accumulator drops leading zeros of the fraction, so restore them.
-            int fractionDigits = CountDigits(decimalPart);
-            for (int i = fractionDigits; i < numDecimalDigits; i++) buffer[pos++] = '0';
             decimalPart.TryFormat(buffer.Slice(pos), out written, default, CultureInfo.InvariantCulture);
             pos += written;
         }
+        else
+        {
+            integerPart.TryFormat(buffer.Slice(pos), out written, default, CultureInfo.InvariantCulture);
+            pos += written;
+
+            if (numDecimalDigits > 0)
+            {
+                buffer[pos++] = '.';
+                // The accumulator drops leading zeros of the fraction, so restore them.
+                int fractionDigits = CountDigits(decimalPart);
+                for (int i = fractionDigits; i < numDecimalDigits; i++) buffer[pos++] = '0';
+                decimalPart.TryFormat(buffer.Slice(pos), out written, default, CultureInfo.InvariantCulture);
+                pos += written;
+            }
+        }
 
         buffer[pos++] = 'E';
-        effectiveExponent.TryFormat(buffer.Slice(pos), out written, default, CultureInfo.InvariantCulture);
+        exponent.TryFormat(buffer.Slice(pos), out written, default, CultureInfo.InvariantCulture);
         pos += written;
 
         if (double.TryParse(buffer.Slice(0, pos), NumberStyles.Float, CultureInfo.InvariantCulture, out double result))
@@ -2270,15 +2350,23 @@ public sealed partial class JsonDeserializer
 #else
         var sb = new StringBuilder(48);
         if (isNegative) sb.Append('-');
-        sb.Append(integerPart.ToString(CultureInfo.InvariantCulture));
-        if (numDecimalDigits > 0)
+        if (writeFractionAsMantissa)
         {
-            string fraction = decimalPart.ToString(CultureInfo.InvariantCulture);
-            for (int i = fraction.Length; i < numDecimalDigits; i++) sb.Append('0');
-            sb.Append(fraction);
+            sb.Append(decimalPart.ToString(CultureInfo.InvariantCulture));
+        }
+        else
+        {
+            sb.Append(integerPart.ToString(CultureInfo.InvariantCulture));
+            if (numDecimalDigits > 0)
+            {
+                sb.Append('.');
+                string fraction = decimalPart.ToString(CultureInfo.InvariantCulture);
+                for (int i = fraction.Length; i < numDecimalDigits; i++) sb.Append('0');
+                sb.Append(fraction);
+            }
         }
         sb.Append('E');
-        sb.Append(effectiveExponent.ToString(CultureInfo.InvariantCulture));
+        sb.Append(exponent.ToString(CultureInfo.InvariantCulture));
 
         if (double.TryParse(sb.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out double result))
         {
@@ -2287,7 +2375,9 @@ public sealed partial class JsonDeserializer
             return result;
         }
 #endif
-        // Underflow past double.Epsilon: preserve the sign of the zero.
+        // The parser failed only on range errors (.NET Framework rejects overflow): saturate to
+        // infinity, or to zero with the sign preserved for an underflow past double.Epsilon.
+        if (effectiveExponent > 0) return isNegative ? double.NegativeInfinity : double.PositiveInfinity;
         return isNegative ? -0.0 : 0.0;
     }
 
@@ -2299,6 +2389,13 @@ public sealed partial class JsonDeserializer
         return digits;
     }
 #endif
+
+    /// <summary>
+    /// Any finite double saturates to infinity when multiplied by 10^700 and to zero when divided
+    /// by it, so larger exponents can be clamped without changing the result. This bounds the
+    /// scaling loops of <see cref="ApplyExponent"/> without a saturation check per iteration.
+    /// </summary>
+    const int saturatingExponent = 700;
 
     double ApplyExponent(double value, int exponent)
     {
@@ -2314,6 +2411,7 @@ public sealed partial class JsonDeserializer
                 return value;
             }
 
+            if (exponent > saturatingExponent) exponent = saturatingExponent;
             while (exponent > 0)
             {
                 int partialExp = exponent;
@@ -2338,6 +2436,7 @@ public sealed partial class JsonDeserializer
                 return value;
             }
 
+            if (exponent > saturatingExponent) exponent = saturatingExponent;
             while (exponent > 0)
             {
                 int partialExp = exponent;

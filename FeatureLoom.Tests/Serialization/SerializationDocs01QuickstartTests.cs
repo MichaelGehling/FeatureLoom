@@ -288,8 +288,34 @@ public class SerializationDocs01QuickstartTests : SerializationDocsTestBase
         string Nested(int depth) => new string('[', depth) + "1" + new string(']', depth);
         var deserializer = new JsonDeserializer(s => s.logCatchedExceptions = false);
 
-        Assert.True(deserializer.TryDeserialize(Nested(1024), out object _));
-        Assert.False(deserializer.TryDeserialize(Nested(1025), out object _));
+        // The execution stack check can trip before maxDepth on a 1 MB stack (on .NET Framework at
+        // about 770 levels), so the depth limit itself is verified on a thread with a larger stack.
+        bool atLimit = false, beyondLimit = true;
+        RunWithStackSize(4 * 1024 * 1024, () =>
+        {
+            atLimit = deserializer.TryDeserialize(Nested(1024), out object _);
+            beyondLimit = deserializer.TryDeserialize(Nested(1025), out object _);
+        });
+        Assert.True(atLimit);
+        Assert.False(beyondLimit);
+
+        // On a small stack the stack check fails the call gracefully instead of crashing the process.
+        bool onSmallStack = true;
+        RunWithStackSize(256 * 1024, () => onSmallStack = deserializer.TryDeserialize(Nested(1024), out object _));
+        Assert.False(onSmallStack);
+    }
+
+    static void RunWithStackSize(int stackSize, Action action)
+    {
+        Exception error = null;
+        var thread = new System.Threading.Thread(() =>
+        {
+            try { action(); }
+            catch (Exception e) { error = e; }
+        }, stackSize);
+        thread.Start();
+        thread.Join();
+        if (error != null) throw new Exception("Action failed on the dedicated thread.", error);
     }
 
     static int CountOccurrences(string text, string pattern)

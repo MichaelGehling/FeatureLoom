@@ -49,6 +49,7 @@ public class DeserializeDoubleValuesTest
 
     MemoryStream featureStream_Single = new MemoryStream();
     MemoryStream featureStream_Array = new MemoryStream();
+    MemoryStream featureStream_Members = new MemoryStream();
 
     [GlobalSetup]
     public void Setup()
@@ -56,8 +57,15 @@ public class DeserializeDoubleValuesTest
         array = new double[BenchmarkSettings.ArraySize];
         for (int i = 0; i < array.Length; i++) array[i] = value;
 
+        var records = new DoubleRecord[BenchmarkSettings.ArraySize / 8];
+        for (int i = 0; i < records.Length; i++)
+        {
+            records[i] = new DoubleRecord { A = value, B = value, C = value, D = value, E = value, F = value, G = value, H = value };
+        }
+
         featureJsonSerializer.Serialize(featureStream_Single, value);
         featureJsonSerializer.Serialize(featureStream_Array, array);
+        featureJsonSerializer.Serialize(featureStream_Members, records);
 
         SampleOutput.Collect($"Double({value:R})", value, featureJsonSerializer, systemTextJsonSerializerSettings);
     }
@@ -132,4 +140,42 @@ public class DeserializeDoubleValuesTest
         }
     }
 #endif
+
+    /// <summary>
+    /// Object with several double members. Unlike the array case, which uses the bulk number
+    /// reader, every member goes through the scalar double reader.
+    /// </summary>
+    public class DoubleRecord
+    {
+        public double A { get; set; }
+        public double B { get; set; }
+        public double C { get; set; }
+        public double D { get; set; }
+        public double E { get; set; }
+        public double F { get; set; }
+        public double G { get; set; }
+        public double H { get; set; }
+    }
+
+    [BenchmarkCategory("Members")]
+    [Benchmark(OperationsPerInvoke = BenchmarkSettings.ArrayIterations)]
+    public void DeserializeDouble_Members_Feature()
+    {
+        for (int i = 0; i < BenchmarkSettings.ArrayIterations; i++)
+        {
+            featureStream_Members.Position = 0;
+            featureJsonDeserializer.TryDeserialize(featureStream_Members, out DoubleRecord[] result);
+        }
+    }
+
+    [BenchmarkCategory("Members")]
+    [Benchmark(Baseline = true, OperationsPerInvoke = BenchmarkSettings.ArrayIterations)]
+    public void DeserializeDouble_Members_SystemText()
+    {
+        for (int i = 0; i < BenchmarkSettings.ArrayIterations; i++)
+        {
+            featureStream_Members.Position = 0;
+            DoubleRecord[] result = System.Text.Json.JsonSerializer.Deserialize<DoubleRecord[]>(featureStream_Members, systemTextJsonSerializerSettings);
+        }
+    }
 }

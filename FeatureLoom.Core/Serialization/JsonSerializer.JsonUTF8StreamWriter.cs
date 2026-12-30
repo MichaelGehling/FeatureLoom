@@ -2959,31 +2959,13 @@ public sealed partial class JsonSerializer
                 return;
             }
 
-            value = CalculateNumDigits(value, out int exponent, out int numIntegralDigits, out int numFractionalDigits, out bool printExponent, out bool failed);
-            if (failed)
-            {
-                WriteString(inputValue.ToString(CultureInfo.InvariantCulture));
-                return;
-            }
-
+            // All other values are formatted by the framework in their shortest round-trippable
+            // form. The former hand-rolled extraction was limited to 7 significant digits and
+            // was not verified, so most values did not round-trip (float.MaxValue even read back
+            // as Infinity).
             if (isNegative) WriteToBufferWithoutCheck((byte)'-');
-
-            float integralPart = (float)Math.Floor(value);
-            float fractionalPart = value - integralPart;
-
-            WriteIntegralPart(numIntegralDigits, integralPart);
-
-            if (fractionalPart > 0)
-            {
-                WriteToBufferWithoutCheck((byte)'.');
-                WriteFractionalPart(numFractionalDigits, fractionalPart);
-            }
-
-            if (printExponent)
-            {
-                WriteToBuffer((byte)'E');
-                WriteExponent(exponent);
-            }
+            WriteShortestRoundTrippable(value);
+            return;
 
             // Local Functions
 
@@ -2999,128 +2981,48 @@ public sealed partial class JsonSerializer
                     if (Single.IsNaN(value)) WriteToBuffer(NAN);
                     else if (Single.IsNegativeInfinity(value)) WriteToBuffer(NEG_INFINITY);
                     else if (Single.IsPositiveInfinity(value)) WriteToBuffer(POS_INFINITY);
-                    else WriteString(value.ToString(CultureInfo.InvariantCulture)); // Then it must be subnormal
+                    else
+                    {
+                        // Reached before the reservation below, so it has to reserve itself.
+                        EnsureFreeBufferSpace(32);
+                        WriteShortestRoundTrippable(value); // Then it must be subnormal
+                    }
                     return true;
                 }
 
                 return false;
-            }                
-
-            void WriteIntegralPart(int numIntegralDigits, float integralPart)
-            {
-                if (integralPart == 0)
-                {
-                    WriteToBufferWithoutCheck((byte)'0');
-                }
-                else
-                {
-
-                    int integralInt = (int)integralPart;
-                    int index = numIntegralDigits;
-                    int numLeadingZeros = 0;
-
-                    for (int i = 0; i < numIntegralDigits; i++)
-                    {
-                        integralInt = (int)Math.DivRem(integralInt, 10, out long digitLong);
-                        tempBuffer[index--] = (byte)('0' + (byte)digitLong);
-                        if (digitLong == 0) numLeadingZeros++;
-                        else numLeadingZeros = 0;
-                    }
-                    index += numLeadingZeros;
-                    WriteToBufferWithoutCheck(tempBuffer, index + 1, numIntegralDigits - index);
-                }
             }
-
-            void WriteFractionalPart(int numFractionalDigits, float fractionalPart)
-            {
-                if (numFractionalDigits == 0)
-                {
-                    if (fractionalPart >= 0.5f) WriteToBufferWithoutCheck((byte)'1');
-                    else WriteToBufferWithoutCheck((byte)'0');
-                    return;
-                }
-
-                int firstFractionalDigitIndex = mainBufferCount;
-                for (int i = 0; i <= numFractionalDigits; i++)
-                {
-                    fractionalPart *= 10;
-                    byte digit = (byte)fractionalPart;
-                    fractionalPart -= digit;
-                    WriteToBufferWithoutCheck((byte)('0' + digit));
-                }
-
-                int correctionIndex = mainBufferCount - 1;
-                while (mainBuffer[correctionIndex] == '0' && correctionIndex > firstFractionalDigitIndex)
-                {
-                    correctionIndex--;
-                }
-                int oldMainBufferCount = mainBufferCount;
-                mainBufferCount = correctionIndex + 1;
-                if (oldMainBufferCount != mainBufferCount)
-                {
-                    return;
-                }
-
-                while (mainBuffer[correctionIndex] == '9' && correctionIndex > firstFractionalDigitIndex)
-                {
-                    correctionIndex--;
-                }
-
-                if (mainBuffer[correctionIndex] < '9')
-                {
-                    mainBuffer[correctionIndex] += 1;
-                    mainBufferCount = correctionIndex + 1;
-                    return;
-                }
-            }
-
         }
 
-        float CalculateNumDigits(float value, out int exponent, out int numIntegralDigits, out int numFractionalDigits, out bool printExponent, out bool failed)
+        /// <summary>
+        /// Writes the shortest round-trippable representation of the float value using the
+        /// framework formatter. The caller must have reserved at least 32 free bytes.
+        /// </summary>
+        private void WriteShortestRoundTrippable(float value)
         {
-
 #if NETSTANDARD2_0
-            return (float)CalculateNumDigits((double)value, out exponent, out numIntegralDigits, out numFractionalDigits, out printExponent, out failed, 16);
-#else
-            const int MAX_SIGNIFICANT_DIGITS = 7;
-            const int POS_EXPONENT_LIMIT = FLOAT_POS_EXPONENT_LIMIT;
-            const int NEG_EXPONENT_LIMIT = -5;
-
-            int bits = BitConverter.SingleToInt32Bits(value);
-            int binaryExponent = ((bits >> 23) & 0xFF) - 127;
-            exponent = (int)(binaryExponent * 0.34f);
-            numIntegralDigits = Math.Max(0, exponent + 1);
-            numFractionalDigits = Math.Max(0, MAX_SIGNIFICANT_DIGITS - numIntegralDigits);
-            printExponent = false;
-
-            failed = false;
-            if (exponent < NEG_EXPONENT_LIMIT || exponent > POS_EXPONENT_LIMIT)
+            // .NET Framework's "R" jumps from G7 directly to G9 and so is not always the shortest
+            // round-trippable form. TryParse: near float.MaxValue G7/G8 may round beyond range,
+            // which the parser on net48 rejects.
+            string s = value.ToString("G7", CultureInfo.InvariantCulture);
+            if (!float.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out float parsed) || parsed != value)
             {
-                printExponent = true;
-                value = (float)(value * Math.Pow(10, -exponent));
-
-                if (value == 0 || IsSpecial(value))
+                s = value.ToString("G8", CultureInfo.InvariantCulture);
+                if (!float.TryParse(s, NumberStyles.Float, CultureInfo.InvariantCulture, out parsed) || parsed != value)
                 {
-                    // In extreme cases, we can't calculate the digits properly.
-                    failed = true;
-                    return value;
+                    s = value.ToString("G9", CultureInfo.InvariantCulture);
                 }
-
-                while (value < 1)
-                {
-                    value *= 10;
-                    exponent -= 1;
-                }
-                while (value >= 10)
-                {
-                    value /= 10;
-                    exponent += 1;
-                }
-                numIntegralDigits = 1;
-                numFractionalDigits = MAX_SIGNIFICANT_DIGITS - 2;
             }
-
-            return value;
+            WriteString(s);
+#else
+            if (Utf8Formatter.TryFormat(value, new Span<byte>(mainBuffer, mainBufferCount, mainBuffer.Length - mainBufferCount), out int written))
+            {
+                mainBufferCount += written;
+            }
+            else
+            {
+                WriteString(value.ToString("R", CultureInfo.InvariantCulture));
+            }
 #endif
         }
 
@@ -3393,15 +3295,10 @@ public sealed partial class JsonSerializer
         private const int POS_EXPONENT_LIMIT = 13;
 
         /// <summary>
-        /// Highest decimal exponent that is still written in plain notation for float.
-        /// On NETSTANDARD2_0 the float path delegates to the double digit calculation,
-        /// so it uses the same limit there.
+        /// Highest decimal exponent that is still written in plain notation for exactly
+        /// representable integral floats (all of them, as they stay below 2^24).
         /// </summary>
-#if NETSTANDARD2_0
-        private const int FLOAT_POS_EXPONENT_LIMIT = POS_EXPONENT_LIMIT;
-#else
         private const int FLOAT_POS_EXPONENT_LIMIT = 7;
-#endif
 
         /// <summary>
         /// 2^53: below that, every integral double is exactly representable as long and

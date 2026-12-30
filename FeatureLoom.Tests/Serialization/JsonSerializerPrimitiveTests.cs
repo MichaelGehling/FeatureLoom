@@ -230,9 +230,58 @@ namespace FeatureLoom.Serialization
         [Theory]
         [InlineData(0f, "0")]
         [InlineData(1.5f, "1.5")]
+        [InlineData(0.1f, "0.1")]
+        [InlineData(123.456f, "123.456")]
+        [InlineData(1f / 3f, "0.33333334")]
+        [InlineData(16777216f, "16777216")]
+        [InlineData(1e20f, "1E+20")]
+        [InlineData(-2.5e-7f, "-2.5E-07")]
         public void Serialize_Float(float value, string expected)
         {
             AssertSerialized(value, expected);
+        }
+
+        [Fact]
+        public void Serialize_Float_RoundTripsExactly()
+        {
+            // Floats used to be written with at most 7 significant digits, so most values did not
+            // round-trip and float.MaxValue was written as 3.402824E+38, which reads back as Infinity.
+            var serializer = new JsonSerializer();
+            var deserializer = new JsonDeserializer();
+            var random = new Random(12345);
+            var buffer = new byte[4];
+
+            void AssertRoundTrip(float value)
+            {
+                string json = serializer.Serialize(value);
+                Assert.True(deserializer.TryDeserialize(json, out float read), json);
+                Assert.Equal(value, read);
+                Assert.True(float.TryParse(json, NumberStyles.Float, CultureInfo.InvariantCulture, out float parsed), json);
+                Assert.Equal(value, parsed);
+            }
+
+            foreach (float value in new[]
+            {
+                1f/3f, 3.33f, 0.1f, 1e-7f, 1e20f, 16777217f, 12345.678f,
+                float.Epsilon, float.MaxValue, float.MinValue, -1f, 1f, 1.17549435E-38f
+            })
+            {
+                AssertRoundTrip(value);
+            }
+
+            for (int i = 0; i < 10000; i++)
+            {
+                random.NextBytes(buffer);
+                float value = BitConverter.ToSingle(buffer, 0);
+                if (float.IsNaN(value) || float.IsInfinity(value)) continue;
+                AssertRoundTrip(value);
+            }
+
+            for (int i = 0; i < 10000; i++)
+            {
+                float value = (float)((random.NextDouble() - 0.5) * Math.Pow(10, random.Next(-5, 8)));
+                AssertRoundTrip(value);
+            }
         }
 
         [Theory]
