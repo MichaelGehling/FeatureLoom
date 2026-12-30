@@ -38,6 +38,14 @@ serializer.Serialize(orders);
 | `JsonPath` *(default)* | `{"$ref":"$.Items[0]"}`; no extra members on referenced objects |
 | `IdBased` | `$id` on every tracked object, `{"$ref":"1"}`; arrays as `{"$id":"1","$values":[…]}`; STJ/Newtonsoft compatible |
 
+In `JsonPath` refs, names that are empty or contain `.` or `[` are written as quoted segments, with
+single quotes doubled: key `a.b` → `$['a.b']`, key `it's.x` → `$['it''s.x']`, float key `-1.5` →
+`$['-1.5']`. All other names use the dot notation, array elements `[i]`.
+
+Custom writers built with the object/array builders provide these names automatically. Values written
+through `PrepareTypeWriter` or a raw writer have no name, so a `JsonPath` ref into them throws an
+`InvalidOperationException`; use `IdBased` for such types.
+
 ⚠ **Competitors**: STJ `ReferenceHandler.Preserve` and Newtonsoft `PreserveReferencesHandling` only
 support the `$id` format. It tags *every* object, even those never referenced, which inflates
 output and makes it harder to read. Neither offers "break cycles but keep duplicates"

@@ -52,7 +52,7 @@ TCP/RPC get no separate test/doc work in phase 3; they are covered by phase 4.
 | RPC | 57 | 2 | – | phase 4 |
 | Scheduling | 73 | 15 → 100 | ✔ | ✅ phase 3, wave A (E22–E25) |
 | ~~Security~~ | – | – | – | moved to `FeatureLoom.Web` (D4) |
-| Serialization | 78 (re-measure open) | 31 → 100 | ✔ (JSON) | 🔄 phase 3, wave C (E120–E133 fixed; C54–C67 open) |
+| Serialization | 78 (re-measure open) | 31 → 100 | ✔ (JSON) | 🔄 phase 3, wave C (E120–E133, E136–E138 fixed; C55–C68 open) |
 | Statemachines | 0 | 28 | – | phase 4 |
 | Storages | 23 | 0 | – | frozen (D3) |
 | Synchronization | 70 | 74 → 100 | ✔ | ✅ phase 3, wave B (E46–E58) |

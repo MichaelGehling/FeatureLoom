@@ -63,7 +63,9 @@ namespace FeatureLoom.Serialization
         private static void AssertKeys<K>(K key1, K key2, string key1Json, string key2Json, bool enumAsString = false)
         {
             var shared = new Holder { Value = 42 };
-            string expectedRef = $"{{\"{key1Json}\":{{\"Value\":42}},\"{key2Json}\":{{\"$ref\":\"$.{key1Json}\"}}}}";
+            // Keys containing '.' or '[' are written as quoted path segments (C54).
+            string refPath = key1Json.IndexOfAny(new[] { '.', '[' }) >= 0 ? $"$['{key1Json}']" : $"$.{key1Json}";
+            string expectedRef = $"{{\"{key1Json}\":{{\"Value\":42}},\"{key2Json}\":{{\"$ref\":\"{refPath}\"}}}}";
             string expectedPlain = $"{{\"{key1Json}\":{{\"Value\":42}},\"{key2Json}\":{{\"Value\":42}}}}";
             string expectedInts = $"{{\"{key1Json}\":1,\"{key2Json}\":2}}";
 
@@ -167,7 +169,7 @@ namespace FeatureLoom.Serialization
             Assert.Same(copy["ab"], copy["c"]);
         }
 
-        [Fact(Skip = "Open bug C54: $ref \"$.a.b\" written for key \"a.b\" cannot be resolved (TryDeserialize returns false)")]
+        [Fact]
         public void Dictionary_KeyContainingDot_ReferenceRoundTrips()
         {
             var shared = new Holder { Value = 7 };
@@ -179,7 +181,7 @@ namespace FeatureLoom.Serialization
             Assert.Same(copy["a.b"], copy["c"]);
         }
 
-        [Fact(Skip = "Open bug C54: JSONPath refs do not escape dictionary keys containing '.', so different items get the same path")]
+        [Fact]
         public void Dictionary_KeyContainingDot_AmbiguousReferencePath()
         {
             // "$.a.b" is written for the value of key "a.b" and for the value of key "b" nested in "a".

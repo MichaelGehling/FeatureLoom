@@ -559,14 +559,15 @@ public sealed partial class JsonSerializer
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void WriteValueFieldName() => WriteToBuffer(VALUEFIELDNAME);
 
-        static readonly byte FIELDNAME_PRE = (byte)'\"';
-        static readonly byte[] FIELDNAME_POST = "\":".ToByteArray();
+        /// <summary>
+        /// Writes a quoted field name followed by a colon. The name is escaped like a string value,
+        /// because it is only known at runtime (e.g. from custom writers) and may contain any character.
+        /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void WriteFieldName(string fieldName)
         {
-            WriteToBufferWithoutCheck(FIELDNAME_PRE);
-            WriteString(fieldName);
-            WriteToBufferWithoutCheck(FIELDNAME_POST);
+            WriteEscapedStringWithQuotes(fieldName);
+            WriteToBuffer(COLON);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -580,12 +581,54 @@ public sealed partial class JsonSerializer
         }
 
 #if !NETSTANDARD2_0
+        /// <inheritdoc cref="WriteFieldName(string)"/>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void WriteFieldName(ReadOnlySpan<char> fieldName)
         {
-            WriteToBufferWithoutCheck(FIELDNAME_PRE);
-            WriteString(fieldName);
-            WriteToBufferWithoutCheck(FIELDNAME_POST);
+            WriteEscapedStringWithQuotes(fieldName);
+            WriteToBuffer(COLON);
+        }
+#endif
+
+        /// <summary>
+        /// Writes the field name like <see cref="WriteFieldName(string)"/> and returns the written
+        /// (escaped) name as a copy to be used as item name for reference paths. Returns default
+        /// without copying if no item names are required.
+        /// </summary>
+        public ByteSegment WriteFieldNameWithItemName(string fieldName)
+        {
+            if (!settings.requiresItemNames)
+            {
+                WriteFieldName(fieldName);
+                return default;
+            }
+            var itemName = WriteStringValueAsStringWithCopy(fieldName);
+            WriteToBuffer(COLON);
+            return itemName;
+        }
+
+        /// <inheritdoc cref="WriteFieldNameWithItemName(string)"/>
+        public ByteSegment WriteFieldNameWithItemName(TextSegment fieldName)
+        {
+#if !NETSTANDARD2_0
+            return WriteFieldNameWithItemName(fieldName.AsSpan());
+#else
+            return WriteFieldNameWithItemName(fieldName.ToString());
+#endif
+        }
+
+#if !NETSTANDARD2_0
+        /// <inheritdoc cref="WriteFieldNameWithItemName(string)"/>
+        public ByteSegment WriteFieldNameWithItemName(ReadOnlySpan<char> fieldName)
+        {
+            if (!settings.requiresItemNames)
+            {
+                WriteFieldName(fieldName);
+                return default;
+            }
+            var itemName = WriteStringValueAsStringWithCopy(fieldName);
+            WriteToBuffer(COLON);
+            return itemName;
         }
 #endif
 
@@ -1442,10 +1485,82 @@ public sealed partial class JsonSerializer
             while (reverseItemInfoStack.TryPop(out itemInfo))
             {
                 var name = itemInfo.ItemName;
-                if (name.Get(0) != OPENARRAY) WriteDot();
-                WriteToBuffer(name);
+                if (name.Array == null)
+                {
+                    reverseItemInfoStack.Clear();
+                    ThrowMissingItemName();
+                }
+                if (IsCollectionIndexName(name)) WriteToBuffer(name);
+                else if (RequiresQuotedPathSegment(name)) WriteQuotedPathSegment(name);
+                else
+                {
+                    WriteToBuffer(DOT);
+                    WriteToBuffer(name);
+                }
             }
             WriteToBuffer(REFOBJECT_POST);
+        }
+
+        /// <summary>
+        /// A value on the path to the referenced object was written without an item name (e.g. by a
+        /// custom type writer that cannot provide one), so no valid JSONPath can be built for it.
+        /// </summary>
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static void ThrowMissingItemName() => throw new InvalidOperationException(
+            "Cannot write a JSONPath reference: a value on the path to the referenced object was written without an item name (e.g. by a custom type writer). Use ReferenceFormat.IdBased instead.");
+
+        /// <summary>
+        /// True if the name is one of the cached array index names ("[i]") from
+        /// <see cref="GetCollectionIndexName"/>. Checked by identity, so a field or key that is
+        /// literally named like an index is not mistaken for one.
+        /// </summary>
+        bool IsCollectionIndexName(ArraySegment<byte> name)
+        {
+            if (name.Count < 3 || name.Count > 12 || name.Array[name.Offset] != OPENARRAY) return false;
+            long index = 0;
+            int end = name.Offset + name.Count - 1;
+            for (int i = name.Offset + 1; i < end; i++)
+            {
+                int digit = name.Array[i] - (byte)'0';
+                if (digit < 0 || digit > 9) return false;
+                index = index * 10 + digit;
+            }
+            return index < indexNameList.Count && indexNameList[(int)index].AsArraySegment.Array == name.Array;
+        }
+
+        /// <summary>
+        /// Names that would be ambiguous in the dot notation (empty, or containing '.' or '[')
+        /// are written in the quoted bracket notation instead.
+        /// </summary>
+        static bool RequiresQuotedPathSegment(ArraySegment<byte> name)
+        {
+            if (name.Count == 0) return true;
+            int end = name.Offset + name.Count;
+            for (int i = name.Offset; i < end; i++)
+            {
+                byte b = name.Array[i];
+                if (b == DOT || b == OPENARRAY) return true;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// Writes the name as ['name'], doubling every single quote inside the name.
+        /// The name bytes are already JSON escaped, so they can be written into the string as they are.
+        /// </summary>
+        void WriteQuotedPathSegment(ArraySegment<byte> name)
+        {
+            WriteToBuffer(OPENARRAY);
+            WriteToBuffer((byte)'\'');
+            int end = name.Offset + name.Count;
+            for (int i = name.Offset; i < end; i++)
+            {
+                byte b = name.Array[i];
+                if (b == (byte)'\'') WriteToBuffer(b);
+                WriteToBuffer(b);
+            }
+            WriteToBuffer((byte)'\'');
+            WriteToBuffer(CLOSEARRAY);
         }
 
         static readonly byte[] IDFIELDNAME = "\"$id\":".ToByteArray();

@@ -93,6 +93,8 @@ namespace FeatureLoom.Serialization
             if (objToItemInfo.Count > 0) objToItemInfo.Clear();
             if (objToRefId.Count > 0) objToRefId.Clear();
             nextRefId = 1;
+            // After an exception the item info chain may not be unwound, so it must not leak into the next serialization.
+            currentItemInfo = null;
             itemInfoRecycler.ResetPooledItemInfos();            
         }
 

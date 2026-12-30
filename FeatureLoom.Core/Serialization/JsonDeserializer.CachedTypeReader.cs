@@ -784,6 +784,56 @@ public sealed partial class JsonDeserializer
         return true;
     }
 
+    /// <summary>
+    /// Reads a quoted path segment ['name'] starting at the '[' at <paramref name="pos"/> and moves
+    /// <paramref name="pos"/> behind the closing ']'. Doubled single quotes are collapsed, which
+    /// only then requires a copy; otherwise the segment is a slice of <paramref name="refPath"/>.
+    /// </summary>
+    static bool TryReadQuotedRefPathSegment(ByteSegment refPath, ref int pos, out ByteSegment segment)
+    {
+        segment = default;
+        var path = refPath.AsArraySegment;
+        int count = path.Count;
+        int start = pos + 2;
+        int doubledQuotes = 0;
+        int i = start;
+        while (true)
+        {
+            if (i >= count) return false;
+            if (path.Get(i) == '\'')
+            {
+                if (i + 1 >= count) return false;
+                byte next = path.Get(i + 1);
+                if (next == '\'')
+                {
+                    doubledQuotes++;
+                    i += 2;
+                    continue;
+                }
+                if (next != ']') return false;
+                break;
+            }
+            i++;
+        }
+
+        int length = i - start;
+        if (doubledQuotes == 0) segment = path.Slice(start, length);
+        else
+        {
+            var bytes = new byte[length - doubledQuotes];
+            int target = 0;
+            for (int j = start; j < i; j++)
+            {
+                byte c = path.Get(j);
+                bytes[target++] = c;
+                if (c == '\'') j++;
+            }
+            segment = new ByteSegment(bytes, true);
+        }
+        pos = i + 2;
+        return true;
+    }
+
     bool TryReadRefOrProposed_TryResolveRefPath<T>(ByteSegment refPath, out T refObject)
     {
         refObject = default;
@@ -795,7 +845,21 @@ public sealed partial class JsonDeserializer
 
         while (true)
         {
-            if (b == '[')
+            if (b == '[' && pos + 1 < refPathCount && refPath.AsArraySegment.Get(pos + 1) == '\'')
+            {
+                // Quoted name segment ['name'] with doubled single quotes, written for names containing '.' or '[' or being empty.
+                if (!TryReadQuotedRefPathSegment(refPath, ref pos, out ByteSegment segment)) return false;
+                fieldPathSegments.Add(segment);
+                if (pos >= refPathCount) break;
+                b = refPath.AsArraySegment.Get(pos);
+                if (b == '.')
+                {
+                    pos++;
+                    if (pos >= refPathCount) return false;
+                }
+                else if (b != '[') return false;
+            }
+            else if (b == '[')
             {
                 while (true)
                 {

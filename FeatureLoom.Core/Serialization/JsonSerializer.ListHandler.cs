@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Reflection;
+using FeatureLoom.Collections;
 using FeatureLoom.Extensions;
 
 namespace FeatureLoom.Serialization
@@ -102,6 +103,9 @@ namespace FeatureLoom.Serialization
             int rank = typeof(T).GetArrayRank();
             // Same decision as for single dimensional arrays: skip the per-element type check where deviation is impossible or irrelevant.
             bool directWrite = !elementHandler.HandlerType.IsNullable() || elementHandler.HandlerType.IsValueType || CanUseDirectReferenceStrategy(elementHandler, typeof(E));
+            // JSONPath refs into a multi-dimensional array need one index segment per dimension ("[i][j]"),
+            // so the outer dimensions are pushed as path segments around each element.
+            bool trackNames = settings.requiresItemNames && (!typeof(E).IsValueType || !elementHandler.NoRefTypes);
 #if !NET6_0_OR_GREATER
             var arrayParam = System.Linq.Expressions.Expression.Parameter(typeof(T));
             var indicesParam = System.Linq.Expressions.Expression.Parameter(typeof(int[]));
@@ -117,6 +121,7 @@ namespace FeatureLoom.Serialization
                 for (int d = 0; d < rank; d++) lengths[d] = array.GetLength(d);
                 // Empty outer dimension: nothing to write inside the outer brackets.
                 if (lengths[0] == 0) return;
+                int[] outerIndices = trackNames ? new int[rank - 1] : null;
 
                 CachedTypeWriter alternativeHandler = elementHandler;
                 int total = array.Length;
@@ -157,15 +162,16 @@ namespace FeatureLoom.Serialization
                     }
 
                     if (element == null) writer.WriteNullValue();
-                    else if (directWrite) elementHandler.WriteItem(element, writer.GetCollectionIndexName(flatIndex));
+                    else if (trackNames) WriteMultiDimElementWithItemNames(element, flatIndex, lengths, outerIndices, alternativeHandler);
+                    else if (directWrite) elementHandler.WriteItem(element, default);
                     else
                     {
                         Type elementType = element.GetType();
-                        if (elementType == elementHandler.HandlerType) elementHandler.WriteItem(element, writer.GetCollectionIndexName(flatIndex));
+                        if (elementType == elementHandler.HandlerType) elementHandler.WriteItem(element, default);
                         else
                         {
                             if (elementType != alternativeHandler.HandlerType) alternativeHandler = resolveDeviating(elementType);
-                            alternativeHandler.WriteItem(element, writer.GetCollectionIndexName(flatIndex));
+                            alternativeHandler.WriteItem(element, default);
                         }
                     }
                 }
@@ -183,6 +189,29 @@ namespace FeatureLoom.Serialization
             };
 
             typeHandler.SetItemWriter(CreateArrayItemWriter(typeHandler, itemHandler), true);
+
+            void WriteMultiDimElementWithItemNames(E element, int flatIndex, int[] lengths, int[] outer, CachedTypeWriter alternativeHandler)
+            {
+                // Index of the element within the last dimension, then the outer indices from the remainder.
+                int rest = flatIndex / lengths[rank - 1];
+                ByteSegment elementName = writer.GetCollectionIndexName(flatIndex % lengths[rank - 1]);
+                for (int d = rank - 2; d >= 0; d--)
+                {
+                    outer[d] = rest % lengths[d];
+                    rest /= lengths[d];
+                }
+                for (int d = 0; d < rank - 1; d++) CreateItemInfoForStruct(writer.GetCollectionIndexName(outer[d]));
+
+                CachedTypeWriter handler = elementHandler;
+                if (!directWrite)
+                {
+                    Type elementType = element.GetType();
+                    if (elementType != elementHandler.HandlerType) handler = elementType == alternativeHandler.HandlerType ? alternativeHandler : resolveDeviating(elementType);
+                }
+                handler.WriteItem(element, elementName);
+
+                for (int d = 0; d < rank - 1; d++) UseParentItemInfo();
+            }
         }
 
         private void WriteEmptyMultiDimLevel(int[] lengths, int dimension)

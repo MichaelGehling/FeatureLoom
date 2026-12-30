@@ -87,7 +87,33 @@ namespace FeatureLoom.Serialization
             Type expectedValueType = typeof(V);
             var getEnumerator = (Func<T, ENUM>)Delegate.CreateDelegate(typeof(Func<T, ENUM>), getEnumeratorMethod);
 
-            if (!valueHandler.HandlerType.IsNullable() || valueHandler.HandlerType.IsValueType)
+            if ((!valueHandler.HandlerType.IsNullable() || valueHandler.HandlerType.IsValueType) && settings.requiresItemNames && !valueHandler.NoRefTypes)
+            {
+                // Struct values that contain references need the key as item name for JSONPath refs.
+                Func<K, ByteSegment> writeKeyWithCopy = keyWriter.GetWriterWithCopy<K>();
+                Action<T> itemHandler = (dict) =>
+                {
+                    ENUM enumerator = getEnumerator(dict);
+                    if (enumerator.MoveNext())
+                    {
+                        KeyValuePair<K, V> pair = enumerator.Current;
+                        var itemName = writeKeyWithCopy(pair.Key);
+                        writer.WriteColon();
+                        valueHandler.WriteItem(pair.Value, itemName);
+                    }
+
+                    while (enumerator.MoveNext())
+                    {
+                        writer.WriteComma();
+                        KeyValuePair<K, V> pair = enumerator.Current;
+                        var itemName = writeKeyWithCopy(pair.Key);
+                        writer.WriteColon();
+                        valueHandler.WriteItem(pair.Value, itemName);
+                    }
+                };
+                typeHandler.SetItemWriter(CreateObjectItemWriter(typeHandler, itemHandler), true);
+            }
+            else if (!valueHandler.HandlerType.IsNullable() || valueHandler.HandlerType.IsValueType)
             {
                 // The typed delegate is resolved once here, so the per entry write neither casts
                 // the delegate nor selects the mode again.
@@ -195,7 +221,33 @@ namespace FeatureLoom.Serialization
             Type expectedValueType = typeof(V);
             var getEnumerator = (Func<T, ENUM>)Delegate.CreateDelegate(typeof(Func<T, ENUM>), getEnumeratorMethod);
 
-            if (!valueHandler.HandlerType.IsNullable() || valueHandler.HandlerType.IsValueType)
+            if ((!valueHandler.HandlerType.IsNullable() || valueHandler.HandlerType.IsValueType) && settings.requiresItemNames && !valueHandler.NoRefTypes)
+            {
+                // Struct values that contain references need the key as item name for JSONPath refs.
+                Func<K, ByteSegment> writeKeyWithCopy = keyWriter.GetWriterWithCopy<K>();
+                Action<T> itemHandler = (dict) =>
+                {
+                    ENUM enumerator = getEnumerator(dict);
+                    if (enumerator.MoveNext())
+                    {
+                        KeyValuePair<K, V> pair = enumerator.Current;
+                        var itemName = writeKeyWithCopy(pair.Key);
+                        writer.WriteColon();
+                        valueHandler.WriteItem(pair.Value, itemName);
+                    }
+
+                    while (enumerator.MoveNext())
+                    {
+                        writer.WriteComma();
+                        KeyValuePair<K, V> pair = enumerator.Current;
+                        var itemName = writeKeyWithCopy(pair.Key);
+                        writer.WriteColon();
+                        valueHandler.WriteItem(pair.Value, itemName);
+                    }
+                };
+                typeHandler.SetItemWriter(CreateObjectItemWriter(typeHandler, itemHandler), true);
+            }
+            else if (!valueHandler.HandlerType.IsNullable() || valueHandler.HandlerType.IsValueType)
             {
                 Action<K> writeKey = keyWriter.GetWriter<K>();
                 Action<T> itemHandler = (dict) =>

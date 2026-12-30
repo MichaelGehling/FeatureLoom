@@ -517,7 +517,43 @@ public sealed partial class JsonSerializer
             }
         }
 
+        if (settings.requiresItemNames && !elementHandler.NoRefTypes)
+        {
+            CreateIndexedItemHandlerWithItemNames<T, E, ACC>(typeHandler, elementHandler);
+            return;
+        }
+
         CreateIndexedItemHandlerViaStrategy<T, E, ACC, GenericWriterStrategy<E>, E>(typeHandler, elementHandler);
+    }
+
+    /// <summary>
+    /// Element loop for struct elements that may contain references while JSONPath refs are
+    /// written: each element needs its index as item name, so a ref into it gets a valid path.
+    /// Selected at handler creation time, so the strategy loop stays free of the name lookup.
+    /// </summary>
+    private void CreateIndexedItemHandlerWithItemNames<T, E, ACC>(CachedTypeWriter typeHandler, CachedTypeWriter elementHandler)
+        where ACC : struct, IIndexedAccessor<T, E>
+    {
+        Action<T> itemHandler = (collection) =>
+        {
+#if NET5_0_OR_GREATER
+            int count = ACC.GetCount(collection);
+#else
+            int count = default(ACC).GetCount(collection);
+#endif
+            for (int i = 0; i < count; i++)
+            {
+                if (i > 0) writer.WriteComma();
+#if NET5_0_OR_GREATER
+                E element = ACC.GetElement(collection, i);
+#else
+                E element = default(ACC).GetElement(collection, i);
+#endif
+                elementHandler.WriteItem(element, writer.GetCollectionIndexName(i));
+            }
+        };
+
+        typeHandler.SetItemWriter(CreateArrayItemWriter(typeHandler, itemHandler), true);
     }
 
     /// <summary>

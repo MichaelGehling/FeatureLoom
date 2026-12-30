@@ -294,7 +294,7 @@ public sealed partial class JsonSerializer
             var itemSettings = ObjectWriterBuilder<T>.CreateFieldSettings(configure);
             var itemWriter = serializer.GetCachedTypeWriter(typeof(TItem), itemSettings);
             var writeElement = serializer.CreatePolymorphicValueWriter<TItem>(itemWriter, itemSettings);
-            return CreateArrayWriter(getItems, element => writeElement(element, default), !JsonSerializer.NoRefTypesIncludingRuntimeTypes<TItem>(itemWriter));
+            return CreateArrayWriter(getItems, (element, elementName) => writeElement(element, elementName), !JsonSerializer.NoRefTypesIncludingRuntimeTypes<TItem>(itemWriter));
         }
 
         /// <summary>
@@ -311,17 +311,20 @@ public sealed partial class JsonSerializer
             var writeNested = nested.Build().writeBody;
             var w = serializer.writer;
             bool canBeNull = ObjectWriterBuilder<TItem>.CanBeNull(typeof(TItem));
+            bool trackNames = serializer.settings.requiresItemNames;
 
-            return CreateArrayWriter(getItems, element =>
+            return CreateArrayWriter(getItems, (element, elementName) =>
             {
                 if (canBeNull && element == null)
                 {
                     w.WriteNullValue();
                     return;
                 }
+                if (trackNames) serializer.CreateItemInfoForStruct(elementName);
                 w.OpenObject();
                 writeNested(element);
                 w.CloseObject();
+                if (trackNames) serializer.UseParentItemInfo();
             }, nested.ChildrenMayContainRefs);
         }
 
@@ -336,10 +339,10 @@ public sealed partial class JsonSerializer
             if (writeItem == null) throw new ArgumentNullException(nameof(writeItem));
 
             var api = new RawWriteApi(serializer.writer);
-            return CreateArrayWriter(getItems, element => writeItem(api, element), itemsMayContainRefs: true);
+            return CreateArrayWriter(getItems, (element, _) => writeItem(api, element), itemsMayContainRefs: true);
         }
 
-        CustomWriter<T> CreateArrayWriter<T, TItem>(Func<T, IEnumerable<TItem>> getItems, Action<TItem> writeItem, bool itemsMayContainRefs)
+        CustomWriter<T> CreateArrayWriter<T, TItem>(Func<T, IEnumerable<TItem>> getItems, Action<TItem, ByteSegment> writeItem, bool itemsMayContainRefs)
         {
             var w = serializer.writer;
 
@@ -347,12 +350,12 @@ public sealed partial class JsonSerializer
             {
                 var items = getItems(item);
                 if (items == null) return;
-                bool first = true;
+                // Index names are only needed for JSONPath refs; GetCollectionIndexName returns default otherwise.
+                int index = 0;
                 foreach (var element in items)
                 {
-                    if (!first) w.WriteComma();
-                    first = false;
-                    writeItem(element);
+                    if (index != 0) w.WriteComma();
+                    writeItem(element, w.GetCollectionIndexName(index++));
                 }
             }
 
@@ -475,15 +478,23 @@ public sealed partial class JsonSerializer
             if (getValue == null) throw new ArgumentNullException(nameof(getValue));
 
             byte[] preparedName = PrepareName(fieldName);
+            var itemName = PrepareItemName(fieldName);
             bool runtimeComma = needsRuntimeComma;
             var fieldSettings = CreateFieldSettings(configure);
             var valueWriter = serializer.GetCachedTypeWriter(typeof(TValue), fieldSettings);
             if (!JsonSerializer.NoRefTypesIncludingRuntimeTypes<TValue>(valueWriter)) childrenMayContainRefs = true;
             var writeValue = serializer.CreatePolymorphicValueWriter<TValue>(valueWriter, fieldSettings);
 
-            AddSingleFieldWriter(preparedName, runtimeComma, item => writeValue(getValue(item), default));
+            AddSingleFieldWriter(preparedName, runtimeComma, item => writeValue(getValue(item), itemName));
             return this;
         }
+
+        /// <summary>
+        /// The item name of a field as used in JSONPath refs, or default if the settings do not
+        /// track item names. Encoded like the written field name, so the reader can match it.
+        /// </summary>
+        ByteSegment PrepareItemName(string fieldName)
+            => serializer.settings.requiresItemNames ? new ByteSegment(JsonNameEscaping.EscapedUtf8(fieldName), true) : default;
 
         /// <summary>
         /// Builds the settings object for a field, or returns <see langword="null"/> if nothing was
@@ -529,6 +540,7 @@ public sealed partial class JsonSerializer
             if (build == null) throw new ArgumentNullException(nameof(build));
 
             byte[] preparedName = PrepareName(fieldName);
+            var itemName = PrepareItemName(fieldName);
             bool runtimeComma = needsRuntimeComma;
             var nested = new ObjectWriterBuilder<TValue>(serializer);
             build(nested);
@@ -545,9 +557,12 @@ public sealed partial class JsonSerializer
                     w.WriteNullValue();
                     return;
                 }
+                // The nested object is no tracked item itself, but it is a JSONPath segment for refs to its children.
+                if (itemName.IsValid) serializer.CreateItemInfoForStruct(itemName);
                 w.OpenObject();
                 writeNested(value);
                 w.CloseObject();
+                if (itemName.IsValid) serializer.UseParentItemInfo();
             });
             return this;
         }
@@ -580,7 +595,7 @@ public sealed partial class JsonSerializer
             var writeElement = serializer.CreatePolymorphicValueWriter<TItem>(itemWriter, itemSettings);
             var w = serializer.writer;
 
-            AddArrayField(preparedName, w, getItems, element => writeElement(element, default));
+            AddArrayField(fieldName, preparedName, w, getItems, (element, elementName) => writeElement(element, elementName));
             return this;
         }
 
@@ -601,23 +616,27 @@ public sealed partial class JsonSerializer
             if (nested.childrenMayContainRefs) childrenMayContainRefs = true;
             var w = serializer.writer;
             bool canBeNull = CanBeNull(typeof(TItem));
+            bool trackNames = serializer.settings.requiresItemNames;
 
-            AddArrayField(preparedName, w, getItems, element =>
+            AddArrayField(fieldName, preparedName, w, getItems, (element, elementName) =>
             {
                 if (canBeNull && element == null)
                 {
                     w.WriteNullValue();
                     return;
                 }
+                if (trackNames) serializer.CreateItemInfoForStruct(elementName);
                 w.OpenObject();
                 writeNested(element);
                 w.CloseObject();
+                if (trackNames) serializer.UseParentItemInfo();
             });
             return this;
         }
 
-        void AddArrayField<TItem>(byte[] preparedName, JsonUTF8StreamWriter w, Func<T, IEnumerable<TItem>> getItems, Action<TItem> writeItem)
+        void AddArrayField<TItem>(string fieldName, byte[] preparedName, JsonUTF8StreamWriter w, Func<T, IEnumerable<TItem>> getItems, Action<TItem, ByteSegment> writeItem)
         {
+            var itemName = PrepareItemName(fieldName);
             AddSingleFieldWriter(preparedName, needsRuntimeComma, item =>
             {
                 var items = getItems(item);
@@ -626,15 +645,17 @@ public sealed partial class JsonSerializer
                     w.WriteNullValue();
                     return;
                 }
+                // The array is no tracked item itself, but it is a JSONPath segment for refs to its elements.
+                if (itemName.IsValid) serializer.CreateItemInfoForStruct(itemName);
                 w.OpenArray();
-                bool first = true;
+                int index = 0;
                 foreach (var element in items)
                 {
-                    if (!first) w.WriteComma();
-                    first = false;
-                    writeItem(element);
+                    if (index != 0) w.WriteComma();
+                    writeItem(element, w.GetCollectionIndexName(index++));
                 }
                 w.CloseArray();
+                if (itemName.IsValid) serializer.UseParentItemInfo();
             });
         }
 
@@ -720,6 +741,7 @@ public sealed partial class JsonSerializer
             if (writeFields == null) throw new ArgumentNullException(nameof(writeFields));
 
             byte[] preparedName = PrepareName(fieldName);
+            var itemName = PrepareItemName(fieldName);
             bool runtimeComma = needsRuntimeComma;
             var w = serializer.writer;
             var api = new DynamicFieldWriteApi(serializer);
@@ -734,10 +756,12 @@ public sealed partial class JsonSerializer
                     w.WriteNullValue();
                     return;
                 }
+                if (itemName.IsValid) serializer.CreateItemInfoForStruct(itemName);
                 w.OpenObject();
                 api.Begin(false);
                 writeFields(api, value);
                 w.CloseObject();
+                if (itemName.IsValid) serializer.UseParentItemInfo();
             });
             return this;
         }
@@ -826,16 +850,14 @@ public sealed partial class JsonSerializer
         {
             if (name == null) throw new ArgumentNullException(nameof(name));
             WriteSeparator();
-            writer.WriteFieldName(name);
-            WriteValue(value, new ByteSegment(name));
+            WriteValue(value, writer.WriteFieldNameWithItemName(name));
         }
 
         /// <inheritdoc cref="WriteField{TValue}(string, TValue)"/>
         public void WriteField<TValue>(TextSegment name, TValue value)
         {
             WriteSeparator();
-            writer.WriteFieldName(name);
-            WriteValue(value, new ByteSegment(name.ToString()));
+            WriteValue(value, writer.WriteFieldNameWithItemName(name));
         }
 
 #if !NETSTANDARD2_0
@@ -843,8 +865,7 @@ public sealed partial class JsonSerializer
         public void WriteField<TValue>(ReadOnlySpan<char> name, TValue value)
         {
             WriteSeparator();
-            writer.WriteFieldName(name);
-            WriteValue(value, new ByteSegment(name.ToString()));
+            WriteValue(value, writer.WriteFieldNameWithItemName(name));
         }
 #endif
 

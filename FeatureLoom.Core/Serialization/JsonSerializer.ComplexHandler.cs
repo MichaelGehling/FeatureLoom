@@ -368,7 +368,8 @@ namespace FeatureLoom.Serialization
                 Array.Copy(fieldNameAndColonBytes, 0, withComma, 1, fieldNameAndColonBytes.Length);
                 fieldNameAndColonBytes = withComma;
             }
-            var fieldNameBytes = new ByteSegment(JsonUTF8StreamWriter.PreparePrimitiveToBytes(fieldName), true);
+            // The item name for reference paths must be the escaped form, as written to the JSON and as compared by the reader.
+            var fieldNameBytes = new ByteSegment(JsonNameEscaping.EscapedUtf8(fieldName), true);
 
 
             Type itemType = typeof(T);
@@ -399,7 +400,9 @@ namespace FeatureLoom.Serialization
                     .GetMethod(nameof(CachedTypeWriter.WriteItem), BindingFlags.Public | BindingFlags.Instance)
                     .MakeGenericMethod(expectedValueType);
                 var body = Expression.Block(writeFieldName,
-                    Expression.Call(Expression.Constant(fieldTypeHandler), writeItemMethod, fieldAccess, Expression.Default(typeof(ByteSegment))));
+                    Expression.Call(Expression.Constant(fieldTypeHandler), writeItemMethod, fieldAccess,
+                        // A struct member may contain refs, so JSONPath refs need its name; it is a compiled constant either way.
+                        settings.requiresItemNames ? Expression.Constant(fieldNameBytes) : Expression.Default(typeof(ByteSegment))));
                 return Expression.Lambda<Action<T>>(body, parameter).Compile();
             }
             else
