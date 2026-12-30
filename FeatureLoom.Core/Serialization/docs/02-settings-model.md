@@ -83,7 +83,7 @@ options of its type. Details and examples: [03 Type configuration](03-type-confi
 | `proposedTypeMode`, `typeWhitelistMode` | `CheckWhereReasonable`, `Disabled` | [06](06-polymorphism.md) |
 | `referenceResolutionMode` | `DisabledByDefault` | [07](07-references.md) |
 | `unknownFieldPolicy` | `Skip` | – |
-| `strict` | `false` (e.g. accepts numbers in strings) | – |
+| `strict` | `false`: accepts numbers in strings, decimals for integer targets, `""` as null, trailing commas, invalid escapes (kept literally) and raw control characters in strings; `true` rejects them (missing commas are rejected in all modes) | – |
 | `rethrowExceptions`, `logCatchedExceptions` | `false`, `true` | – |
 | `inputFormat` | `Json` | `JsonLines`: on failure, skip the rest of the faulty line ([page 09](09-continuous-deserialization.md)) |
 | `populateExistingMembers` | `true` | – |

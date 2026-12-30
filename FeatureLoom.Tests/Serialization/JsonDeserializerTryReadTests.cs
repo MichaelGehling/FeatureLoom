@@ -305,6 +305,14 @@ public class JsonDeserializerTryReadTests
         Assert.Same(root.W.Inner, root.Other);
     }
 
+    [Fact]
+    public void ConvertFieldNameToByteSegment_LoneSurrogate_IsEscapedAndResolvesRefPath()
+    {
+        var deserializer = CreateRefWrapperDeserializer(prep => prep.ConvertFieldNameToByteSegment("a\uD800"));
+        Assert.True(deserializer.TryDeserialize("{\"W\":{\"Name\":\"x\"},\"Other\":{\"$ref\":\"$.W.a\\uD800\"}}", out RefRoot root));
+        Assert.Same(root.W.Inner, root.Other);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

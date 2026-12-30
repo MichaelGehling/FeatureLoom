@@ -138,6 +138,16 @@ public sealed partial class JsonDeserializer
         /// <summary>
         /// Enables stricter parsing/validation behavior.
         /// </summary>
+        /// <remarks>
+        /// In strict mode the deserializer rejects:
+        /// <list type="bullet">
+        /// <item><description>numbers in strings (e.g. <c>"42"</c> for a number target) and decimals for integer targets,</description></item>
+        /// <item><description>empty strings (<c>""</c>) as <see langword="null"/> for nullable and number targets,</description></item>
+        /// <item><description>trailing commas in objects and arrays (e.g. <c>[1,2,]</c>),</description></item>
+        /// <item><description>invalid escape sequences (anything except <c>\" \\ \/ \b \f \n \r \t</c> and <c>\u</c> with 4 hex digits) and raw control characters (U+0000–U+001F) in strings, including field names and skipped values.</description></item>
+        /// </list>
+        /// Missing commas between elements are rejected in all modes.
+        /// </remarks>
         public bool strict = false;
 
         /// <summary>

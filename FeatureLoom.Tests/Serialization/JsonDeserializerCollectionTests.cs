@@ -173,6 +173,48 @@ namespace FeatureLoom.Serialization
             Assert.Equal(new object[] { 1, "a", null }, list);
         }
 
+        public class ArrayListHolder
+        {
+            public ArrayList Items;
+        }
+
+        public class EnumerableConstructedList : ArrayList
+        {
+            public bool CreatedFromEnumerable;
+            public EnumerableConstructedList() { }
+            public EnumerableConstructedList(IEnumerable items)
+            {
+                foreach (var item in items) Add(item);
+                CreatedFromEnumerable = true;
+            }
+        }
+
+        [Fact]
+        public void Deserialize_ArrayList_WithoutReferenceResolution()
+        {
+            // ArrayList has no IEnumerable constructor, so it must be filled element by element.
+            var settings = new JsonDeserializer.Settings(); // reference resolution is disabled by default
+            var value = Deserialize<ArrayList>("[1,\"a\",null,[2]]", settings);
+            Assert.Equal(4, value.Count);
+            Assert.Equal(1, value[0]);
+            Assert.Equal("a", value[1]);
+            Assert.Null(value[2]);
+
+            var holder = Deserialize<ArrayListHolder>("{\"Items\":[1,\"b\"]}", settings);
+            Assert.Equal(new object[] { 1, "b" }, holder.Items.Cast<object>().ToArray());
+
+            Assert.Empty(Deserialize<ArrayList>("[]", settings));
+        }
+
+        [Fact]
+        public void Deserialize_NonGenericListWithEnumerableConstructor_UsesConstructor()
+        {
+            var settings = new JsonDeserializer.Settings(); // reference resolution is disabled by default
+            var value = Deserialize<EnumerableConstructedList>("[1,\"a\"]", settings);
+            Assert.True(value.CreatedFromEnumerable);
+            Assert.Equal(new object[] { 1, "a" }, value.Cast<object>().ToArray());
+        }
+
         [Fact]
         public void Deserialize_Dictionary_String_Int()
         {

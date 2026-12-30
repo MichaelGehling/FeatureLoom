@@ -614,6 +614,38 @@ namespace FeatureLoom.Serialization
         }
 
         [Fact]
+        public void CustomWriter_PreparedFieldName_EscapesLoneSurrogatesLikeDynamicNames()
+        {
+            // Attribute strings cannot hold lone surrogates, so the cases are listed here.
+            AssertPreparedFieldName("a\uD800", "a\\uD800");
+            AssertPreparedFieldName("\uDC00b", "\\uDC00b");
+            AssertPreparedFieldName("\uD800\uD800", "\\uD800\\uD800");
+            AssertPreparedFieldName("a\uD83D\uDE00", "a\uD83D\uDE00");
+        }
+
+        static void AssertPreparedFieldName(string name, string expectedJsonName)
+        {
+            var settings = new JsonSerializer.Settings();
+            settings.ConfigureType<Money>(ts => ts.SetCustomTypeWriter(prep =>
+            {
+                byte[] preparedName = prep.PrepareFieldName(name);
+                return prep.PrepareRawWriter<Money>((raw, item) =>
+                {
+                    raw.OpenObject();
+                    raw.WritePrepared(preparedName);
+                    raw.WriteInt(item.Amount);
+                    raw.CloseObject();
+                });
+            }));
+
+            var serializer = new JsonSerializer(settings);
+            string prepared = serializer.Serialize(new Money { Amount = 12 });
+
+            Assert.Equal("{\"" + expectedJsonName + "\":12}", prepared);
+            Assert.Equal(new JsonSerializer().Serialize(new Dictionary<string, int> { [name] = 12 }), prepared);
+        }
+
+        [Fact]
         public void CustomWriter_WritesPreparedBytesFromSegmentAndSpan()
         {
             var settings = new JsonSerializer.Settings();

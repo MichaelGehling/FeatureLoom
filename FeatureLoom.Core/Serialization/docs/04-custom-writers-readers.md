@@ -127,8 +127,8 @@ JSON.
 (`TryReadObjectValue`, `TryReadArrayValue`) and raw access (`TryReadRawJsonValue`).
 
 `TryReadObjectValue`/`TryReadArrayValue` take a `fieldName` that is used to resolve `$ref` paths to the read value.
-Prepare it once with `PreparationApi.ConvertFieldNameToByteSegment(name)`: it escapes quotes, backslashes and control
-characters like the built-in readers do, so such names still match the paths. `ConvertStringToByteSegment` converts
+Prepare it once with `PreparationApi.ConvertFieldNameToByteSegment(name)`: it escapes quotes, backslashes, control
+characters and lone surrogates like the built-in readers do, so such names still match the paths. `ConvertStringToByteSegment` converts
 a string as is (no escaping).
 
 ## Nested objects and arrays (writer)

@@ -2127,7 +2127,8 @@ public sealed partial class JsonSerializer
             else
             {
                 // Handle surrogate by writing it as a Unicode escape sequence
-                WriteString("\\u" + ((int)c).ToString("X4"));
+                EnsureFreeBufferSpace(6);
+                WriteSurrogateEscapeWithoutCheck(c);
             }
         }
 
@@ -2627,9 +2628,30 @@ public sealed partial class JsonSerializer
                     continue;
                 }
 
-                throw new ArgumentException("Invalid surrogate pair in string.");
+                // A lone surrogate cannot be encoded as UTF-8, but JSON can carry it as escape,
+                // which keeps it lossless (like a single char value). Fits the 6 bytes per char reserved.
+                WriteSurrogateEscapeWithoutCheck(c);
+                charIndex++;
+#if NET7_0_OR_GREATER
+                if (charIndex < endIndex) nextSpecial = FindNextSpecialChar(chars.Slice(charIndex, endIndex - charIndex), out nextRunIsAscii);
+#endif
             }
             WriteToBufferWithoutCheck((byte)'"');
+        }
+
+        private static readonly byte[] UpperHexMap = System.Text.Encoding.ASCII.GetBytes("0123456789ABCDEF");
+
+        /// <summary>
+        /// Writes a (lone) surrogate as <c>\uXXXX</c> escape. The caller must have reserved 6 bytes.
+        /// </summary>
+        private void WriteSurrogateEscapeWithoutCheck(char c)
+        {
+            WriteToBufferWithoutCheck((byte)'\\');
+            WriteToBufferWithoutCheck((byte)'u');
+            WriteToBufferWithoutCheck(UpperHexMap[(c >> 12) & 0xF]);
+            WriteToBufferWithoutCheck(UpperHexMap[(c >> 8) & 0xF]);
+            WriteToBufferWithoutCheck(UpperHexMap[(c >> 4) & 0xF]);
+            WriteToBufferWithoutCheck(UpperHexMap[c & 0xF]);
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]

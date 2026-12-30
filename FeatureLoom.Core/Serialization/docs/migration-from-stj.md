@@ -11,6 +11,8 @@ A mapping from STJ concepts to FeatureLoom, ordered by what you hit first.
 | Polymorphic values | written as declared type | `$type` where the runtime type deviates | `typeInfoHandling = AddNoTypeInfo` |
 | Unknown JSON fields | skipped | skipped | — |
 | Numbers in strings (`"42"`) | error (unless `JsonNumberHandling.AllowReadingFromString`) | accepted (non-strict mode) | deserializer `strict = true` to reject |
+| Trailing commas (`[1,2,]`) | error (unless `AllowTrailingCommas`) | accepted (non-strict mode) | deserializer `strict = true` to reject |
+| Invalid escapes, raw control characters in strings | error | accepted (non-strict mode) | deserializer `strict = true` to reject |
 | Errors | throw | `TryDeserialize` returns `false`, exception is logged | deserializer `rethrowExceptions = true` |
 | Instances | stateless static API | instances with own buffers | reuse instances (see [page 08](08-performance.md)) |
 

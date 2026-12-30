@@ -463,10 +463,15 @@ public sealed partial class JsonDeserializer
 
         T[] target = scratch ?? new T[128];
         count = 0;
+        bool afterComma = false;
         while (true)
         {
             byte b = SkipWhiteSpaces();
-            if (b == ']') break;
+            if (b == ']')
+            {
+                if (afterComma) OnTrailingComma();
+                break;
+            }
 
 #if !NETSTANDARD2_0
             // Bulk fast path: consume as many compact elements as are fully contained in the current
@@ -475,6 +480,8 @@ public sealed partial class JsonDeserializer
             if (BulkReadElements<T, TParser>(ref target, ref count, out bool reachedArrayEnd))
             {
                 if (reachedArrayEnd) break;
+                // Otherwise the bulk read stopped right after a comma.
+                afterComma = true;
                 continue;
             }
 #endif
@@ -488,8 +495,9 @@ public sealed partial class JsonDeserializer
             target[count++] = value;
 
             b = SkipWhiteSpaces();
-            if (b == ',') buffer.TryNextByte();
-            else if (b != ']') throw new Exception($"Failed reading Array: Unexpected character encountered '{(char)b}'");
+            if (b == ',') { buffer.TryNextByte(); afterComma = true; }
+            else if (b == ']') break;
+            else ThrowMissingComma(b, (byte)']');
         }
         buffer.TryNextByte();
         // No try/finally: the method never re-enters itself, and on a parsing exception the

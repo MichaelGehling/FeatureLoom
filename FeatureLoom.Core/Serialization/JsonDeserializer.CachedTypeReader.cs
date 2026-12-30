@@ -472,7 +472,7 @@ public sealed partial class JsonDeserializer
             if (foundMetaField == MetaField.Id)
             {
                 TryReadRefOrProposed_HandleId();
-                if (SkipWhiteSpaces() == (byte)',') buffer.TryNextByte();
+                ConsumeFieldSeparator();
                 if (!TryReadRefOrProposed_TryFindMetaFieldName(
                     checkId: false,
                     checkRef: false,
@@ -490,7 +490,7 @@ public sealed partial class JsonDeserializer
                     typeReader = proposedTypeReader;
                 }
 
-                if (SkipWhiteSpaces() == (byte)',') buffer.TryNextByte();
+                ConsumeFieldSeparator();
                 // Always check for $value/$values after $type was consumed,
                 // even if proposed type was not adopted.
                 TryReadRefOrProposed_TryFindMetaFieldName(
@@ -563,7 +563,7 @@ public sealed partial class JsonDeserializer
             if (foundMetaField == MetaField.Id)
             {
                 TryReadRefOrProposed_HandleId();                
-                if (SkipWhiteSpaces() == (byte)',') buffer.TryNextByte();
+                ConsumeFieldSeparator();
                 if (!TryReadRefOrProposed_TryFindMetaFieldName(
                     checkId: false,
                     checkRef: false,
@@ -581,7 +581,7 @@ public sealed partial class JsonDeserializer
                     typeReader = proposedTypeReader;
                 }
 
-                if (SkipWhiteSpaces() == (byte)',') buffer.TryNextByte();
+                ConsumeFieldSeparator();
                 // Always check for $value/$values after $type was consumed,
                 // even if proposed type was not adopted.
                 TryReadRefOrProposed_TryFindMetaFieldName(

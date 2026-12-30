@@ -649,10 +649,15 @@ public sealed partial class JsonDeserializer
             if (b == '{')
             {
                 if (!buffer.TryNextByte()) throw new Exception("Failed reading Object to Dictionary");
+                bool afterComma = false;
                 while (true)
                 {
                     b = SkipWhiteSpaces();
-                    if (b == '}') break;
+                    if (b == '}')
+                    {
+                        if (afterComma) OnTrailingComma();
+                        break;
+                    }
 
                     var keyResult = readObjectKey(valueReader.WriteRefPath);
                     K fieldName = keyResult.key;
@@ -663,7 +668,9 @@ public sealed partial class JsonDeserializer
                     V value = valueReader.ReadFieldValue<V>(fieldNameBytes);
                     dict[fieldName] = value;
                     b = SkipWhiteSpaces();
-                    if (b == ',') buffer.TryNextByte();
+                    if (b == ',') { buffer.TryNextByte(); afterComma = true; }
+                    else if (b == '}') break;
+                    else ThrowMissingComma(b, (byte)'}');
                 }
 
                 if (buffer.TryNextByte() && !LookupCheck(map_IsFieldEnd, buffer.CurrentByte, FilterResult.Found)) throw new Exception("Failed reading object to Dictionary");
@@ -678,10 +685,15 @@ public sealed partial class JsonDeserializer
                     buffer.TryNextByte();
                     return dict;
                 }
+                bool afterComma = false;
                 while (true)
                 {
                     b = SkipWhiteSpaces();
-                    if (b == ']') break;
+                    if (b == ']')
+                    {
+                        if (afterComma) OnTrailingComma();
+                        break;
+                    }
                     if (b != '{') throw new Exception("Failed reading KeyValuePair for Dictionary");
                     buffer.TryNextByte();
 
@@ -703,8 +715,9 @@ public sealed partial class JsonDeserializer
                     if (SkipWhiteSpaces() != '}') throw new Exception("Failed reading KeyValuePair for Dictionary");
                     buffer.TryNextByte();
                     b = SkipWhiteSpaces();
-                    if (b == ',') buffer.TryNextByte();
-                    else if (b != ']') throw new Exception("Failed reading Array to Dictionary");
+                    if (b == ',') { buffer.TryNextByte(); afterComma = true; }
+                    else if (b == ']') break;
+                    else ThrowMissingComma(b, (byte)']');
                 }
                 if (buffer.CurrentByte != ']') throw new Exception("Failed reading Array to Dictionary");
                 buffer.TryNextByte();
@@ -730,10 +743,15 @@ public sealed partial class JsonDeserializer
                     if (b == '{')
                     {
                         if (!buffer.TryNextByte()) throw new Exception("Failed reading Object to Dictionary");
+                        bool afterComma = false;
                         while (true)
                         {
                             b = SkipWhiteSpaces();
-                            if (b == '}') break;
+                            if (b == '}')
+                            {
+                                if (afterComma) OnTrailingComma();
+                                break;
+                            }
 
                             var keyResult = readObjectKey(valueReader.WriteRefPath);
                             K fieldName = keyResult.key;
@@ -746,7 +764,9 @@ public sealed partial class JsonDeserializer
                             else value = valueReader.ReadFieldValue<V>(fieldNameBytes);
                             keyValueList.Add(new KeyValuePair<K, V>(fieldName, value));
                             b = SkipWhiteSpaces();
-                            if (b == ',') buffer.TryNextByte();
+                            if (b == ',') { buffer.TryNextByte(); afterComma = true; }
+                            else if (b == '}') break;
+                            else ThrowMissingComma(b, (byte)'}');
                         }
 
                         if (buffer.TryNextByte() && !LookupCheck(map_IsFieldEnd, buffer.CurrentByte, FilterResult.Found)) throw new Exception("Failed reading object to Dictionary");
@@ -754,10 +774,15 @@ public sealed partial class JsonDeserializer
                     else if (buffer.CurrentByte == '[')
                     {
                         if (!buffer.TryNextByte()) throw new Exception("Failed reading Array to Dictionary");
+                        bool afterComma = false;
                         while (true)
                         {
                             b = SkipWhiteSpaces();
-                            if (b == ']') break;
+                            if (b == ']')
+                            {
+                                if (afterComma) OnTrailingComma();
+                                break;
+                            }
 
                             // Look for start of KeyValuePair object
                             b = SkipWhiteSpaces();
@@ -795,7 +820,9 @@ public sealed partial class JsonDeserializer
 
                             // Look for comma in case of next KeyValuePair
                             b = SkipWhiteSpaces();
-                            if (b == ',') buffer.TryNextByte();
+                            if (b == ',') { buffer.TryNextByte(); afterComma = true; }
+                            else if (b == ']') break;
+                            else ThrowMissingComma(b, (byte)']');
                         }
                         if (buffer.CurrentByte != ']') throw new Exception("Failed reading Array to Dictionary");
                         buffer.TryNextByte();
@@ -830,10 +857,15 @@ public sealed partial class JsonDeserializer
                 if (b == '{')
                 {
                     if (!buffer.TryNextByte()) throw new Exception("Failed reading Object to Dictionary");
+                    bool afterComma = false;
                     while (true)
                     {
                         b = SkipWhiteSpaces();
-                        if (b == '}') break;
+                        if (b == '}')
+                        {
+                            if (afterComma) OnTrailingComma();
+                            break;
+                        }
 
                         var keyResult = readObjectKey(valueReader.WriteRefPath);
                         K fieldName = keyResult.key;
@@ -845,7 +877,9 @@ public sealed partial class JsonDeserializer
                         V value = valueReader.ReadFieldValue<V>(fieldNameBytes);
                         dict[fieldName] = value;
                         b = SkipWhiteSpaces();
-                        if (b == ',') buffer.TryNextByte();
+                        if (b == ',') { buffer.TryNextByte(); afterComma = true; }
+                        else if (b == '}') break;
+                        else ThrowMissingComma(b, (byte)'}');
                     }
 
                     if (buffer.TryNextByte() && !LookupCheck(map_IsFieldEnd, buffer.CurrentByte, FilterResult.Found)) throw new Exception("Failed reading object to Dictionary");
@@ -1469,10 +1503,15 @@ public sealed partial class JsonDeserializer
             if (b != '{') throw new Exception("Failed reading object");
             buffer.TryNextByte();
 
+            bool afterComma = false;
             while (true)
             {
                 b = SkipWhiteSpaces();
-                if (b == '}') break;
+                if (b == '}')
+                {
+                    if (afterComma) OnTrailingComma();
+                    break;
+                }
 
                 var fieldName = ReadStringBytes();
                 b = SkipWhiteSpaces();
@@ -1482,7 +1521,9 @@ public sealed partial class JsonDeserializer
                 else if (throwOnUnknownField) throw new Exception($"Unknown field '{fieldName}'.");
                 else SkipValue();
                 b = SkipWhiteSpaces();
-                if (b == ',') buffer.TryNextByte();
+                if (b == ',') { buffer.TryNextByte(); afterComma = true; }
+                else if (b == '}') break;
+                else ThrowMissingComma(b, (byte)'}');
             }
 
             if (buffer.TryNextByte() && !LookupCheck(map_IsFieldEnd, buffer.CurrentByte, FilterResult.Found)) throw new Exception("Failed reading object");
@@ -1502,10 +1543,15 @@ public sealed partial class JsonDeserializer
             if (b != '{') throw new Exception("Failed reading object");
             buffer.TryNextByte();
 
+            bool afterComma = false;
             while (true)
             {
                 b = SkipWhiteSpaces();
-                if (b == '}') break;
+                if (b == '}')
+                {
+                    if (afterComma) OnTrailingComma();
+                    break;
+                }
 
                 var fieldName = ReadStringBytes();
                 b = SkipWhiteSpaces();
@@ -1515,7 +1561,9 @@ public sealed partial class JsonDeserializer
                 else if (throwOnUnknownField) throw new Exception($"Unknown field '{fieldName}'.");
                 else SkipValue();
                 b = SkipWhiteSpaces();
-                if (b == ',') buffer.TryNextByte();
+                if (b == ',') { buffer.TryNextByte(); afterComma = true; }
+                else if (b == '}') break;
+                else ThrowMissingComma(b, (byte)'}');
             }
 
             if (buffer.TryNextByte() && !LookupCheck(map_IsFieldEnd, buffer.CurrentByte, FilterResult.Found)) throw new Exception("Failed reading object");
@@ -2295,6 +2343,16 @@ public sealed partial class JsonDeserializer
         {
             initializer = this.InvokeGenericMethod<TypeReaderInitializer>(nameof(CreateGenericEnumerableTypeReader), [itemType, elementType], cachedTypeReader);
         }
+        // Non-generic mutable IList without an IEnumerable constructor (e.g. ArrayList): the buffering reader
+        // below could not construct it, so its elements are added one by one.
+        else if (itemType.IsAssignableTo(typeof(IList)) &&
+            cachedTypeReader.TypeSettings?.collectionConstructor == null &&
+            !itemType.IsAbstract && itemType.GetConstructor(Type.EmptyTypes) != null &&
+            itemType.GetConstructor(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, [typeof(IEnumerable)], null) == null &&
+            this.InvokeGenericMethod<bool>(nameof(IsMutableNonGenericListType), [itemType], []))
+        {
+            initializer = this.InvokeGenericMethod<TypeReaderInitializer>(nameof(CreateNonGenericMutableListTypeReader), [itemType], cachedTypeReader);
+        }
         // Non-generic enumerable target: buffer object elements, then invoke the configured or
         // discovered IEnumerable constructor.
         else if (itemType.ImplementsInterface(typeof(IEnumerable)))
@@ -2346,15 +2404,21 @@ public sealed partial class JsonDeserializer
             SetRefInCurrentItemInfo(item);
             int index = -1;
             E value;
+            bool afterComma = false;
             while (true)
             {
                 b = SkipWhiteSpaces();
-                if (b == ']') break;
+                if (b == ']')
+                {
+                    if (afterComma) OnTrailingComma();
+                    break;
+                }
                 value = elementTypeReader.ReadFieldValue<E>(GetArrayElementName(++index));
                 item.Add(value);
                 b = SkipWhiteSpaces();
-                if (b == ',') buffer.TryNextByte();
-                else if (b != ']') throw new Exception("Failed reading Array");
+                if (b == ',') { buffer.TryNextByte(); afterComma = true; }
+                else if (b == ']') break;
+                else ThrowMissingComma(b, (byte)']');
             }
             if (buffer.CurrentByte != ']') throw new Exception("Failed reading Array");
             buffer.TryNextByte();
@@ -2377,6 +2441,7 @@ public sealed partial class JsonDeserializer
         }
 
         Func<T> constructor = GetConstructor<T>(null, typeSettings);
+        var setItemRef = cachedTypeReader.ResolveRefs;
         Func<T> reader = () =>
         {
             if (TryReadNullValue()) return default;
@@ -2384,18 +2449,24 @@ public sealed partial class JsonDeserializer
             if (b != '[') throw new Exception("Failed reading Array");
             if (!buffer.TryNextByte()) throw new Exception("Failed reading Array");
             T item = constructor();
-            SetRefInCurrentItemInfo(item);
+            if (setItemRef) SetRefInCurrentItemInfo(item);
             int index = -1;
             object value;
+            bool afterComma = false;
             while (true)
             {
                 b = SkipWhiteSpaces();
-                if (b == ']') break;
+                if (b == ']')
+                {
+                    if (afterComma) OnTrailingComma();
+                    break;
+                }
                 value = elementTypeReader.ReadFieldValue<object>(GetArrayElementName(++index));
                 item.Add(value);
                 b = SkipWhiteSpaces();
-                if (b == ',') buffer.TryNextByte();
-                else if (b != ']') throw new Exception("Failed reading Array");
+                if (b == ',') { buffer.TryNextByte(); afterComma = true; }
+                else if (b == ']') break;
+                else ThrowMissingComma(b, (byte)']');
             }
             if (buffer.CurrentByte != ']') throw new Exception("Failed reading Array");
             buffer.TryNextByte();
@@ -2532,6 +2603,9 @@ public sealed partial class JsonDeserializer
         CachedTypeReader reader;
         T current = default;
         int index = -1;
+        // Set by a comma and cleared by a closing bracket after an element, so a closing bracket at the
+        // start of MoveNext can tell a trailing comma from an empty or regularly closed array.
+        bool afterComma = false;
         readonly bool writeRefPath;
 
         public ElementReader(JsonDeserializer deserializer)
@@ -2558,16 +2632,19 @@ public sealed partial class JsonDeserializer
             byte b = deserializer.SkipWhiteSpaces();
             if (b == ']')
             {
+                if (afterComma)
+                {
+                    afterComma = false;
+                    deserializer.OnTrailingComma();
+                }
                 return false;
             }
             if (writeRefPath) current = reader.ReadFieldValue<T>(deserializer.GetArrayElementName(++index));
             else current = reader.ReadValue_CheckProposed<T>();
             b = deserializer.SkipWhiteSpaces();
-            if (b == ',') deserializer.buffer.TryNextByte();
-            else if (deserializer.buffer.CurrentByte != ']')
-            {
-                throw new Exception("Failed reading Array");
-            }
+            if (b == ',') { deserializer.buffer.TryNextByte(); afterComma = true; }
+            else if (b == ']') afterComma = false;
+            else ThrowMissingComma(b, (byte)']');
             return true;
         }
 
@@ -2575,6 +2652,7 @@ public sealed partial class JsonDeserializer
         public void Reset()
         {
             index = -1;
+            afterComma = false;
             current = default;
         }
 
@@ -2596,6 +2674,7 @@ public sealed partial class JsonDeserializer
         JsonDeserializer deserializer;
         CachedTypeReader reader;
         T current = default;
+        bool afterComma = false;
 
         public NoCheck_ElementReader(JsonDeserializer deserializer, CachedTypeReader reader)
         {
@@ -2613,22 +2692,23 @@ public sealed partial class JsonDeserializer
             byte b = deserializer.SkipWhiteSpaces();
             if (b == ']')
             {
+                bool trailingComma = afterComma;
                 Reset();
+                if (trailingComma) deserializer.OnTrailingComma();
                 return false;
             }
             current = reader.ReadValue_NoCheck<T>();
             b = deserializer.SkipWhiteSpaces();
-            if (b == ',') deserializer.buffer.TryNextByte();
-            else if (deserializer.buffer.CurrentByte != ']')
-            {
-                throw new Exception("Failed reading Array");
-            }
+            if (b == ',') { deserializer.buffer.TryNextByte(); afterComma = true; }
+            else if (b == ']') afterComma = false;
+            else ThrowMissingComma(b, (byte)']');
             return true;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void Reset()
         {
+            afterComma = false;
             current = default;
         }
 

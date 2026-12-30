@@ -1476,7 +1476,8 @@ namespace FeatureLoom.Serialization
             Auto = 0,
 
             /// <summary>
-            /// Always writes an array of <c>{"Key":...,"Value":...}</c> objects, even for keys that
+            /// Always writes an array of pair objects (by default <c>{"key":...,"value":...}</c>, the field names of
+            /// <see cref="System.Collections.Generic.KeyValuePair{TKey, TValue}"/>), even for keys that
             /// could become property names. Useful when the values of a key must survive as their
             /// own JSON value rather than as a string.
             /// </summary>

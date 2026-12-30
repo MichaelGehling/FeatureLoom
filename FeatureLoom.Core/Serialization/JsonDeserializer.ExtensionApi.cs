@@ -113,14 +113,20 @@ public sealed partial class JsonDeserializer
                 if (api.SkipWhiteSpaces() != (byte)'[') throw new Exception("Failed reading array");
                 api.TryNextByte();
                 var elements = new List<TElement>();
+                bool afterComma = false;
                 while (true)
                 {
                     byte current = api.SkipWhiteSpaces();
-                    if (current == (byte)']') break;
+                    if (current == (byte)']')
+                    {
+                        if (afterComma) deserializer.OnTrailingComma();
+                        break;
+                    }
                     elements.Add(readElement(default));
                     current = api.SkipWhiteSpaces();
-                    if (current == (byte)',') api.TryNextByte();
-                    else if (current != (byte)']') throw new Exception("Failed reading array");
+                    if (current == (byte)',') { api.TryNextByte(); afterComma = true; }
+                    else if (current == (byte)']') break;
+                    else ThrowMissingComma(current, (byte)']');
                 }
                 api.TryNextByte();
                 return constructor(elements);
@@ -134,8 +140,8 @@ public sealed partial class JsonDeserializer
 
         /// <summary>
         /// Converts a field name into the UTF-8 <see cref="ByteSegment"/> form used by the deserializer, e.g. to prepare
-        /// field names once instead of per value. Names are compared in their raw JSON form, so quotes, backslashes and
-        /// control characters are escaped the same way as by the built-in readers (all other names stay unchanged).
+        /// field names once instead of per value. Names are compared in their raw JSON form, so quotes, backslashes,
+        /// control characters and lone surrogates are escaped the same way as by the built-in readers (all other names stay unchanged).
         /// </summary>
         /// <param name="fieldName">The unescaped field name.</param>
         /// <remarks>Pass the result as <c>fieldName</c> to <see cref="ExtensionApi.TryReadObjectValue{T}(out T, ByteSegment)"/> or <see cref="ExtensionApi.TryReadArrayValue{T}(out T, ByteSegment)"/>, so that reference paths (<c>$ref</c>) to the read value can be resolved.</remarks>

@@ -4,7 +4,7 @@ namespace FeatureLoom.Serialization;
 
 /// <summary>
 /// Escapes names for JSON the same way the serializer escapes string values (minimal escaping:
-/// quote, backslash and control characters; all other characters stay unescaped UTF-8).
+/// quote, backslash, control characters and lone surrogates; all other characters stay unescaped UTF-8).
 /// The deserializer compares field names by their raw, still escaped bytes, so writer and reader
 /// must prepare member names with this same escaping to match each other.
 /// Only used when type handlers are created, not on the read/write path.
@@ -19,8 +19,22 @@ internal static class JsonNameEscaping
         if (!NeedsEscaping(name)) return name;
 
         var sb = new StringBuilder(name.Length + 8);
-        foreach (char c in name)
+        for (int i = 0; i < name.Length; i++)
         {
+            char c = name[i];
+            if (char.IsSurrogate(c))
+            {
+                if (char.IsHighSurrogate(c) && i + 1 < name.Length && char.IsLowSurrogate(name[i + 1]))
+                {
+                    sb.Append(c).Append(name[++i]);
+                }
+                else
+                {
+                    // A lone surrogate cannot be encoded as UTF-8 (it would become U+FFFD), so it is escaped like the writer does.
+                    sb.Append("\\u").Append(((int)c).ToString("X4"));
+                }
+                continue;
+            }
             switch (c)
             {
                 case '"': sb.Append("\\\""); break;
@@ -46,9 +60,15 @@ internal static class JsonNameEscaping
 
     private static bool NeedsEscaping(string name)
     {
-        foreach (char c in name)
+        for (int i = 0; i < name.Length; i++)
         {
+            char c = name[i];
             if (c < 0x20 || c == '"' || c == '\\') return true;
+            if (char.IsSurrogate(c))
+            {
+                if (!char.IsHighSurrogate(c) || i + 1 >= name.Length || !char.IsLowSurrogate(name[i + 1])) return true;
+                i++;
+            }
         }
         return false;
     }

@@ -2066,6 +2066,7 @@ public sealed partial class JsonDeserializer
             {
                 if (!buffer.TryNextByte()) throw new Exception("Failed reading array");
                 b = SkipWhiteSpaces();
+                if (b == ']') OnTrailingComma();
             }
             else if (b != ']') throw new Exception("Failed reading array");
         }
@@ -2094,10 +2095,15 @@ public sealed partial class JsonDeserializer
         buffer.TryNextByte();
         EnterNesting();
 
+        bool afterComma = false;
         while (true)
         {
             b = SkipWhiteSpaces();
-            if (b == '}') break;
+            if (b == '}')
+            {
+                if (afterComma) OnTrailingComma();
+                break;
+            }
 
             SkipString();
             b = SkipWhiteSpaces();
@@ -2106,7 +2112,9 @@ public sealed partial class JsonDeserializer
             b = SkipWhiteSpaces();
             SkipValue(true);
             b = SkipWhiteSpaces();
-            if (b == ',') buffer.TryNextByte();
+            if (b == ',') { buffer.TryNextByte(); afterComma = true; }
+            else if (b == '}') break;
+            else ThrowMissingComma(b, (byte)'}');
         }
         currentDepth--;
 
@@ -2117,6 +2125,13 @@ public sealed partial class JsonDeserializer
     private void SkipString()
     {
         if (buffer.CurrentByte != (byte)'"') ThrowMissingStartQuote();
+
+        // Strict mode must validate skipped strings as well, which needs the recorded bytes.
+        if (settings.strict)
+        {
+            ReadStringBytes(true);
+            return;
+        }
 
 #if NET5_0_OR_GREATER
         if (buffer.TryReadSimpleStringBytes(out _)) return;
@@ -2212,7 +2227,7 @@ public sealed partial class JsonDeserializer
     /// Combines the parsed number components into a double.
     /// <para>
     /// Most values take an exact fast path (Clinger): if all digits fit into a mantissa of at most
-    /// 2^53 and the net decimal exponent is within ±22, mantissa and power of ten are both exact
+    /// 2^53 and the net decimal exponent is within ï¿½22, mantissa and power of ten are both exact
     /// doubles, so the single multiplication or division is correctly rounded. This is the same
     /// rule the number array bulk reader applies, so both paths yield identical results.
     /// </para>
@@ -2925,7 +2940,11 @@ public sealed partial class JsonDeserializer
 #if NET5_0_OR_GREATER
         // Fast path: the whole value is buffered and contains no escape sequence. Only the
         // check and the return stay inlined at the call site; everything else is out of line.
-        if (buffer.TryReadSimpleStringBytes(out ByteSegment simpleBytes)) return simpleBytes;
+        if (buffer.TryReadSimpleStringBytes(out ByteSegment simpleBytes))
+        {
+            if (settings.strict) ValidateStrictString(simpleBytes);
+            return simpleBytes;
+        }
 #endif
 
         return ReadStringBytes_Slow();
@@ -2963,6 +2982,7 @@ public sealed partial class JsonDeserializer
             {
                 var stringBytes = recording.GetRecordedBytes_WithoutCurrent();
                 buffer.TryNextByte();
+                if (settings.strict) ValidateStrictString(stringBytes);
                 return stringBytes;
             }
 
@@ -2985,6 +3005,7 @@ public sealed partial class JsonDeserializer
             {
                 var stringBytes = recording.GetRecordedBytes_WithoutCurrent();
                 buffer.TryNextByte();
+                if (settings.strict) ValidateStrictString(stringBytes);
                 return stringBytes;
             }
             else if (!HandleSpecialChars(b)) ThrowInvalidCharacter();
@@ -3007,6 +3028,62 @@ public sealed partial class JsonDeserializer
     [MethodImpl(MethodImplOptions.NoInlining)]
     static void ThrowInvalidCharacter() => throw new Exception("Failed reading string value: Invalid character found.");
 
+    /// <summary>
+    /// Strict mode only: rejects raw control characters (below U+0020) and escape sequences other than
+    /// <c>\" \\ \/ \b \f \n \r \t</c> and <c>\u</c> with four hex digits (RFC 8259). The lenient mode keeps
+    /// accepting them, so this runs on the already delimited string bytes instead of in the scanning loops.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static void ValidateStrictString(ByteSegment stringBytes)
+    {
+#if NETSTANDARD2_0
+        var segment = stringBytes.AsArraySegment;
+        byte[] span = segment.Array;
+        int i = segment.Offset;
+        int end = i + segment.Count;
+#else
+        ReadOnlySpan<byte> span = stringBytes.AsSpan();
+        int end = span.Length;
+#if NET8_0_OR_GREATER
+        if (span.IndexOfAnyInRange((byte)0, (byte)0x1F) >= 0) ThrowStrictControlCharacter();
+        int i = span.IndexOf((byte)'\\');
+        if (i < 0) return;
+#else
+        int i = 0;
+#endif
+#endif
+        for (; i < end; i++)
+        {
+            byte b = span[i];
+            if (b < 0x20) ThrowStrictControlCharacter();
+            if (b != (byte)'\\') continue;
+            if (++i >= end) ThrowIncompleteEscapeSequence();
+            switch (span[i])
+            {
+                case (byte)'"': case (byte)'\\': case (byte)'/': case (byte)'b':
+                case (byte)'f': case (byte)'n': case (byte)'r': case (byte)'t':
+                    break;
+                case (byte)'u':
+                    if (i + 4 >= end ||
+                        !IsHexDigit(span[i + 1]) || !IsHexDigit(span[i + 2]) ||
+                        !IsHexDigit(span[i + 3]) || !IsHexDigit(span[i + 4])) ThrowStrictInvalidEscape();
+                    i += 4;
+                    break;
+                default:
+                    ThrowStrictInvalidEscape();
+                    break;
+            }
+        }
+
+        static bool IsHexDigit(byte h) => (uint)(h - '0') <= 9 || (uint)((h | 0x20) - 'a') <= 5;
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static void ThrowStrictControlCharacter() => throw new Exception("Failed reading string value: unescaped control character (not allowed in strict mode).");
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static void ThrowStrictInvalidEscape() => throw new Exception("Failed reading string value: invalid escape sequence (not allowed in strict mode).");
+
 
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -3024,7 +3101,11 @@ public sealed partial class JsonDeserializer
 #if NET5_0_OR_GREATER
         // Fast path: fully buffered and escape-free. It cannot fail halfway through, so no
         // undo handle is needed here.
-        if (buffer.TryReadSimpleStringBytes(out stringBytes)) return true;
+        if (buffer.TryReadSimpleStringBytes(out stringBytes))
+        {
+            if (settings.strict) ValidateStrictString(stringBytes);
+            return true;
+        }
 #endif
 
         return TryReadStringBytes_Slow(out stringBytes);
@@ -3067,6 +3148,7 @@ public sealed partial class JsonDeserializer
                 {
                     stringBytes = recording.GetRecordedBytes_WithoutCurrent();
                     buffer.TryNextByte();
+                    if (settings.strict) ValidateStrictString(stringBytes);
                     undoHandle.SetUndoReading(false);
                     return true;
                 }
@@ -3091,6 +3173,7 @@ public sealed partial class JsonDeserializer
                 {
                     stringBytes = recording.GetRecordedBytes_WithoutCurrent();
                     buffer.TryNextByte();
+                    if (settings.strict) ValidateStrictString(stringBytes);
                     undoHandle.SetUndoReading(false);
                     return true;
                 }
@@ -3143,6 +3226,7 @@ public sealed partial class JsonDeserializer
                 {
                     stringBytes = recording.GetRecordedBytes_WithoutCurrent();
                     buffer.TryNextByte();
+                    if (settings.strict) ValidateStrictString(stringBytes);
                     undoHandle.SetUndoReading(false);
                     return true;
                 }
@@ -3166,6 +3250,7 @@ public sealed partial class JsonDeserializer
                 {
                     stringBytes = recording.GetRecordedBytes_WithoutCurrent();
                     buffer.TryNextByte();
+                    if (settings.strict) ValidateStrictString(stringBytes);
                     undoHandle.SetUndoReading(false);
                     return true;
                 }
@@ -3253,15 +3338,54 @@ public sealed partial class JsonDeserializer
 #endif
     }
 
+    /// <summary>
+    /// Throws because an element of an object or array is followed neither by a comma nor by the closing bracket.
+    /// Missing commas are rejected in all modes, as the input is malformed and no value is lost by rejecting it.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    static void ThrowMissingComma(byte found, byte closing)
+    {
+        throw new Exception($"Failed reading {(closing == (byte)'}' ? "object" : "array")}: expected ',' or '{(char)closing}', but found '{(char)found}'");
+    }
+
+    /// <summary>
+    /// Called when a closing bracket directly follows a comma. Trailing commas are tolerated, unless strict mode is enabled.
+    /// The element loops only call this at the end of a container, so the check costs nothing per element.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    void OnTrailingComma()
+    {
+        if (settings.strict) throw new Exception("Failed reading JSON: trailing comma before closing bracket (not allowed in strict mode)");
+    }
+
+    /// <summary>
+    /// Consumes the separator after a field that was read outside of a regular object loop (e.g. a meta field like <c>$id</c>):
+    /// a comma, or nothing if the object is closed.
+    /// </summary>
+    void ConsumeFieldSeparator()
+    {
+        byte b = SkipWhiteSpaces();
+        if (b == ',')
+        {
+            buffer.TryNextByte();
+            if (SkipWhiteSpaces() == '}') OnTrailingComma();
+        }
+        else if (b != '}') ThrowMissingComma(b, (byte)'}');
+    }
+
     [MethodImpl(MethodImplOptions.NoInlining)]
     private void SkipRemainingFieldsOfObject()
     {
-        byte b = SkipWhiteSpaces();
-        if (b == ',') buffer.TryNextByte();
+        ConsumeFieldSeparator();
+        bool afterComma = false;
         while (true)
         {
-            b = SkipWhiteSpaces();
-            if (b == '}') break;
+            byte b = SkipWhiteSpaces();
+            if (b == '}')
+            {
+                if (afterComma) OnTrailingComma();
+                break;
+            }
 
             ReadStringBytes(true);
             b = SkipWhiteSpaces();
@@ -3269,7 +3393,9 @@ public sealed partial class JsonDeserializer
             buffer.TryNextByte();
             SkipValue();
             b = SkipWhiteSpaces();
-            if (b == ',') buffer.TryNextByte();
+            if (b == ',') { buffer.TryNextByte(); afterComma = true; }
+            else if (b == '}') break;
+            else ThrowMissingComma(b, (byte)'}');
         }
         if (buffer.TryNextByte() && !LookupCheck(map_IsFieldEnd, buffer.CurrentByte, FilterResult.Found)) throw new Exception("Failed skipping object: expected field end after object end");
     }
@@ -3278,11 +3404,17 @@ public sealed partial class JsonDeserializer
     private bool TrySkipRemainingFieldsOfObject()
     {
         byte b = SkipWhiteSpaces();
-        if (b == ',') buffer.TryNextByte();
+        bool afterComma = false;
+        if (b == ',') { buffer.TryNextByte(); afterComma = true; }
+        else if (b != '}') return false;
         while (true)
         {
             b = SkipWhiteSpaces();
-            if (b == '}') break;
+            if (b == '}')
+            {
+                if (afterComma && settings.strict) return false;
+                break;
+            }
 
             if (!TryReadStringBytes(true, out var _)) return false;
             b = SkipWhiteSpaces();
@@ -3290,7 +3422,9 @@ public sealed partial class JsonDeserializer
             buffer.TryNextByte();
             SkipValue();
             b = SkipWhiteSpaces();
-            if (b == ',') buffer.TryNextByte();
+            if (b == ',') { buffer.TryNextByte(); afterComma = true; }
+            else if (b == '}') break;
+            else return false;
         }
         if (buffer.TryNextByte() && !LookupCheck(map_IsFieldEnd, buffer.CurrentByte, FilterResult.Found)) return false;
         return true;

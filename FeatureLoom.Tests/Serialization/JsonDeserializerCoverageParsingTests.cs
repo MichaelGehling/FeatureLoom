@@ -393,7 +393,7 @@ namespace FeatureLoom.Serialization
             Assert.Equal(2020, dt.Year);
         }
 
-        [Fact(Skip = "Open bug C58: strict mode accepts missing and trailing commas")]
+        [Fact]
         public void Strict_RejectsMissingAndTrailingCommas()
         {
             TestHelper.PrepareTestContext();
@@ -404,7 +404,133 @@ namespace FeatureLoom.Serialization
             Assert.False(deserializer.TryDeserialize("{\"x\":{\"a\":1 \"b\":2},\"A\":1}", out Holder _));
         }
 
-        [Fact(Skip = "Open bug C57: invalid escape sequences and raw control characters are accepted (also in strict mode)")]
+        public class CommaItem
+        {
+            public int A;
+            public List<int> L;
+            public Dictionary<string, int> D;
+        }
+
+        static bool Read<T>(JsonDeserializer deserializer, string json) => deserializer.TryDeserialize(json, out T _);
+
+        static bool Populate<T>(JsonDeserializer deserializer, string json) where T : class, new() => deserializer.TryPopulate(json, new T());
+
+        // Each case covers another element loop: valid input, the same with a missing comma and with a trailing comma.
+        static readonly (string valid, string missing, string trailing, Func<JsonDeserializer, string, bool> read)[] commaCases =
+        {
+            ("{\"A\":1,\"S\":\"x\"}", "{\"A\":1 \"S\":\"x\"}", "{\"A\":1,\"S\":\"x\",}", Read<Holder>),
+            ("{\"A\":1,\"S\":\"x\"}", "{\"A\":1 \"S\":\"x\"}", "{\"A\":1,\"S\":\"x\" , }", Populate<Holder>),
+            ("{\"a\":1,\"b\":2}", "{\"a\":1 \"b\":2}", "{\"a\":1,\"b\":2,}", Read<Dictionary<string, int>>),
+            ("{\"a\":1,\"b\":2}", "{\"a\":1 \"b\":2}", "{\"a\":1,\"b\":2,}", Populate<Dictionary<string, int>>),
+            // Pair arrays of non-populatable values are read via the KeyValuePair type reader (field names "key"/"value").
+            ("[{\"key\":\"a\",\"value\":1},{\"key\":\"b\",\"value\":2}]", "[{\"key\":\"a\",\"value\":1} {\"key\":\"b\",\"value\":2}]", "[{\"key\":\"a\",\"value\":1},{\"key\":\"b\",\"value\":2},]", Read<Dictionary<string, int>>),
+            ("[{\"key\":\"a\",\"value\":1},{\"key\":\"b\",\"value\":2}]", "[{\"key\":\"a\",\"value\":1} {\"key\":\"b\",\"value\":2}]", "[{\"key\":\"a\",\"value\":1},{\"key\":\"b\",\"value\":2},]", Populate<Dictionary<string, int>>),
+            // Populating pair arrays of populatable values uses the explicit pair loop.
+            ("[{\"Key\":\"a\",\"Value\":{\"A\":1}},{\"Key\":\"b\",\"Value\":{\"A\":2}}]", "[{\"Key\":\"a\",\"Value\":{\"A\":1}} {\"Key\":\"b\",\"Value\":{\"A\":2}}]", "[{\"Key\":\"a\",\"Value\":{\"A\":1}},{\"Key\":\"b\",\"Value\":{\"A\":2}},]", Populate<Dictionary<string, CommaItem>>),
+            ("{\"x\":{\"a\":1,\"b\":[1,2]},\"A\":1}", "{\"x\":{\"a\":1 \"b\":[1,2]},\"A\":1}", "{\"x\":{\"a\":1,\"b\":[1,2],},\"A\":1}", Read<Holder>),
+            ("{\"x\":[1,{\"a\":1}],\"A\":1}", "{\"x\":[1 {\"a\":1}],\"A\":1}", "{\"x\":[1,{\"a\":1},],\"A\":1}", Read<Holder>),
+            ("[1,2]", "[1 2]", "[1,2,]", Read<int[]>),
+            ("[1,2]", "[1 2]", "[1, 2 ,]", Read<List<int>>),
+            ("[1.5,2]", "[1.5 2]", "[1.5,2,]", Read<double[]>),
+            ("[\"a\",\"b\"]", "[\"a\" \"b\"]", "[\"a\",\"b\",]", Read<string[]>),
+            ("[\"a\",\"b\"]", "[\"a\" \"b\"]", "[\"a\",\"b\",]", Read<List<string>>),
+            ("[{\"A\":1},{\"A\":2}]", "[{\"A\":1} {\"A\":2}]", "[{\"A\":1},{\"A\":2},]", Read<List<Holder>>),
+            ("[{\"A\":1},{\"A\":2}]", "[{\"A\":1} {\"A\":2}]", "[{\"A\":1},{\"A\":2},]", Read<Holder[]>),
+            ("[1,2]", "[1 2]", "[1,2,]", Read<HashSet<int>>),
+            ("[1,\"a\"]", "[1 \"a\"]", "[1,\"a\",]", Read<System.Collections.ArrayList>),
+            ("[1,\"a\"]", "[1 \"a\"]", "[1,\"a\",]", Read<List<object>>),
+            ("{\"a\":1,\"b\":\"x\"}", "{\"a\":1 \"b\":\"x\"}", "{\"a\":1,\"b\":\"x\",}", Read<Dictionary<string, object>>),
+            ("{\"A\":1,\"L\":[1,2],\"D\":{\"a\":1}}", "{\"A\":1,\"L\":[1,2] \"D\":{\"a\":1}}", "{\"A\":1,\"L\":[1,2],\"D\":{\"a\":1,},}", Read<CommaItem>),
+            ("{\"A\":1,\"L\":[1,2],\"D\":{\"a\":1}}", "{\"A\":1,\"L\":[1,2],\"D\":{\"a\":1 \"b\":2}}", "{\"A\":1,\"L\":[1,2,],\"D\":{\"a\":1}}", Populate<CommaItem>),
+        };
+
+        [Fact]
+        public void Commas_MissingAreRejectedInAllModes_TrailingOnlyInStrictMode()
+        {
+            TestHelper.PrepareTestContext();
+            foreach (bool strict in new[] { false, true })
+            {
+                AssertCommaHandling(Create(strict), strict, commaCases);
+            }
+        }
+
+        [Fact]
+        public void Commas_PairArrayWithElementSettings_MissingRejected_TrailingOnlyInStrictMode()
+        {
+            TestHelper.PrepareTestContext();
+            // Element settings route reading pair arrays through the explicit pair loop.
+            var cases = new (string, string, string, Func<JsonDeserializer, string, bool>)[]
+            {
+                ("[{\"Key\":\"a\",\"Value\":{\"A\":1}},{\"key\":\"b\",\"value\":{\"A\":2}}]",
+                 "[{\"Key\":\"a\",\"Value\":{\"A\":1}} {\"Key\":\"b\",\"Value\":{\"A\":2}}]",
+                 "[{\"Key\":\"a\",\"Value\":{\"A\":1}},{\"Key\":\"b\",\"Value\":{\"A\":2}},]",
+                 Read<Dictionary<string, CommaItem>>),
+            };
+            foreach (bool strict in new[] { false, true })
+            {
+                var deserializer = Create(strict, s => s.ConfigureType<Dictionary<string, CommaItem>>(ts =>
+                    ts.ConfigureElement<CommaItem>(e => e.SetDataAccess(JsonDeserializer.DataAccess.PublicAndPrivateFields))));
+                AssertCommaHandling(deserializer, strict, cases);
+                Assert.True(deserializer.TryDeserialize(cases[0].Item1, out Dictionary<string, CommaItem> dict));
+                Assert.Equal(2, dict["b"].A);
+            }
+        }
+
+        static void AssertCommaHandling(JsonDeserializer deserializer, bool strict, (string valid, string missing, string trailing, Func<JsonDeserializer, string, bool> read)[] cases)
+        {
+            for (int i = 0; i < cases.Length; i++)
+            {
+                var (valid, missing, trailing, read) = cases[i];
+                Assert.True(read(deserializer, valid), $"case {i} valid, strict={strict}");
+                Assert.False(read(deserializer, missing), $"case {i} missing comma, strict={strict}");
+                Assert.True(read(deserializer, trailing) == !strict, $"case {i} trailing comma, strict={strict}");
+                // The reader must not keep state from a failed or trailing-comma read.
+                Assert.True(read(deserializer, valid), $"case {i} valid after, strict={strict}");
+            }
+        }
+
+        [Fact]
+        public void Commas_TrailingCommaInNonStrictMode_KeepsValues()
+        {
+            TestHelper.PrepareTestContext();
+            var deserializer = Create();
+            Assert.True(deserializer.TryDeserialize("[1,2,]", out int[] array));
+            Assert.Equal(new[] { 1, 2 }, array);
+            Assert.True(deserializer.TryDeserialize("{\"A\":3,\"S\":\"x\",}", out Holder holder));
+            Assert.Equal(3, holder.A);
+            Assert.Equal("x", holder.S);
+            Assert.True(deserializer.TryDeserialize("{\"a\":1,}", out Dictionary<string, int> dict));
+            Assert.Equal(1, dict["a"]);
+        }
+
+        [Theory]
+        [InlineData("{}")]
+        [InlineData("[]")]
+        [InlineData("{ }")]
+        [InlineData("[ ]")]
+        public void Commas_StrictModeAcceptsEmptyContainers(string json)
+        {
+            TestHelper.PrepareTestContext();
+            var deserializer = Create(strict: true);
+            if (json.StartsWith("{"))
+            {
+                Assert.True(deserializer.TryDeserialize(json, out Holder _));
+                Assert.True(deserializer.TryDeserialize(json, out Dictionary<string, int> _));
+                Assert.True(deserializer.TryDeserialize("{\"x\":" + json + ",\"A\":1}", out Holder _));
+            }
+            else
+            {
+                Assert.True(deserializer.TryDeserialize(json, out int[] _));
+                Assert.True(deserializer.TryDeserialize(json, out List<Holder> _));
+                Assert.True(deserializer.TryDeserialize(json, out string[] _));
+                Assert.True(deserializer.TryDeserialize("{\"x\":" + json + ",\"A\":1}", out Holder _));
+            }
+            Assert.False(json.StartsWith("{")
+                ? deserializer.TryDeserialize("{,}", out Holder _)
+                : deserializer.TryDeserialize("[,]", out int[] _));
+        }
+
+        [Fact]
         public void Strict_RejectsInvalidEscapesAndControlCharacters()
         {
             TestHelper.PrepareTestContext();
@@ -412,6 +538,111 @@ namespace FeatureLoom.Serialization
             Assert.False(deserializer.TryDeserialize("\"a\\xb\"", out string _));
             Assert.False(deserializer.TryDeserialize("\"a\\u00\"", out string _));
             Assert.False(deserializer.TryDeserialize("\"a\nb\"", out string _));
+        }
+
+        public class StringItem
+        {
+            public string S;
+            public List<string> L;
+            public Dictionary<string, string> D;
+            public char C;
+        }
+
+        // {0} is replaced by the string content to test; each template reaches another string reading path.
+        static readonly (string template, Func<JsonDeserializer, string, bool> read)[] stringContexts =
+        {
+            ("\"{0}\"", Read<string>),
+            ("\"x\\n{0}\"", Read<string>), // escape before: slow path
+            ("{{\"S\":\"{0}\"}}", Read<StringItem>),
+            ("{{\"L\":[\"a\",\"{0}\"]}}", Read<StringItem>),
+            ("{{\"D\":{{\"k\":\"{0}\"}}}}", Read<StringItem>),
+            ("{{\"D\":{{\"{0}\":\"v\"}}}}", Read<StringItem>), // dictionary key
+            ("{{\"{0}\":1,\"S\":\"x\"}}", Read<StringItem>), // unknown field name
+            ("{{\"Unknown\":\"{0}\",\"S\":\"x\"}}", Read<StringItem>), // skipped value
+            ("{{\"Unknown\":{{\"a\":[\"{0}\"]}},\"S\":\"x\"}}", Read<StringItem>), // skipped nested value
+            ("[\"a\",\"{0}\"]", Read<string[]>),
+            ("[\"a\",\"{0}\"]", Read<List<string>>),
+            ("[\"{0}\"]", Read<List<object>>),
+            ("{{\"S\":\"{0}\"}}", Populate<StringItem>),
+        };
+
+        [Theory]
+        [InlineData("a\\xb")]
+        [InlineData("a\\'b")]
+        [InlineData("a\\u00")]
+        [InlineData("a\\u00g0")]
+        [InlineData("a\\uZZZZb")]
+        [InlineData("a\\U0041")]
+        [InlineData("a\\0")]
+        public void Strict_InvalidEscapes_AreRejectedInAllStringPaths(string content)
+        {
+            TestHelper.PrepareTestContext();
+            var strict = Create(strict: true);
+            for (int i = 0; i < stringContexts.Length; i++)
+            {
+                var (template, read) = stringContexts[i];
+                Assert.False(read(strict, string.Format(template, content)), $"context {i}");
+                // The same document with a valid escape is accepted.
+                Assert.True(read(strict, string.Format(template, "a\\u0041b")), $"context {i} valid");
+            }
+        }
+
+        [Fact]
+        public void Strict_RawControlCharacters_AreRejectedInAllStringPaths()
+        {
+            TestHelper.PrepareTestContext();
+            var strict = Create(strict: true);
+            var lenient = Create();
+            foreach (char c in new[] { '\0', '\t', '\n', '\r', '\u001f' })
+            {
+                string content = "a" + c + "b";
+                for (int i = 0; i < stringContexts.Length; i++)
+                {
+                    var (template, read) = stringContexts[i];
+                    string json = string.Format(template, content);
+                    Assert.False(read(strict, json), $"context {i}, char {(int)c}");
+                    Assert.True(read(lenient, json), $"lenient context {i}, char {(int)c}");
+                }
+            }
+        }
+
+        [Fact]
+        public void Strict_ValidEscapesAndNonControlCharacters_AreAccepted()
+        {
+            TestHelper.PrepareTestContext();
+            var strict = Create(strict: true);
+            Assert.True(strict.TryDeserialize("\"\\\"\\\\\\/\\b\\f\\n\\r\\t\\u00e9\\u20AC\\ud83d\\ude00\"", out string escaped));
+            Assert.Equal("\"\\/\b\f\n\r\t\u00e9\u20ac\ud83d\ude00", escaped);
+            // DEL (0x7F) and non-ASCII characters are no control characters in the JSON sense.
+            Assert.True(strict.TryDeserialize("\"a\u007f\u00e9\u20ac\ud83d\ude00\"", out string raw));
+            Assert.Equal("a\u007f\u00e9\u20ac\ud83d\ude00", raw);
+            Assert.True(strict.TryDeserialize("{\"C\":\"\\n\"}", out StringItem item));
+            Assert.Equal('\n', item.C);
+        }
+
+        [Fact]
+        public void Strict_StringValidation_WorksForStreamedLongStrings()
+        {
+            TestHelper.PrepareTestContext();
+            var strict = Create(strict: true);
+            string longText = Repeat("abcdefghij", 20_000);
+            Assert.True(strict.TryDeserialize(Utf8Stream("\"" + longText + "\""), out string read));
+            Assert.Equal(longText, read);
+            Assert.False(strict.TryDeserialize(Utf8Stream("\"" + longText + "\n\""), out string _));
+            Assert.False(strict.TryDeserialize(Utf8Stream("\"" + longText + "\\x\""), out string _));
+            Assert.False(strict.TryDeserialize(Utf8Stream("{\"Unknown\":\"" + longText + "\t\",\"S\":\"x\"}"), out StringItem _));
+            Assert.True(Create().TryDeserialize(Utf8Stream("\"" + longText + "\n\""), out string lenient));
+            Assert.Equal(longText + "\n", lenient);
+        }
+
+        [Fact]
+        public void NonStrict_InvalidEscapes_AreStillAccepted()
+        {
+            TestHelper.PrepareTestContext();
+            var lenient = Create();
+            Assert.True(lenient.TryDeserialize("\"a\\xb\"", out string _));
+            Assert.True(lenient.TryDeserialize("{\"Unknown\":\"a\\xb\",\"S\":\"x\"}", out StringItem item));
+            Assert.Equal("x", item.S);
         }
     }
 }

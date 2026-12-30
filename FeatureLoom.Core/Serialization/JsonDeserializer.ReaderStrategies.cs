@@ -87,10 +87,15 @@ public partial class JsonDeserializer
             if (!buffer.TryNextByte()) throw new Exception("Failed reading Array");
             T item = constructor();
             if (setItemRef) SetRefInCurrentItemInfo(item);
+            bool afterComma = false;
             while (true)
             {
                 b = SkipWhiteSpaces();
-                if (b == ']') break;
+                if (b == ']')
+                {
+                    if (afterComma) OnTrailingComma();
+                    break;
+                }
 #if NET5_0_OR_GREATER
                 SV v = S.Read(elementTypeReader);
 #else
@@ -99,8 +104,9 @@ public partial class JsonDeserializer
                 E value = Unsafe.As<SV, E>(ref v);
                 item.Add(value);
                 b = SkipWhiteSpaces();
-                if (b == ',') buffer.TryNextByte();
-                else if (b != ']') throw new Exception("Failed reading Array");
+                if (b == ',') { buffer.TryNextByte(); afterComma = true; }
+                else if (b == ']') break;
+                else ThrowMissingComma(b, (byte)']');
             }
             if (buffer.CurrentByte != ']') throw new Exception("Failed reading Array");
             buffer.TryNextByte();
@@ -119,10 +125,15 @@ public partial class JsonDeserializer
             if (b != '[') throw new Exception("Failed reading Array");
             if (!buffer.TryNextByte()) throw new Exception("Failed reading Array");
             List<E> elementBuffer = bufferPool.Take();
+            bool afterComma = false;
             while (true)
             {
                 b = SkipWhiteSpaces();
-                if (b == ']') break;
+                if (b == ']')
+                {
+                    if (afterComma) OnTrailingComma();
+                    break;
+                }
 #if NET5_0_OR_GREATER
                 SV v = S.Read(elementTypeReader);
 #else
@@ -131,8 +142,9 @@ public partial class JsonDeserializer
                 E value = Unsafe.As<SV, E>(ref v);
                 elementBuffer.Add(value);
                 b = SkipWhiteSpaces();
-                if (b == ',') buffer.TryNextByte();
-                else if (b != ']') throw new Exception("Failed reading Array");
+                if (b == ',') { buffer.TryNextByte(); afterComma = true; }
+                else if (b == ']') break;
+                else ThrowMissingComma(b, (byte)']');
             }            
             T item = constructor(elementBuffer);
             //TODO: Too late... the elements may already reference the item,
@@ -158,10 +170,15 @@ public partial class JsonDeserializer
             if (b != '[') throw new Exception($"Failed reading Array: Array didn't start with '[', but with '{(char)b}'");
             if (!buffer.TryNextByte()) throw new Exception("Failed reading Array: Unexpected end of input");
             List<E> elementBuffer = bufferPool.Take();
+            bool afterComma = false;
             while (true)
             {
                 b = SkipWhiteSpaces();
-                if (b == ']') break;
+                if (b == ']')
+                {
+                    if (afterComma) OnTrailingComma();
+                    break;
+                }
 #if NET5_0_OR_GREATER
                 SV v = S.Read(elementTypeReader);
 #else
@@ -170,8 +187,9 @@ public partial class JsonDeserializer
                 E value = Unsafe.As<SV, E>(ref v);
                 elementBuffer.Add(value);
                 b = SkipWhiteSpaces();
-                if (b == ',') buffer.TryNextByte();
-                else if (b != ']') throw new Exception($"Failed reading Array: Unexpected character encountered '{(char)b}'");
+                if (b == ',') { buffer.TryNextByte(); afterComma = true; }
+                else if (b == ']') break;
+                else ThrowMissingComma(b, (byte)']');
             }
             E[] item = elementBuffer.ToArray();
             //TODO: Too late... the elements may already reference the item,
@@ -196,17 +214,23 @@ public partial class JsonDeserializer
 
         string[] target = stringCollectionScratch ?? new string[16];
         count = 0;
+        bool afterComma = false;
         while (true)
         {
             b = SkipWhiteSpaces();
-            if (b == ']') break;
+            if (b == ']')
+            {
+                if (afterComma) OnTrailingComma();
+                break;
+            }
             if (count == target.Length) Array.Resize(ref target, target.Length * 2);
             target[count++] = withStringCache
                 ? ReadStringValueOrNull_WithStringCache(true)
                 : ReadStringValueOrNull_WithoutStringCache(true);
             b = SkipWhiteSpaces();
-            if (b == ',') buffer.TryNextByte();
-            else if (b != ']') throw new Exception($"Failed reading Array: Unexpected character encountered '{(char)b}'");
+            if (b == ',') { buffer.TryNextByte(); afterComma = true; }
+            else if (b == ']') break;
+            else ThrowMissingComma(b, (byte)']');
         }
 
         stringCollectionScratch = target;

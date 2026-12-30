@@ -782,6 +782,45 @@ namespace FeatureLoom.Serialization
         }
 
         [Fact]
+        public void Serialize_String_LoneSurrogate_IsEscapedLosslessly()
+        {
+            // A lone surrogate cannot be encoded as UTF-8. It used to throw, while the same surrogate
+            // as char value was written as escape; now strings escape it as well and round-trip.
+            // The cases are built in code, because attribute arguments (InlineData) are stored as
+            // UTF-8 in metadata, which silently replaces lone surrogates by U+FFFD.
+            var cases = new (string value, string expected)[]
+            {
+                ("\uD800", "\"\\uD800\""),
+                ("\uDC00", "\"\\uDC00\""),
+                ("a\uD83Db", "\"a\\uD83Db\""),
+                ("\uDE00\uD83D", "\"\\uDE00\\uD83D\""),
+                ("x\uD83D", "\"x\\uD83D\""),
+                ("\uD83D\uD83D\uDE00\"", "\"\\uD83D\uD83D\uDE00\\\"\""),
+                ("\u00E4\uDBFF\u00E4", "\"\u00E4\\uDBFF\u00E4\""),
+            };
+            var serializer = new JsonSerializer();
+            foreach (var (value, expected) in cases)
+            {
+                Assert.Equal(expected, serializer.Serialize(value));
+
+                string longValue = new string('a', 100) + value + "\u00E4" + new string('b', 100);
+                string json = serializer.Serialize(longValue);
+                Assert.True(new JsonDeserializer().TryDeserialize(json, out string roundTripped));
+                Assert.Equal(longValue, roundTripped);
+
+                var dict = new System.Collections.Generic.Dictionary<string, string> { [value] = value };
+                json = serializer.Serialize(dict);
+                Assert.True(new JsonDeserializer().TryDeserialize(json, out System.Collections.Generic.Dictionary<string, string> dictRoundTripped));
+                Assert.Equal(value, dictRoundTripped[value]);
+            }
+
+            Assert.Equal("\"\\uD800\"", serializer.Serialize('\uD800'));
+            Assert.Equal("\"\\uDFFF\"", serializer.Serialize('\uDFFF'));
+            Assert.True(new JsonDeserializer().TryDeserialize(serializer.Serialize('\uDC01'), out char c));
+            Assert.Equal('\uDC01', c);
+        }
+
+        [Fact]
         public void Serialize_TextSegment()
         {
             var value = new TextSegment("__hello__", 2, 5);

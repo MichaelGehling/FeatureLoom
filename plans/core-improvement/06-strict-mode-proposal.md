@@ -1,6 +1,6 @@
 # Strict mode for the JSON deserializer (C57, C58) — decision proposal
 
-Status: **waiting for decision**. No code was changed; the skipped tests `JsonDeserializerCoverageParsingTests.Strict_RejectsMissingAndTrailingCommas` (C58) and `Strict_RejectsInvalidEscapesAndControlCharacters` (C57) describe the target behavior.
+Status: **implemented with the recommended defaults** (chosen while the user was unavailable; may be revisited): C58 → E153, C57 → E155, Option A for both. The sections below describe the state before the fix.
 
 Today `JsonDeserializer.Settings.strict` only affects numbers/values in strings and empty strings. Its XML doc ("Enables stricter parsing/validation behavior") and the docs (`02-settings-model.md`, `migration-from-stj.md`) don't promise more, so C57/C58 extend the meaning of the flag.
 
@@ -36,8 +36,8 @@ Comma handling is spread over ~36 sites: `TypeReaderCreation` (14), `Parsing` (7
 
 **Option B: extend the search set** to `"`, `\` and 0x00–0x1F in strict mode (`SearchValues`). Slower search for strict mode only; more code paths in the scanner. Not recommended.
 
-## Questions for the user
+## Questions for the user (answered with the defaults)
 
-1. C58: reject missing commas in objects in all modes (recommended) or only in strict mode?
-2. C57: reject invalid escapes in all modes or only in strict mode?
-3. Confirm that `strict` may be extended to syntax validation (update XML doc + `02-settings-model.md`).
+1. C58: reject missing commas in objects in all modes (recommended) or only in strict mode? → **all modes**; trailing commas only in strict mode.
+2. C57: reject invalid escapes in all modes or only in strict mode? → **strict mode only** (non-strict keeps them literally); raw control characters also strict mode only.
+3. Confirm that `strict` may be extended to syntax validation (update XML doc + `02-settings-model.md`). → **done** (XML doc, `02-settings-model.md`, `migration-from-stj.md`).

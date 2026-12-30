@@ -189,7 +189,8 @@ public sealed partial class JsonSerializer
 
         /// <summary>
         /// Encodes a field name (including the trailing colon) once, so it can be emitted with a
-        /// single buffer copy via <see cref="RawWriteApi.WritePrepared(byte[])"/>.
+        /// single buffer copy via <see cref="RawWriteApi.WritePrepared(byte[])"/>. The name is escaped like
+        /// names written by the serializer (quotes, backslashes, control characters and lone surrogates).
         /// </summary>
         public byte[] PrepareFieldName(string fieldName)
         {

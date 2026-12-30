@@ -96,10 +96,15 @@ public sealed partial class JsonDeserializer
                 if (api.SkipWhiteSpaces() != (byte)'{') throw new Exception("Failed reading object");
                 api.TryNextByte();
                 int expectedIndex = 0;
+                bool afterComma = false;
                 while (true)
                 {
                     byte current = api.SkipWhiteSpaces();
-                    if (current == (byte)'}') break;
+                    if (current == (byte)'}')
+                    {
+                        if (afterComma) deserializer.OnTrailingComma();
+                        break;
+                    }
                     ByteSegment fieldName = deserializer.ReadStringBytes();
                     if (api.SkipWhiteSpaces() != (byte)':') throw new Exception("Failed reading object");
                     api.TryNextByte();
@@ -126,7 +131,9 @@ public sealed partial class JsonDeserializer
                     else api.SkipNextValue();
 
                     current = api.SkipWhiteSpaces();
-                    if (current == (byte)',') api.TryNextByte();
+                    if (current == (byte)',') { api.TryNextByte(); afterComma = true; }
+                    else if (current == (byte)'}') break;
+                    else ThrowMissingComma(current, (byte)'}');
                 }
                 api.TryNextByte();
                 return item;
