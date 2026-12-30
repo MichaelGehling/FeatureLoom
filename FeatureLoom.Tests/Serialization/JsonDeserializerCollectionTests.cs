@@ -294,7 +294,7 @@ namespace FeatureLoom.Serialization
         }
 
         [Fact]
-        public void Deserialize_Dictionary_String_Int_FromArrayOfKeyValuePairs_PublicFieldsAndProperties_ReturnsFalse()
+        public void Deserialize_Dictionary_String_Int_FromArrayOfKeyValuePairs_PublicFieldsAndProperties_IsRead()
         {
             var settings = new JsonDeserializer.Settings
             {
@@ -306,12 +306,12 @@ namespace FeatureLoom.Serialization
 
             const string json = "[{\"Key\":\"a\",\"Value\":1},{\"Key\":\"b\",\"Value\":2}]";
 
-            Assert.False(deserializer.TryDeserialize(json, out Dictionary<string, int> value));
-            Assert.Null(value);
+            Assert.True(deserializer.TryDeserialize(json, out Dictionary<string, int> value));
+            Assert.Equal(new Dictionary<string, int> { ["a"] = 1, ["b"] = 2 }, value);
         }
 
         [Fact]
-        public void Deserialize_IReadOnlyDictionary_String_Int_FromArrayOfKeyValuePairs_PublicFieldsAndProperties_ReturnsFalse()
+        public void Deserialize_IReadOnlyDictionary_String_Int_FromArrayOfKeyValuePairs_PublicFieldsAndProperties_IsRead()
         {
             var settings = new JsonDeserializer.Settings
             {
@@ -323,8 +323,10 @@ namespace FeatureLoom.Serialization
 
             const string json = "[{\"Key\":\"a\",\"Value\":1},{\"Key\":\"b\",\"Value\":2}]";
 
-            Assert.False(deserializer.TryDeserialize(json, out IReadOnlyDictionary<string, int> value));
-            Assert.Null(value);
+            Assert.True(deserializer.TryDeserialize(json, out IReadOnlyDictionary<string, int> value));
+            Assert.Equal(2, value.Count);
+            Assert.Equal(1, value["a"]);
+            Assert.Equal(2, value["b"]);
         }
 
         public interface ICustomStringIntDictionary : IDictionary<string, int> { }
@@ -356,6 +358,84 @@ namespace FeatureLoom.Serialization
             Assert.NotNull(exception);
             Assert.Contains(typeof(ICustomStringIntDictionary).Name, exception.ToString());
             Assert.DoesNotContain(nameof(NotImplementedException), exception.ToString());
+        }
+
+        public class RefNode
+        {
+            public int Id;
+            public Queue<RefNode> Children;
+            public ObjectCollection Objects;
+            public object Other;
+            public RefNode Ref;
+        }
+
+        // Non-generic collection that can only be constructed from its elements (read by the non-generic enumerable reader).
+        public class ObjectCollection : IEnumerable
+        {
+            readonly List<object> items = new List<object>();
+            public ObjectCollection(IEnumerable items) { foreach (var item in items) this.items.Add(item); }
+            public object this[int index] => items[index];
+            public int Count => items.Count;
+            public IEnumerator GetEnumerator() => items.GetEnumerator();
+        }
+
+        /// <summary>
+        /// Collections constructed from their elements use pooled element readers (C71). Nested collections of the
+        /// same type must not share a reader, and a reader reused after a successful or failed read must start at
+        /// index 0 again, otherwise element ref paths would point to wrong elements.
+        /// </summary>
+        [Fact]
+        public void Deserialize_ConstructedCollections_ReusedElementReaders_KeepElementRefPathsCorrect()
+        {
+            var shared = new RefNode { Id = 3 };
+            var second = new RefNode { Id = 4, Ref = shared };
+            var objectElement = new RefNode { Id = 5 };
+            var root = new RefNode
+            {
+                Id = 1,
+                Children = new Queue<RefNode>(new[]
+                {
+                    new RefNode { Id = 2, Children = new Queue<RefNode>(new[] { new RefNode { Id = 21 }, shared }) },
+                    second
+                }),
+                Objects = new ObjectCollection(new object[] { "x", objectElement }),
+                Other = objectElement,
+                Ref = second
+            };
+            string json = new JsonSerializer(new JsonSerializer.Settings
+            {
+                referenceCheck = JsonSerializer.ReferenceCheck.AlwaysReplaceByRef,
+                referenceFormat = JsonSerializer.ReferenceFormat.JsonPath,
+                typeInfoHandling = JsonSerializer.TypeInfoHandling.AddNoTypeInfo
+            }).Serialize(root);
+            Assert.Contains("\"$ref\":\"$.Children[0].Children[1]\"", json);
+            Assert.Contains("\"$ref\":\"$.Children[1]\"", json);
+            Assert.Contains("\"$ref\":\"$.Objects[1]\"", json);
+
+            var deserializer = new JsonDeserializer(new JsonDeserializer.Settings
+            {
+                referenceResolutionMode = JsonDeserializer.Settings.ReferenceResolutionMode.EnabledByDefault,
+                rethrowExceptions = false,
+                logCatchedExceptions = false
+            });
+
+            for (int round = 0; round < 4; round++)
+            {
+                Assert.True(deserializer.TryDeserialize(json, out RefNode restored), $"round {round}: {json}");
+                var children = restored.Children.ToArray();
+                var grandChildren = children[0].Children.ToArray();
+                Assert.Equal(new[] { 21, 3 }, grandChildren.Select(n => n.Id));
+                Assert.Equal(4, children[1].Id);
+                Assert.Same(children[1], restored.Ref);
+                Assert.Same(grandChildren[1], children[1].Ref);
+                Assert.Equal(2, restored.Objects.Count);
+                Assert.Equal("x", restored.Objects[0]);
+                Assert.NotNull(restored.Objects[1]);
+                Assert.Same(restored.Objects[1], restored.Other);
+
+                // A failed read in the middle of nested collections leaves its readers unreturned.
+                if (round == 1) Assert.False(deserializer.TryDeserialize(json.Substring(0, json.IndexOf("21", StringComparison.Ordinal) + 2) + ",]", out RefNode _));
+            }
         }
 
     }

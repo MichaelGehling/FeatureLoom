@@ -610,9 +610,6 @@ public sealed partial class JsonDeserializer
         }
 
         var constructor = GetConstructor<T>(null, typeSettings);
-        BaseTypeSettings valueSettings = GetElementSettings(typeof(V), cachedTypeReader.TypeSettings);
-        var keyValuePairReader = GetCachedTypeReader(typeof(KeyValuePair<K, V>));
-        var elementReader = new ElementReader<KeyValuePair<K, V>>(this, keyValuePairReader);
         bool isValueRefType = typeof(V).IsByRef;
         bool canValueBePopulated = CanTypeBePopulated(typeof(V));
         List<K> keysToKeep = new List<K>();
@@ -636,6 +633,92 @@ public sealed partial class JsonDeserializer
                 K key = keyReader.ReadFieldName<K>(out var bytes, includeBytes);
                 return (key, bytes);
             };
+        }
+
+        // Pair arrays ([{"key":..,"value":..}, ...]) are read by one explicit loop in all paths. The serializer writes the
+        // pair fields as "key"/"value" (field data selection) or "Key"/"Value" (property data selection), so both casings
+        // are accepted in any order; other fields are skipped. The ref paths match the serializer's: [index].key / [index].value.
+        bool pairWritesRefPath = keyReader.WriteRefPath || valueReader.WriteRefPath;
+
+        KeyValuePair<K, V> ReadPair(int index, T dictToPopulate, bool populate)
+        {
+            if (SkipWhiteSpaces() != '{') throw new Exception("Failed reading KeyValuePair for Dictionary");
+            buffer.TryNextByte();
+            int parentItemInfoIndex = currentItemInfoIndex;
+            if (pairWritesRefPath)
+            {
+                currentItemInfoIndex = itemInfos.Count;
+                itemInfos.Add(new ItemInfo(GetArrayElementName(index), parentItemInfoIndex));
+            }
+
+            K key = default;
+            V value = default;
+            bool hasKey = false;
+            bool afterComma = false;
+            while (true)
+            {
+                byte b = SkipWhiteSpaces();
+                if (b == '}')
+                {
+                    if (afterComma) OnTrailingComma();
+                    break;
+                }
+
+                var name = ReadStringBytes();
+                if (SkipWhiteSpaces() != ':') throw new Exception("Failed reading KeyValuePair for Dictionary");
+                buffer.TryNextByte();
+                if (name == keyField || name == keyProperty)
+                {
+                    key = keyReader.ReadFieldValue<K>(name == keyField ? keyField : keyProperty);
+                    hasKey = true;
+                }
+                else if (name == valueField || name == valueProperty)
+                {
+                    var valueName = name == valueField ? valueField : valueProperty;
+                    // An existing value can only be populated if the key was read before the value.
+                    if (populate && hasKey && dictToPopulate.TryGetValue(key, out V existingValue)) value = valueReader.ReadFieldValue<V>(valueName, existingValue);
+                    else value = valueReader.ReadFieldValue<V>(valueName);
+                }
+                else SkipValue();
+
+                b = SkipWhiteSpaces();
+                if (b == ',') { buffer.TryNextByte(); afterComma = true; }
+                else if (b == '}') break;
+                else ThrowMissingComma(b, (byte)'}');
+            }
+            buffer.TryNextByte();
+            currentItemInfoIndex = parentItemInfoIndex;
+
+            // A pair without value gets the default value in all paths.
+            if (!hasKey) throw new Exception("Failed reading KeyValuePair for Dictionary: missing key");
+            return new KeyValuePair<K, V>(key, value);
+        }
+
+        // Expects the opening bracket to be consumed already. Without populatedPairs the pairs are added to dict directly.
+        void ReadPairArray(T dict, List<KeyValuePair<K, V>> populatedPairs)
+        {
+            bool populate = populatedPairs != null;
+            bool afterComma = false;
+            int index = 0;
+            while (true)
+            {
+                byte b = SkipWhiteSpaces();
+                if (b == ']')
+                {
+                    if (afterComma) OnTrailingComma();
+                    break;
+                }
+
+                var pair = ReadPair(index++, dict, populate);
+                if (populate) populatedPairs.Add(pair);
+                else dict.Add(pair.Key, pair.Value);
+
+                b = SkipWhiteSpaces();
+                if (b == ',') { buffer.TryNextByte(); afterComma = true; }
+                else if (b == ']') break;
+                else ThrowMissingComma(b, (byte)']');
+            }
+            buffer.TryNextByte();
         }
 
         // We avoid static for now because of the access to so many locals, but we could consider to make the reader static
@@ -678,49 +761,7 @@ public sealed partial class JsonDeserializer
             else if (b == '[')
             {
                 if (!buffer.TryNextByte()) throw new Exception("Failed reading Array to Dictionary");
-                if (valueSettings == null)
-                {
-                    foreach (var element in elementReader) dict.Add(element.Key, element.Value);
-                    if (buffer.CurrentByte != ']') throw new Exception("Failed reading Array to Dictionary");
-                    buffer.TryNextByte();
-                    return dict;
-                }
-                bool afterComma = false;
-                while (true)
-                {
-                    b = SkipWhiteSpaces();
-                    if (b == ']')
-                    {
-                        if (afterComma) OnTrailingComma();
-                        break;
-                    }
-                    if (b != '{') throw new Exception("Failed reading KeyValuePair for Dictionary");
-                    buffer.TryNextByte();
-
-                    var keyFieldName = ReadStringBytes();
-                    if (keyFieldName != keyField && keyFieldName != keyProperty) throw new Exception("Failed reading KeyValuePair for Dictionary");
-                    if (SkipWhiteSpaces() != ':') throw new Exception("Failed reading KeyValuePair for Dictionary");
-                    buffer.TryNextByte();
-                    K key = keyReader.ReadFieldValue<K>(keyFieldName);
-
-                    if (SkipWhiteSpaces() != ',') throw new Exception("Failed reading KeyValuePair for Dictionary");
-                    buffer.TryNextByte();
-                    var valueFieldName = ReadStringBytes();
-                    if (valueFieldName != valueField && valueFieldName != valueProperty) throw new Exception("Failed reading KeyValuePair for Dictionary");
-                    if (SkipWhiteSpaces() != ':') throw new Exception("Failed reading KeyValuePair for Dictionary");
-                    buffer.TryNextByte();
-                    V value = valueReader.ReadFieldValue<V>(valueFieldName);
-                    dict.Add(key, value);
-
-                    if (SkipWhiteSpaces() != '}') throw new Exception("Failed reading KeyValuePair for Dictionary");
-                    buffer.TryNextByte();
-                    b = SkipWhiteSpaces();
-                    if (b == ',') { buffer.TryNextByte(); afterComma = true; }
-                    else if (b == ']') break;
-                    else ThrowMissingComma(b, (byte)']');
-                }
-                if (buffer.CurrentByte != ']') throw new Exception("Failed reading Array to Dictionary");
-                buffer.TryNextByte();
+                ReadPairArray(dict, null);
             }
             else throw new Exception("Failed reading Dictionary");
 
@@ -774,58 +815,7 @@ public sealed partial class JsonDeserializer
                     else if (buffer.CurrentByte == '[')
                     {
                         if (!buffer.TryNextByte()) throw new Exception("Failed reading Array to Dictionary");
-                        bool afterComma = false;
-                        while (true)
-                        {
-                            b = SkipWhiteSpaces();
-                            if (b == ']')
-                            {
-                                if (afterComma) OnTrailingComma();
-                                break;
-                            }
-
-                            // Look for start of KeyValuePair object
-                            b = SkipWhiteSpaces();
-                            if (b != '{') throw new Exception("Failed reading KeyValuePair for Dictionary");
-                            buffer.TryNextByte();
-
-                            // Look for field name "Key" and read its value
-                            var keyFieldName = ReadStringBytes();
-                            if (keyFieldName != keyField && keyFieldName != keyProperty) throw new Exception("Failed reading KeyValuePair for Dictionary");
-                            b = SkipWhiteSpaces();
-                            if (b != ':') throw new Exception("Failed reading KeyValuePair for Dictionary");
-                            buffer.TryNextByte();
-                            K fieldName = keyReader.ReadFieldName<K>(out var fieldNameBytes, valueReader.WriteRefPath);
-
-                            // next element
-                            b = SkipWhiteSpaces();
-                            if (b != ',') throw new Exception("Failed reading KeyValuePair for Dictionary");
-                            buffer.TryNextByte();
-
-                            // Look for field name "Value"
-                            var valueFieldName = ReadStringBytes();
-                            if (valueFieldName != valueField && valueFieldName != valueProperty) throw new Exception("Failed reading KeyValuePair for Dictionary");
-                            b = SkipWhiteSpaces();
-                            if (b != ':') throw new Exception("Failed reading KeyValuePair for Dictionary");
-                            buffer.TryNextByte();
-                            // If the field name exists in dictionary, populate its value, otherwise add it as new 
-                            if (dict.TryGetValue(fieldName, out V value)) value = valueReader.ReadFieldValue<V>(fieldNameBytes, value);
-                            else value = valueReader.ReadFieldValue<V>(fieldNameBytes);
-                            keyValueList.Add(new KeyValuePair<K, V>(fieldName, value));
-
-                            // Look for end of KEyValuePair object
-                            b = SkipWhiteSpaces();
-                            if (b != '}') throw new Exception("Failed reading KeyValuePair for Dictionary");
-                            buffer.TryNextByte();
-
-                            // Look for comma in case of next KeyValuePair
-                            b = SkipWhiteSpaces();
-                            if (b == ',') { buffer.TryNextByte(); afterComma = true; }
-                            else if (b == ']') break;
-                            else ThrowMissingComma(b, (byte)']');
-                        }
-                        if (buffer.CurrentByte != ']') throw new Exception("Failed reading Array to Dictionary");
-                        buffer.TryNextByte();
+                        ReadPairArray(dict, keyValueList);
                     }
                     else throw new Exception("Failed reading Dictionary");
 
@@ -887,12 +877,7 @@ public sealed partial class JsonDeserializer
                 else if (buffer.CurrentByte == '[')
                 {
                     if (!buffer.TryNextByte()) throw new Exception("Failed reading Array to Dictionary");
-                    foreach (var element in elementReader)
-                    {
-                        dict.Add(element.Key, element.Value);
-                    }
-                    if (buffer.CurrentByte != ']') throw new Exception("Failed reading Array to Dictionary");
-                    buffer.TryNextByte();
+                    ReadPairArray(dict, null);
                 }
                 else throw new Exception("Failed reading Dictionary");
 
@@ -900,7 +885,8 @@ public sealed partial class JsonDeserializer
             };
         }
 
-        return TypeReaderInitializer.Create(this, reader, populatingReader, valueReader.WriteRefPath, typeSettings);
+        // Complex keys of pair arrays can hold references as well, so they need the ref path, too.
+        return TypeReaderInitializer.Create(this, reader, populatingReader, pairWritesRefPath, typeSettings);
     }
 
     private TypeReaderInitializer CreateUnknownObjectReader(BaseTypeSettings typeSettings)
@@ -2529,6 +2515,8 @@ public sealed partial class JsonDeserializer
                 var elementReader = elementReaderPool.Take();
                 List<E> elementBuffer = bufferPool.Take();
                 elementBuffer.AddRange(elementReader);
+                // On an exception the reader is simply not returned (the pool creates a new one).
+                elementReaderPool.Return(elementReader);
                 T item = constructor(elementBuffer);
                 //TODO: Too late... the elements may already reference the item,
                 //so we would need to set the ref path for them as well.
@@ -2570,6 +2558,8 @@ public sealed partial class JsonDeserializer
             ElementReader<object> elementReader = elementReaderPool.Take();
             List<object> elementBuffer = pool.Take();
             elementBuffer.AddRange(elementReader);
+            // On an exception the reader is simply not returned (the pool creates a new one).
+            elementReaderPool.Return(elementReader);
             T item = constructor(elementBuffer);
             //TODO: Too late... the elements may already reference the item,
             //so we would need to set the ref path for them as well.
@@ -2592,7 +2582,7 @@ public sealed partial class JsonDeserializer
     {
         while (arrayElementNameCache.Count <= index)
         {
-            arrayElementNameCache.Add(new ByteSegment($"[{index}]".ToByteArray(), true));
+            arrayElementNameCache.Add(new ByteSegment($"[{arrayElementNameCache.Count}]".ToByteArray(), true));
         }
         return arrayElementNameCache[index];
     }

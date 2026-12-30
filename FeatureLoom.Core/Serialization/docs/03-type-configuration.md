@@ -176,6 +176,11 @@ settings.ConfigureType<Dictionary<Guid, Customer>>(t =>
 ```
 
 `SetDictionaryShape` chooses between object shape (`{"key":value}`) and array shape.
+The array shape is a list of pair objects (`[{"key":k,"value":v}]`, or `Key`/`Value` with
+`PublicFieldsAndProperties`). The deserializer reads both shapes without configuration and accepts
+both casings in any order; other pair fields are skipped and a missing value becomes the default value.
+In array shape the serializer's elements are `KeyValuePair<K,V>`, so `ConfigureElement` takes that type,
+while the deserializer's `ConfigureElement<V>` applies to the values in both shapes.
 
 ## Generic types
 

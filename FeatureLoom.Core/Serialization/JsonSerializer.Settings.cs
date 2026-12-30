@@ -1481,6 +1481,12 @@ namespace FeatureLoom.Serialization
             /// could become property names. Useful when the values of a key must survive as their
             /// own JSON value rather than as a string.
             /// </summary>
+            /// <remarks>
+            /// The pair objects are the written elements, so element settings of such a dictionary are configured
+            /// for <see cref="System.Collections.Generic.KeyValuePair{TKey, TValue}"/>. The deserializer reads both
+            /// dictionary shapes: pair objects with <c>key</c>/<c>Key</c> and <c>value</c>/<c>Value</c> fields in any
+            /// order (other fields are skipped, a missing value becomes the default value).
+            /// </remarks>
             KeyValuePairArray = 1,
         }
 
