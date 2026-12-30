@@ -73,8 +73,8 @@ Coverage numbers: baseline net11.0 run, see [../core-quality-overview.md](../cor
 - Manual: entry `Serialization/README.md` exists (phase 2); finish open points of `../serialization-docs.md`.
 
 ## Wave D
-### LogStorage (96 %, 72 %) ⬜
-- XML comments for the remaining public members; manual already complete (`FileFormats.md` moved to `docs/` in phase 2).
+### LogStorage (96 %, 72 %) ✅
+- Done: XML comments for the remaining 20 public members (`LogEntryId` equality/comparison members and operators, constructors and `ToString` of `LogEntryInfo`, `LogEntry<T>`, `LogBatch<T>`, `MultiLogBatch<T>`, `LogFieldCount`, `LogTimeCount`, `LogFieldDefinition.ToString`); incomplete `param` tags completed (15 CS1573 warnings in internal members); CS1591 enabled, 0 warnings on all Core TFMs; tests for the documented `ToString` formats and the `LogEntryId` operators (`LogStorageScaffoldingTests`). Manual already complete (`FileFormats.md` moved to `docs/` in phase 2). Also fixed: 4 crefs to span members missing in netstandard2.0 (`StringInternCache`, `JsonDeserializer.BufferSegment`), so the Core build has no XML doc warnings left.
 
 ## Not in phase 3
 - TCP, RPC, Statemachines → [04-restructuring.md](04-restructuring.md).

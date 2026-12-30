@@ -11,7 +11,7 @@ public sealed partial class JsonDeserializer
     /// </summary>
     /// <remarks>
     /// <para>
-    /// A <see cref="BufferSegment"/> and the data exposed by <see cref="Bytes"/> or <see cref="Span"/>
+    /// A <see cref="BufferSegment"/> and the data exposed by <see cref="Bytes"/> or <c>Span</c> (not in the netstandard2.0 build)
     /// are valid only for the duration of the callback receiving it. Do not retain, store, or use
     /// the segment or its underlying data after that callback returns.
     /// </para>

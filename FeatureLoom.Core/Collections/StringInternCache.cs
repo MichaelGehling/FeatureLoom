@@ -20,8 +20,8 @@ namespace FeatureLoom.Collections;
 /// entries, so it never grows unbounded and can be cleared. It is optimized for throughput and
 /// low allocation behavior, not for perfect hit ratio.
 /// Capacity is fixed at construction time as <c>2^hashSizeInBits</c>.
-/// It also supports deduplicating from a <see cref="ReadOnlySpan{Char}"/> without allocating a
-/// new string on a cache hit.
+/// It also supports deduplicating from a <c>ReadOnlySpan&lt;char&gt;</c> without allocating a
+/// new string on a cache hit (not in the netstandard2.0 build).
 /// <para>
 /// Concurrency: the cache is lock-free and safe to use from multiple threads. It never returns a
 /// string that is not actually equal to the requested input. This is achieved by reading the
@@ -57,7 +57,7 @@ namespace FeatureLoom.Collections;
 /// reducing heap usage and GC pressure.
 /// </description></item>
 /// <item><description>
-/// Can avoid the allocation entirely: the <see cref="Intern(ReadOnlySpan{char})"/> overload
+/// Can avoid the allocation entirely: the <c>Intern(ReadOnlySpan&lt;char&gt;)</c> overload
 /// deduplicates directly from a character buffer, so on a cache hit no new string is allocated at
 /// all - something <see cref="string.Intern(string)"/> cannot do because it requires an existing
 /// <see cref="string"/> instance first.

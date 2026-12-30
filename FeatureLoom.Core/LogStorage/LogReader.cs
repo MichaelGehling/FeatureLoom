@@ -387,6 +387,9 @@ public sealed partial class LogReader : ILogReader
     /// Segments are accessed through the cached handles; index records are read in chunks, never as whole files.
     /// An entry doesn't count towards the limit if the caller sets <see cref="IndexCursor.IsDiscarded"/> before the next iteration.
     /// </summary>
+    /// <param name="query">Filter criteria.</param>
+    /// <param name="typeId">Payload type id to restrict the scan to, in addition to <see cref="LogQuery.TypeIds"/>; null for no restriction.</param>
+    /// <param name="cancellationToken">Checked while scanning.</param>
     /// <param name="requiredField">Name of a field: segments without it are skipped. Null for no restriction.</param>
     private IEnumerable<IndexCursor> Scan(LogQuery query, ushort? typeId, CancellationToken cancellationToken, string requiredField = null)
     {

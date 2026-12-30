@@ -48,7 +48,7 @@ JSON deserializer strict mode (C57, C58) implemented with the recommended defaul
 | Extensions | 35 | 14 → 100 | ✔ | ✅ phase 3, wave A (E26–E45) |
 | Helpers | 78 → 96 | 88 → 100 | ✔ | ✅ phase 3, wave C (E93–E115, E119) (+ Statemachine from phase 4) |
 | Logging | 51 → 97 | 0 → 100 | ✔ | ✅ phase 3, wave B (E78–E92) |
-| LogStorage | 96 | 72 | ✔ | phase 3, wave D (XML only) |
+| LogStorage | 96 | 72 → 100 | ✔ | ✅ phase 3, wave D (XML only) |
 | MessageFlow | 60–73 → 97 | 90+ → 100 | ✔ | ✅ phase 3, wave C (E116–E118) (+ TCP/RPC from phase 4) |
 | RPC | 57 | 2 | – | phase 4 |
 | Scheduling | 73 | 15 → 100 | ✔ | ✅ phase 3, wave A (E22–E25) |

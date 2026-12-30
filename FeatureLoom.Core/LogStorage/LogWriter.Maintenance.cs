@@ -131,7 +131,9 @@ public sealed partial class LogWriter
     /// Applies retention, then compresses all due closed segments; <paramref name="nextDue"/> is the time until the next segment expires or
     /// becomes due for compression (or a failed removal is retried).
     /// </summary>
+    /// <param name="token">Cancels the pass.</param>
     /// <param name="automatic">Failures are logged and remembered instead of thrown, and remembered failures are skipped.</param>
+    /// <param name="nextDue">Time until the next maintenance is due; null if nothing is pending.</param>
     private LogMaintenanceResult RunMaintenancePass(CancellationToken token, bool automatic, out TimeSpan? nextDue)
     {
         nextDue = null;

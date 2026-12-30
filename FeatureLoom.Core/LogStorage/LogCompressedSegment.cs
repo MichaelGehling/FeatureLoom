@@ -174,8 +174,14 @@ public static class LogCompressedSegment
     /// Compresses a segment file like <see cref="Compress(Stream, long, IEnumerable{long}, Stream, ILogSegmentCompression, int, CancellationToken)"/>;
     /// with <paramref name="compactSchema"/> set, the records of deleted entries are zeroed in the output (see <see cref="LogCompressedSegmentFlags.Compacted"/>).
     /// </summary>
+    /// <param name="source">Uncompressed segment data, positioned at its start.</param>
+    /// <param name="length">Length of the segment data.</param>
     /// <param name="records">Ascending record starts with their deleted state; a record ends where the next one starts (or at <paramref name="length"/>).</param>
     /// <param name="compactSchema">Schema of the records to compact; null compresses without compaction.</param>
+    /// <param name="output">Receives the compressed file.</param>
+    /// <param name="compression">Codec.</param>
+    /// <param name="targetBlockSize">Target uncompressed block size, at most <see cref="MaxTargetBlockSize"/>.</param>
+    /// <param name="cancellationToken">Checked before each block.</param>
     internal static LogCompressedSegmentFooter Compress(Stream source, long length, IEnumerable<(long Start, bool Deleted)> records, LogIndexSchema compactSchema, Stream output,
         ILogSegmentCompression compression, int targetBlockSize, CancellationToken cancellationToken)
     {

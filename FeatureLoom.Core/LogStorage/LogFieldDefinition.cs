@@ -68,5 +68,6 @@ public sealed class LogFieldDefinition
     /// <summary>Largest value that fits into the field.</summary>
     public ulong MaxValue => Size == 8 ? ulong.MaxValue : (1UL << (Size * 8)) - 1;
 
+    /// <summary>Returns a description like <c>Level (Raw, 1 B)</c>.</summary>
     public override string ToString() => $"{Name} ({Kind}, {Size} B)";
 }

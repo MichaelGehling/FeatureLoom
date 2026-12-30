@@ -349,6 +349,9 @@ public sealed partial class LogWriter : ILogWriter
         persistedTypeCount = count;
     }
 
+    /// <param name="payload">Payload to append.</param>
+    /// <param name="flush">Flushes the streams after writing.</param>
+    /// <param name="payloadType">Definition used to encode the payload and derive its metadata.</param>
     /// <param name="now">Wall-clock time; batch callers pass one value for all entries (fallback timestamp and age-based rollover).</param>
     /// <param name="reservedFlags">Reserved flags to set; only <see cref="LogReservedFlags.KeyDropped"/>, which requires a keyed entry.</param>
     internal LogEntryId AppendLocked<T>(T payload, bool flush, LogPayloadType<T> payloadType, DateTime now, ulong reservedFlags = 0)

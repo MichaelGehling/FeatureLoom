@@ -18,6 +18,11 @@ public readonly struct LogEntryInfo
     /// <summary>Id of the payload type (see <see cref="LogPayloadTypeRegistry"/>).</summary>
     public ushort TypeId { get; }
 
+    /// <summary>Creates entry metadata. Entries read from a log get it from the reader.</summary>
+    /// <param name="id">Stable id of the entry.</param>
+    /// <param name="timestamp">Timestamp (UTC).</param>
+    /// <param name="flags">Flag bits, including <see cref="LogReservedFlags"/>.</param>
+    /// <param name="typeId">Id of the payload type.</param>
     public LogEntryInfo(LogEntryId id, DateTime timestamp, ulong flags, ushort typeId = 0)
     {
         Id = id;
@@ -42,6 +47,7 @@ public readonly struct LogEntry<T>
     /// <summary>Decoded payload.</summary>
     public T Payload { get; }
 
+    /// <summary>Creates an entry from its metadata and decoded payload.</summary>
     public LogEntry(LogEntryInfo info, T payload)
     {
         Info = info;
@@ -67,6 +73,7 @@ public readonly struct LogBatch<T>
     /// </summary>
     public bool HasMore { get; }
 
+    /// <summary>Creates a batch (see <see cref="Entries"/>, <see cref="Continuation"/>, <see cref="HasMore"/>).</summary>
     public LogBatch(IReadOnlyList<LogEntry<T>> entries, LogEntryId continuation, bool hasMore)
     {
         Entries = entries;
@@ -87,6 +94,7 @@ public readonly struct MultiLogBatch<T>
     /// <summary>False if the query range was read completely in all logs (see <see cref="LogBatch{T}.HasMore"/>).</summary>
     public bool HasMore { get; }
 
+    /// <summary>Creates a merged batch (see <see cref="Entries"/>, <see cref="Continuation"/>, <see cref="HasMore"/>).</summary>
     public MultiLogBatch(IReadOnlyList<LogEntry<T>> entries, IReadOnlyList<LogEntryId> continuation, bool hasMore)
     {
         Entries = entries;
@@ -107,6 +115,7 @@ public readonly struct LogFieldCount
     /// <summary>Number of entries.</summary>
     public long Count { get; }
 
+    /// <summary>Creates a count (see <see cref="Value"/>, <see cref="Source"/>, <see cref="Count"/>).</summary>
     public LogFieldCount(ulong value, string source, long count)
     {
         Value = value;
@@ -114,6 +123,7 @@ public readonly struct LogFieldCount
         Count = count;
     }
 
+    /// <summary>Returns <c>value: count</c>, using <see cref="Source"/> as value if it is not null.</summary>
     public override string ToString() => $"{Source ?? Value.ToString()}: {Count}";
 }
 
@@ -126,12 +136,14 @@ public readonly struct LogTimeCount
     /// <summary>Number of entries.</summary>
     public long Count { get; }
 
+    /// <summary>Creates a count for the bucket starting at <paramref name="start"/>.</summary>
     public LogTimeCount(DateTime start, long count)
     {
         Start = start;
         Count = count;
     }
 
+    /// <summary>Returns <c>start: count</c> with the start in round-trip format (<c>O</c>).</summary>
     public override string ToString() => $"{Start:O}: {Count}";
 }
 

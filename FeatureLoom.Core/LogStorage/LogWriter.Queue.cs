@@ -118,6 +118,7 @@ public sealed partial class LogWriter
 		return marker.Task;
 	}
 
+	/// <param name="item">Item for the flush loop.</param>
 	/// <param name="entryCount">Number of log entries carried by the item; limits count entries, not items.</param>
 	private void EnqueueItem(in QueueItem item, int entryCount = 1)
 	{
