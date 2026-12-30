@@ -663,8 +663,6 @@ public sealed partial class JsonDeserializer
 #endif
 
         public bool IsBufferCompletelyFilled => bufferFillLevel == buffer.Length;
-        public bool IsBufferReadToEnd => bufferFillLevel == 0 || bufferPos >= bufferFillLevel - 1;
-
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public Recording StartRecording(bool skipCurrent = false) => new Recording(this, skipCurrent);            
         internal readonly struct Recording

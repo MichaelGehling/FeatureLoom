@@ -164,7 +164,7 @@ an embedded struct, an embedded object and a list of objects. *Single* = one obj
 FeatureLoom is ~1.7× faster than STJ in both directions, on par with SpanJson, and allocates the
 least when deserializing: half of STJ, thanks to the string cache.
 
-⚠ STJ source generation barely helps here (2-5 %). It mainly improves startup and trimming,
+⚠ STJ source generation barely helps here (2-6 %). It mainly improves startup and trimming,
 not throughput.
 
 ### Simple object

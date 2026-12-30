@@ -28,11 +28,13 @@ var settings = new JsonSerializer.Settings
 class Drawing { public IShape Main; public object Extra; public Circle Exact; }
 
 serializer.Serialize(new Drawing { Main = new Circle(), Extra = 42, Exact = new Circle() });
-// {"Main":{"$type":"MyApp.Circle","Radius":1},"Extra":42,"Exact":{"Radius":1}}
+// {"Main":{"$type":"MyApp.Circle","Radius":1},"Extra":{"$type":"System.Int32","$value":42},"Exact":{"Radius":1}}
 ```
 
-`Exact` gets no `$type` because it matches the declared type. `Extra` is an `int` written as a JSON
-number, which the reader restores as a number anyway.
+`Exact` gets no `$type` because it matches the declared type. `Extra` is declared as `object`, so its
+`int` deviates and is written in an envelope; without it, the reader could not restore the exact
+numeric type. With `typeInfoFormat = OnlyInlineForObjects` (see below), primitives
+stay plain: `"Extra":42`.
 
 | `typeInfoHandling` | Effect |
 |---|---|
@@ -76,9 +78,11 @@ readSettings.AddCustomTypeName("circle", typeof(Circle));
 
 Or with type-owned configuration (page 03), so the name lives with the type.
 
-Predefined alias sets for the reader: `AddDefaultCustomTypeNames()` (`Int32`, `Guid`, …),
-`AddCSharpKeywordTypeNames()` (`int`, `string`, …), `AddCommonCrossLanguageTypeNames()`
-(`uuid`, `timestamp`, `duration`, `bytes`, …). This is useful for payloads from non-.NET systems.
+Predefined alias sets for the reader, all registered by default: `AddDefaultCustomTypeNames()`
+(`Int32`, `Guid`, …), `AddCSharpKeywordTypeNames()` (`int`, `string`, …) and
+`AddCommonCrossLanguageTypeNames()` (`uuid`, `timestamp`, `duration`, `bytes`, …). They help with
+payloads from non-.NET systems. To use only your own names, call `ClearCustomTypeNames()` and re-add
+the sets you want.
 
 ⚠ STJ discriminators are per-base-type declarations; the same subtype under two bases needs two
 declarations. Newtonsoft needs a custom `ISerializationBinder` for anything but CLR names.
@@ -119,9 +123,11 @@ settings.AddForbiddenType(typeof(MyDangerousType));
 - **Forbidden types**: the settings ship with a predefined list of known dangerous types
   (processes, reflection/assembly loading, threading primitives, …), so a basic level of safety is
   active **out of the box** without any configuration. These types can never be created from a
-  payload. Extend the list with `AddForbiddenType`.
+  payload. Extend the list with `AddForbiddenType`. Registering a custom type name for a forbidden
+  type is contradictory and makes the `JsonDeserializer` constructor throw.
 - **Whitelist** (disabled by default): `ForProposedTypesOnly` checks only payload-proposed types; `ForAllNonIntrinsicTypes`
-  checks every non-intrinsic type the deserializer creates.
+  checks every non-intrinsic type the deserializer creates. Types referenced by a registered custom
+  type name (`AddCustomTypeName`) count as explicitly trusted and skip the whitelist check.
 
 ⚠ **Newtonsoft**: `TypeNameHandling.Auto/Objects/All` without a restrictive `ISerializationBinder`
 allows gadget-chain attacks (e.g. via `System.Windows.Data.ObjectDataProvider`). This is a

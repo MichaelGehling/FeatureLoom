@@ -30,7 +30,7 @@ A value type as a string:
 ```csharp
 // Writing
 writeSettings.ConfigureType<Money>(t => t.SetCustomTypeWriter(prep =>
-	prep.PrepareValueWriter<Money>((w, m) => w.WriteString($"{m.Amount} {m.Currency}"))));
+	prep.PrepareValueWriter<Money>((w, m) => w.WriteString($"{m.Amount.ToString(CultureInfo.InvariantCulture)} {m.Currency}"))));
 
 // Reading
 readSettings.ConfigureType<Money>(t => t.SetCustomTypeReader(prep =>
@@ -203,9 +203,12 @@ writeSettings.ConfigureType<Customer>(t => t.SetCustomTypeWriter(prep =>
 		.AddExistingFields())));
 
 readSettings.ConfigureType<Customer>(t => t.SetCustomTypeReader(prep =>
-	prep.PrepareObjectReader<Customer>(o => o
+{
+	var readAny = prep.PrepareTypeReader<object>();
+	return prep.PrepareObjectReader<Customer>(o => o
 		.AddExistingFields()
-		.AddDynamicFields((name, c) => { /* read the value of any unknown field */ return c; }))));
+		.AddDynamicFields((name, c) => { unknown.Add($"{name.AsString()}={readAny(null)}"); return c; }));
+}));
 ```
 
 Member settings (`SetIgnore`, `OverrideName`, …) configured for the type still apply inside
@@ -228,7 +231,9 @@ prep.PrepareObjectWriter<Person>(o => o
 `AddDynamicObject("extras", p => p.Extras, …)` nests them in their own object. Commas and nulls are
 handled; values go through the writer of their runtime type.
 
-On the reader, `AddDynamicFields((name, item) => …)` receives every undeclared field.
+On the reader, `AddDynamicFields((name, item) => …)` receives every undeclared field. The callback
+must consume the field's value, e.g. with a reader prepared via `PrepareTypeReader<object>()`. `name`
+is a temporary buffer view: copy it (`name.AsString()`) before keeping it.
 
 ## Delegating to another type's handler
 
@@ -349,7 +354,7 @@ an exact one registered later. STJ needs a `JsonConverterFactory` + generic conv
 ```csharp
 class WrapperWriter<T> : JsonSerializer.CustomTypeWriterDefinition<Wrapper<T>>
 {
-	protected override CustomWriter<Wrapper<T>> Prepare(WriterPreparationApi api) =>
+	protected override JsonSerializer.CustomWriter<Wrapper<T>> Prepare(JsonSerializer.WriterPreparationApi api) =>
 		api.PrepareObjectWriter<Wrapper<T>>(o => o.AddField("v", w => w.Value));
 }
 

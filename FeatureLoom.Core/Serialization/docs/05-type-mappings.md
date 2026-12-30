@@ -113,8 +113,9 @@ source of corrupted string data. FeatureLoom's recognition is opt-in, scoped per
 ## Pitfalls & precedence
 
 1. A valid, allowed `$type` in the payload wins over mappings (see page 06), unless proposed types
-   are deactivated for that type (`t.SetProposedTypeHandling(false)`) — then the mappings decide
-   alone, whatever the payload claims.
+   are deactivated for that type or member (`SetProposedTypeHandling(false)`) — then the mappings
+   decide alone, whatever the payload claims. Settings passed to the mapping itself
+   (`SetInstanceTypeMapping<T>(m => …)`) take precedence over this.
 2. Then field checkers and field-name inference, or whole-value options, in registration order.
 3. Forbidden-type and whitelist policies apply to every mapped type.
 4. Exceptions in predicates/converters follow the deserializer's exception policy

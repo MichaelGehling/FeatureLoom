@@ -982,6 +982,20 @@ public sealed partial class JsonDeserializer
             return copy;
         }
 
+        /// <summary>
+        /// Returns settings whose <c>applyProposedTypes</c> falls back to <paramref name="fallback"/> when not set here.
+        /// The <c>isMerged</c> state is kept, so the result is still merged onto the general settings of its type later.
+        /// </summary>
+        internal static BaseTypeSettings WithApplyProposedTypesFallback(BaseTypeSettings settings, bool? fallback)
+        {
+            if (fallback == null || settings?.applyProposedTypes != null) return settings;
+            var carrier = new BaseTypeSettings { applyProposedTypes = fallback };
+            if (settings == null) return carrier;
+            var result = settings.MergeOnto(carrier, ignoreMergedFlag: true);
+            result.isMerged = settings.isMerged;
+            return result;
+        }
+
         private protected void ConfigureElementInternal<TElement>(Type containerType, Action<TypeSettings<TElement>> configureElementSettings)
         {
             if (configureElementSettings == null)

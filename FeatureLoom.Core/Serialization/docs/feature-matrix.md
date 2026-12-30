@@ -104,8 +104,9 @@ and whitelist policies built in.
 | STJ/Newtonsoft-compatible `$id`/`$ref` | ✅ `IdBased` | ✅ | ✅ |
 | Reference resolution enabled per type | ✅ | ❌ global | 🟡 attribute |
 
-⚠ **Noise on every object.**
-referenced. JSONPath refs only appear where a reference actually exists.
+⚠ **Noise on every object.** STJ (`Preserve`) and Newtonsoft (`PreserveReferencesHandling`) write
+an `$id` on every object, even if it is never referenced. JSONPath refs only appear where a
+reference actually exists.
 
 ## Performance-related
 
@@ -160,9 +161,9 @@ intermediate tree is built.
 |---|---|---|---|
 | Multiple top-level values from one source | ✅ `IsAnyDataLeft` + `TryDeserialize` loop | 🟡 STJ 9+: `JsonReaderOptions.AllowMultipleValues` (low-level reader) or `DeserializeAsyncEnumerable<T>(stream, topLevelValues: true)`; before 9 only top-level arrays | ✅ `JsonTextReader.SupportMultipleContent` |
 | NDJSON | ✅ out of the box | 🟡 STJ 9+ via `topLevelValues: true`; older versions need manual line splitting | ✅ with `SupportMultipleContent` |
-| Resync after a broken record | ✅ `SkipBufferUntil(delimiter)` | ❌ reader state invalid after an error | ❌ reader state invalid after an error |
+| Resync after a broken record | ✅ automatic with `InputFormat.JsonLines`; manual with `SkipBufferUntil(delimiter)` | ❌ reader state invalid after an error | ❌ reader state invalid after an error |
 | Skip to arbitrary delimiter / prefix | ✅ | ❌ | ❌ |
-| Async streaming | ❌ synchronous reads | ✅ | 🟡 partial |
+| Async streaming | ✅ `TryDeserializeAsync` | ✅ | 🟡 partial |
 
 ⚠ **One bad record ends the import.** After a `JsonException`, STJ and Newtonsoft readers cannot
 continue on the same stream. Robust NDJSON processing requires pre-splitting the input into lines
@@ -175,7 +176,6 @@ To be fair, these areas are stronger in the competitors:
 - **Source generation / AOT** – STJ's source generator supports trimming and Native AOT.
 - **DOM APIs** – STJ `JsonNode`/`JsonDocument`, Newtonsoft `JObject`/LINQ to JSON. FeatureLoom has
   no dedicated DOM, but covers most DOM use cases differently (see Dynamic / untyped JSON).
-- **Async streaming** – both read asynchronously from streams; FeatureLoom's continuous
-  deserialization uses blocking `Stream.Read`.
-- **Ecosystem**
+- **Ecosystem** – far more integrations (ASP.NET Core, SignalR, Swagger, third-party converters),
+  documentation and community answers. STJ is the built-in ASP.NET Core formatter.
 - **Attributes** – if attribute-driven configuration is preferred, both offer a wider attribute set.

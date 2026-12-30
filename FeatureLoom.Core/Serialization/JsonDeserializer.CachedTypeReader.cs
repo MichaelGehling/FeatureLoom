@@ -649,16 +649,28 @@ public sealed partial class JsonDeserializer
         }
 
         proposedTypeBytes.EnsureHashCode();
-        // Force a copy of the proposedTypeBytes so it can be safely used as dictionary key without worrying about buffer changes.                
         var recursiveContext = originalTypeReader.EffectiveRecursiveSettings;
-        if (recursiveContext != null || !proposedTypeReaderCache.TryGetValue(proposedTypeBytes, out proposedTypeReader))
+        // The cache is keyed by the name only, so it holds the resolved type and its whitelist state, not a decision
+        // for the expected type of the first read. The reader is created on the first read that may use it.
+        Type proposedType = null;
+        bool isProposedTypeAllowed;
+        if (recursiveContext == null && proposedTypeReaderCache.TryGetValue(proposedTypeBytes, out var cacheEntry))
         {
+            // proposedTypeBytes is a view into the read buffer, which later reads overwrite. Continue with the
+            // cache's owned copy, because the name is kept below as LastProposedTypeName.
+            proposedTypeBytes = cacheEntry.name;
+            proposedType = cacheEntry.type;
+            isProposedTypeAllowed = cacheEntry.allowed;
+            proposedTypeReader = cacheEntry.reader;
+        }
+        else
+        {
+            // Force a copy of the proposedTypeBytes so it can be safely used as dictionary key without worrying about buffer changes.
             proposedTypeBytes = proposedTypeBytes.CropArray(true);
             proposedTypeReader = null;
             string proposedTypename = Encoding.UTF8.GetString(proposedTypeBytes.AsArraySegment.Array, proposedTypeBytes.AsArraySegment.Offset, proposedTypeBytes.AsArraySegment.Count);
             // Inside a recursive scope the cache above was bypassed, so registered custom names must be resolved here.
             // Like on the cached path, explicitly registered names are trusted without the whitelist check.
-            Type proposedType = null;
             bool isCustomTypeName = recursiveContext != null && customTypeNameTypes.TryGetValue(proposedTypeBytes, out proposedType);
             if (!isCustomTypeName) proposedType = TypeNameHelper.Shared.GetTypeFromSimplifiedName(proposedTypename);
             if (proposedType == null)
@@ -674,45 +686,43 @@ public sealed partial class JsonDeserializer
                 }
             }
 
-            if (proposedType == null)
-            {
-                proposedTypeReader = null;
-            }
-            else
-            {
-                bool enforceWhitelist = !isCustomTypeName && settings.typeWhitelistMode != Settings.TypeWhitelistMode.Disabled;
-                if (enforceWhitelist && !IsWhitelistedType(proposedType))
-                {
-                    if (expectedType.IsInterface || expectedType.IsAbstract)
-                    {
-                        throw new Exception(
-                            $"Proposed type '{proposedTypename}' is not whitelisted and expected type '{expectedType.FullName}' is an interface or abstract class, " +
-                            "which is not allowed for security reasons. Consider changing the expected type to a concrete class or adjust the type whitelist settings.");
-                    }
-
-                    // No early return here:
-                    // proposed type is ignored, fallback to expected type reader later.
-                    proposedTypeReader = null;
-                }
-                else if (proposedType != expectedType && proposedType.IsAssignableTo(expectedType))
-                {
-                    var previousRecursiveSettings = ambientRecursiveSettings;
-                    ambientRecursiveSettings = recursiveContext;
-                    try
-                    {
-                        proposedTypeReader = GetCachedTypeReader(proposedType);
-                    }
-                    finally
-                    {
-                        ambientRecursiveSettings = previousRecursiveSettings;
-                    }
-                }
-            }
-
-            if (recursiveContext == null) proposedTypeReaderCache[proposedTypeBytes] = proposedTypeReader;
+            isProposedTypeAllowed = proposedType != null &&
+                (isCustomTypeName || settings.typeWhitelistMode == Settings.TypeWhitelistMode.Disabled || IsWhitelistedType(proposedType));
+            if (recursiveContext == null) proposedTypeReaderCache[proposedTypeBytes] = (proposedTypeBytes, proposedType, isProposedTypeAllowed, null);
         }
 
-        bool isProposedTypeCompatible = proposedTypeReader != null && proposedTypeReader.ReaderType.IsAssignableTo(expectedType);
+        if (proposedTypeReader == null)
+        {
+            if (proposedType == null) return false;
+
+            if (!isProposedTypeAllowed)
+            {
+                if (expectedType.IsInterface || expectedType.IsAbstract)
+                {
+                    throw new Exception(
+                        $"Proposed type '{proposedType.FullName}' is not whitelisted and expected type '{expectedType.FullName}' is an interface or abstract class, " +
+                        "which is not allowed for security reasons. Consider changing the expected type to a concrete class or adjust the type whitelist settings.");
+                }
+                // The proposed type is ignored, the expected type reader is used.
+                return false;
+            }
+
+            if (proposedType == expectedType || !proposedType.IsAssignableTo(expectedType)) return false;
+
+            var previousRecursiveSettings = ambientRecursiveSettings;
+            ambientRecursiveSettings = recursiveContext;
+            try
+            {
+                proposedTypeReader = GetCachedTypeReader(proposedType);
+            }
+            finally
+            {
+                ambientRecursiveSettings = previousRecursiveSettings;
+            }
+            if (recursiveContext == null) proposedTypeReaderCache[proposedTypeBytes] = (proposedTypeBytes, proposedType, true, proposedTypeReader);
+        }
+
+        bool isProposedTypeCompatible = proposedTypeReader.ReaderType.IsAssignableTo(expectedType);
         if (isProposedTypeCompatible)
         {
             originalTypeReader.LastProposedTypeReader = proposedTypeReader;

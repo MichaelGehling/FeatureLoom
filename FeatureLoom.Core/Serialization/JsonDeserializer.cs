@@ -191,7 +191,7 @@ public sealed partial class JsonDeserializer
     private void AddCustomTypeNameKey(string name, Type type, CachedTypeReader cachedTypeReader)
     {
         var key = new ByteSegment(JsonNameEscaping.EscapedUtf8(name), true);
-        proposedTypeReaderCache[key] = cachedTypeReader;
+        proposedTypeReaderCache[key] = (key, type, true, cachedTypeReader);
         customTypeNameTypes[key] = type;
     }
 

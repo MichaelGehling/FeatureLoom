@@ -22,7 +22,7 @@ var settings = new JsonSerializer.Settings
 var ann = new Customer { Name = "Ann" };
 var orders = new[] { new Order { Customer = ann }, new Order { Customer = ann } };
 serializer.Serialize(orders);
-// [{"Customer":{"Name":"Ann"}},{"Customer":{"$ref":"$[0].Customer"}}]
+// [{…,"Customer":{"Name":"Ann",…},…},{…,"Customer":{"$ref":"$[0].Customer"},…}]   (other members omitted)
 ```
 
 | `referenceCheck` | Duplicates | Cycles | Notes |
@@ -86,6 +86,9 @@ Custom writers and readers keep reference handling intact when they use the buil
   graphs. Prefer `AlwaysReplaceByRef` unless duplicates must stay separate.
 - `JsonPath` refs are FeatureLoom-specific. Use `IdBased` when STJ/Newtonsoft must read the output.
 - Reading references requires the referenced object to appear earlier in the document.
+- Dictionaries read a leading `$id` as metadata only while references are resolved for them;
+  otherwise it stays a regular key (e.g. in JSON Schema documents). A leading `$type` with a string
+  value is metadata unless `proposedTypeMode` is `Ignore`.
 - With `TypeSelfConfigurationMode.Enabled`, the deserializer does not downgrade reference
   resolution to `ForceDisabled` automatically, because a type's own configuration might enable it.
   Use `EnabledKeepRefTrackingOff` to keep that optimization.

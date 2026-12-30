@@ -131,9 +131,9 @@ while (await deserializer.IsAnyDataLeftAsync(ensureFullValue: true))
 
 - **Unwanted records:** deserialize into `JsonFragment` – the value is consumed and kept as raw
   JSON without building an object. Inspect it cheaply or discard it.
-- **Heterogeneous streams:** read into `object` (→ `Dictionary<string, object>` / `List<object>` /
-  primitives) or into a type with [type mappings](05-type-mappings.md) so the concrete type is
-  inferred per record.
+- **Heterogeneous streams:** read into `object` (→ `Dictionary<string, object>` / arrays /
+  primitives, see [page 01](01-quickstart.md)) or into a type with [type mappings](05-type-mappings.md)
+  so the concrete type is inferred per record.
 - **Inside custom readers:** `ExtensionApi.SkipNextValue()` skips the next JSON value of any shape
   (see [page 04](04-custom-writers-readers.md)).
 

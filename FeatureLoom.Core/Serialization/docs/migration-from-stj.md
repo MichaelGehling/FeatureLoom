@@ -99,9 +99,12 @@ enabled for the types (page 07).
 
 Check these before migrating:
 
-- **Naming policies** (`CamelCase`, `SnakeCaseLower`): there is no global naming policy. Rename
-  per member with `OverrideName`.
-- **Case-insensitive property matching**: not a documented option. Verify with your payloads.
+- **Naming policies** (`CamelCase`, `SnakeCaseLower`): no built-in policies. Apply a rule (e.g.
+  `JsonNamingPolicy.CamelCase.ConvertName`) to the whole graph with
+  `ConfigureType<Root>(t => t.ConfigureRecursively(r => r.OverrideMemberNames(rule)))` on both
+  sides, or rename per member with `OverrideName`.
+- **Case-insensitive property matching**: not available. Member names are matched case-sensitively;
+  fields with other casing are skipped.
 - **Source generation / trimming / Native AOT**: FeatureLoom compiles handlers at runtime and is
   not trimming-safe.
 - **ASP.NET Core integration**: STJ is the built-in formatter. FeatureLoom needs a custom

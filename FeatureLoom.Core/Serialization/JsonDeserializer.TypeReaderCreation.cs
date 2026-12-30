@@ -35,7 +35,8 @@ public sealed partial class JsonDeserializer
     readonly Dictionary<(Type, BaseTypeSettings, RecursiveReadSettings), CachedTypeReader> localRecursiveTypeReaderCache = new();
     readonly Dictionary<(RecursiveReadSettings, RecursiveReadSettings), RecursiveReadSettings> recursiveSettingsMergeCache = new();
     RecursiveReadSettings ambientRecursiveSettings;
-    Dictionary<ByteSegment, CachedTypeReader> proposedTypeReaderCache = new();
+    // Value carries the owned key bytes, so a lookup with a buffer view can continue with a stable copy of the name.
+    Dictionary<ByteSegment, (ByteSegment name, Type type, bool allowed, CachedTypeReader reader)> proposedTypeReaderCache = new();
     // Custom type names (escaped bytes, incl. case variants) -> type. Needed inside recursive scopes,
     // where proposedTypeReaderCache is bypassed because its readers carry no recursive settings.
     readonly Dictionary<ByteSegment, Type> customTypeNameTypes = new();
@@ -138,6 +139,9 @@ public sealed partial class JsonDeserializer
             if (mappedType != itemType)
             {
                 var mappedTypeSettings = typeSettings.mappedType.Value.typeSettings;
+                // The mapped reader replaces the reader of itemType, so an explicit proposed-type decision for
+                // itemType (type or member level) must still apply, unless the mapping's own settings decide.
+                mappedTypeSettings = BaseTypeSettings.WithApplyProposedTypesFallback(mappedTypeSettings, typeSettings.applyProposedTypes);
                 CachedTypeReader mappedTypeReader = CreateCachedTypeReader(mappedType, mappedTypeSettings);
                 if (!overriddenTypeSettings) typeReaderCache[itemType] = mappedTypeReader;
                 return mappedTypeReader;
@@ -640,6 +644,13 @@ public sealed partial class JsonDeserializer
         // are accepted in any order; other fields are skipped. The ref paths match the serializer's: [index].key / [index].value.
         bool pairWritesRefPath = keyReader.WriteRefPath || valueReader.WriteRefPath;
 
+        // The serializer writes "$id" and "$type" as the first members of a dictionary object. They are metadata, not keys,
+        // whenever they are interpreted: "$id" if this reader tracks ref paths (same condition as TryReadRefOrProposed),
+        // "$type" unless proposed types are ignored globally, because an outer reader (e.g. for object) may have adopted
+        // the proposed type and re-reads the whole object with this reader.
+        bool skipMetaId = pairWritesRefPath || setItemRef;
+        bool skipMetaType = settings.proposedTypeMode != Settings.ProposedTypeMode.Ignore;
+
         KeyValuePair<K, V> ReadPair(int index, T dictToPopulate, bool populate)
         {
             if (SkipWhiteSpaces() != '{') throw new Exception("Failed reading KeyValuePair for Dictionary");
@@ -732,6 +743,7 @@ public sealed partial class JsonDeserializer
             if (b == '{')
             {
                 if (!buffer.TryNextByte()) throw new Exception("Failed reading Object to Dictionary");
+                SkipLeadingMetaFields(skipMetaId, skipMetaType);
                 bool afterComma = false;
                 while (true)
                 {
@@ -784,6 +796,7 @@ public sealed partial class JsonDeserializer
                     if (b == '{')
                     {
                         if (!buffer.TryNextByte()) throw new Exception("Failed reading Object to Dictionary");
+                        SkipLeadingMetaFields(skipMetaId, skipMetaType);
                         bool afterComma = false;
                         while (true)
                         {
@@ -847,6 +860,7 @@ public sealed partial class JsonDeserializer
                 if (b == '{')
                 {
                     if (!buffer.TryNextByte()) throw new Exception("Failed reading Object to Dictionary");
+                    SkipLeadingMetaFields(skipMetaId, skipMetaType);
                     bool afterComma = false;
                     while (true)
                     {

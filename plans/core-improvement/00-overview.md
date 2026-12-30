@@ -38,7 +38,7 @@ Status: ✅ done, 🔄 in progress, ⬜ open.
 
 Order: 1 → 2 → 3 (wave A/B) → 4 → 3 (remaining waves) → 6.
 TCP/RPC get no separate test/doc work in phase 3; they are covered by phase 4.
-JSON deserializer strict mode (C57, C58) implemented with the recommended defaults of [06-strict-mode-proposal.md](06-strict-mode-proposal.md) (user may revisit). Pair-array reading rule (C70) decided and fixed (E156). Open low-priority decision: serializer element settings for pair arrays (C72).
+JSON deserializer strict mode (C57, C58) implemented with the recommended defaults of [06-strict-mode-proposal.md](06-strict-mode-proposal.md) (user may revisit). Pair-array reading rule (C70) decided and fixed (E156). Open low-priority decisions: serializer element settings for pair arrays (C72); non-string `$type`/`$id` values rejected instead of read as data (C73).
 
 ## Namespace status board
 | Namespace | Line % (baseline) | XML % | Manual | Scope |
@@ -53,7 +53,7 @@ JSON deserializer strict mode (C57, C58) implemented with the recommended defaul
 | RPC | 57 | 2 | – | phase 4 |
 | Scheduling | 73 | 15 → 100 | ✔ | ✅ phase 3, wave A (E22–E25) |
 | ~~Security~~ | – | – | – | moved to `FeatureLoom.Web` (D4) |
-| Serialization | 78 (re-measure open) | 31 → 100 | ✔ (JSON) | 🔄 phase 3, wave C (E120–E133, E136–E157 fixed; C72 open) |
+| Serialization | 78 (re-measure open) | 31 → 100 | ✔ (JSON) | 🔄 phase 3, wave C (E120–E133, E136–E164 fixed; C72, C73 open) |
 | Statemachines | 0 | 28 | – | phase 4 |
 | Storages | 23 | 0 | – | frozen (D3) |
 | Synchronization | 70 | 74 → 100 | ✔ | ✅ phase 3, wave B (E46–E58) |

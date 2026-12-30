@@ -43,8 +43,10 @@ All variants return `bool` instead of throwing (configurable, see below).
 | runtime type | `TryDeserialize(json, typeof(Order), out object item)` (all sources) |
 | bound source | `SetDataSource(...)` + `TryDeserialize(out T item)` – see [09](09-continuous-deserialization.md) |
 
-Unknown JSON can be read into `object` (→ `Dictionary<string, object>`, `List<object>`, primitives)
-or kept raw as `JsonFragment`.
+Unknown JSON can be read into `object` (→ `Dictionary<string, object>`, arrays, primitives) or kept
+raw as `JsonFragment`. Arrays are cast to their most specific common element type (`["x","y"]` →
+`string[]`, `[1,"a"]` → `IComparable[]`, `[1,{}]` → `object[]`); with
+`castObjectArrayToCommonTypeArray = false` they stay `object[]`.
 
 ## Configuring
 

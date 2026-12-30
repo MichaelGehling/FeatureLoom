@@ -2493,6 +2493,74 @@ namespace FeatureLoom.Serialization
         }
 
         [Fact]
+        public void Settings_SetProposedTypeHandling_False_OnMappedType_AppliesWithoutRepeatingItOnTheMapping()
+        {
+            var settings = new JsonDeserializer.Settings
+            {
+                proposedTypeMode = JsonDeserializer.Settings.ProposedTypeMode.CheckAlways,
+                rethrowExceptions = true,
+                logCatchedExceptions = false
+            };
+            settings.ConfigureType<IProposedBase>(ts =>
+            {
+                ts.SetProposedTypeHandling(false);
+                ts.SetInstanceTypeMapping<ProposedFallback>();
+            });
+            // General settings of the mapped type must still apply through the mapping.
+            settings.ConfigureType<ProposedFallback>(ts => ts.ConfigureMember<int>(nameof(ProposedFallback.A), m => m.OverrideName("a")));
+
+            string json = $"{{\"$type\":\"{TypeNameHelper.Shared.GetSimplifiedTypeName(typeof(ProposedDerived))}\",\"a\":5,\"B\":9}}";
+            var deserializer = new JsonDeserializer(settings);
+
+            Assert.True(deserializer.TryDeserialize(json, out IProposedBase value));
+            Assert.Equal(5, Assert.IsType<ProposedFallback>(value).A);
+
+            // The mapped type itself keeps its own proposed-type handling.
+            Assert.True(deserializer.TryDeserialize(json, out ProposedFallback direct));
+            Assert.IsType<ProposedDerived>(direct);
+        }
+
+        [Fact]
+        public void Settings_SetProposedTypeHandling_MappingOwnSetting_WinsOverMappedTypeSetting()
+        {
+            var settings = new JsonDeserializer.Settings
+            {
+                proposedTypeMode = JsonDeserializer.Settings.ProposedTypeMode.CheckAlways,
+                rethrowExceptions = true,
+                logCatchedExceptions = false
+            };
+            settings.ConfigureType<IProposedBase>(ts =>
+            {
+                ts.SetProposedTypeHandling(false);
+                ts.SetInstanceTypeMapping<ProposedFallback>(mapped => mapped.SetProposedTypeHandling(true));
+            });
+
+            string json = $"{{\"$type\":\"{TypeNameHelper.Shared.GetSimplifiedTypeName(typeof(ProposedDerived))}\",\"A\":5,\"B\":9}}";
+            Assert.True(new JsonDeserializer(settings).TryDeserialize(json, out IProposedBase value));
+            Assert.Equal(9, Assert.IsType<ProposedDerived>(value).B);
+        }
+
+        [Fact]
+        public void Settings_SetProposedTypeHandling_False_OnMember_AppliesThroughTypeMapping()
+        {
+            var settings = new JsonDeserializer.Settings
+            {
+                proposedTypeMode = JsonDeserializer.Settings.ProposedTypeMode.CheckAlways,
+                rethrowExceptions = true,
+                logCatchedExceptions = false
+            };
+            settings.ConfigureType<IProposedBase>(ts => ts.SetInstanceTypeMapping<ProposedFallback>());
+            settings.ConfigureType<ProposedMappingHolder>(ts =>
+                ts.ConfigureMember<IProposedBase>(nameof(ProposedMappingHolder.Fixed), m => m.SetProposedTypeHandling(false)));
+
+            string derived = $"{{\"$type\":\"{TypeNameHelper.Shared.GetSimplifiedTypeName(typeof(ProposedDerived))}\",\"A\":5,\"B\":9}}";
+            Assert.True(new JsonDeserializer(settings).TryDeserialize($"{{\"Fixed\":{derived},\"Open\":{derived}}}", out ProposedMappingHolder holder));
+
+            Assert.IsType<ProposedFallback>(holder.Fixed);
+            Assert.IsType<ProposedDerived>(holder.Open);
+        }
+
+        [Fact]
         public void Settings_SetProposedTypeHandling_GenericTypeSetting_False_IgnoresProposedType()
         {
             var settings = new JsonDeserializer.Settings
@@ -2630,6 +2698,12 @@ namespace FeatureLoom.Serialization
         private class ProposedDerived : ProposedFallback
         {
             public int B;
+        }
+
+        private class ProposedMappingHolder
+        {
+            public IProposedBase Fixed;
+            public IProposedBase Open;
         }
 
         private abstract class GenericProposedBase<T>

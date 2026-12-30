@@ -85,16 +85,16 @@ have with Newtonsoft too.
 |---|---|
 | `PreserveReferencesHandling.Objects/All` | `referenceCheck = AlwaysReplaceByRef`, `referenceFormat = IdBased` |
 | `ReferenceLoopHandling.Ignore` | `OnLoopReplaceByNull` (writes `null` instead of dropping the member) |
-| `ReferenceLoopHandling.Serialize` | `NoRefCheck` (with the same stack overflow risk) |
+| `ReferenceLoopHandling.Serialize` | `NoRefCheck` (no loop detection; a cycle fails with an exception at `maxDepth` instead of a stack overflow) |
 | `ReferenceLoopHandling.Error` | `OnLoopThrowException` |
 
 ## 7. Not (directly) available
 
 Check these before migrating:
 
-- **Naming strategies** (`CamelCaseNamingStrategy` etc.): no built-in naming policy. Rename per member with `OverrideName` or by rule with `OverrideMemberNames(Func<string,string>)` (also recursive).
-- **Case-insensitive matching** (Newtonsoft default): not a documented option. Verify with your payloads.
-- **`NullValueHandling.Ignore` / `DefaultValueHandling`**: not a documented option.
+- **Naming strategies** (`CamelCaseNamingStrategy` etc.): no built-in strategies. Apply a rule to the whole graph with `ConfigureType<Root>(t => t.ConfigureRecursively(r => r.OverrideMemberNames(rule)))` on both sides, or rename single members with `OverrideName` (page 03).
+- **Case-insensitive matching** (Newtonsoft default): not available. Member names are matched case-sensitively; fields with other casing are skipped.
+- **`NullValueHandling.Ignore` / `DefaultValueHandling`**: not available. `null` members are always written.
 - **Date formats and `DateParseHandling`**: dates use ISO 8601; custom formats need a custom writer/reader.
 - **LINQ to JSON** (`JObject` querying, `SelectToken`): no equivalent. Use typed models, dictionary trees or `JsonFragment`.
 - **BSON**: not supported.

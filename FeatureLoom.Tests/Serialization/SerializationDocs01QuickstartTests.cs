@@ -132,6 +132,8 @@ public class SerializationDocs01QuickstartTests : SerializationDocsTestBase
         Assert.IsType<Dictionary<string, object>>(mixed[1]);
         Assert.Equal(new[] { "x", "y" }, Assert.IsType<string[]>(dict["s"]));
         Assert.IsType<Dictionary<string, object>>(dict["b"]);
+        Assert.True(deserializer.TryDeserialize("[1,\"a\"]", out object commonInterface));
+        Assert.IsType<IComparable[]>(commonInterface);
 
         Assert.True(new JsonDeserializer(s => s.castObjectArrayToCommonTypeArray = false).TryDeserialize(json, out untyped));
         Assert.IsType<object[]>(((Dictionary<string, object>)untyped)["s"]);

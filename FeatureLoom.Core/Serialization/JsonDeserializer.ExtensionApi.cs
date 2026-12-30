@@ -209,7 +209,8 @@ public sealed partial class JsonDeserializer
             deserializer.SkipWhiteSpaces();
             var rec = deserializer.buffer.StartRecording();            
             deserializer.SkipValue(true);
-            utf8Bytes = rec.GetRecordedBytes(deserializer.buffer.IsBufferReadToEnd);
+            // Only the EOF state proves that the current byte belongs to the value (see ReadJsonFragmentValue).
+            utf8Bytes = rec.GetRecordedBytes(deserializer.buffer.BufferReadTillEnd);
         }
 
         /// <summary>Tries to read the next JSON value unparsed as UTF-8 bytes.</summary>

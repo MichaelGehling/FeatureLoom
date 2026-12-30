@@ -2008,7 +2008,9 @@ public sealed partial class JsonDeserializer
         SkipWhiteSpaces();
         var rec = buffer.StartRecording();
         SkipValue(true);
-        var utf8Bytes = rec.GetRecordedBytes(buffer.IsBufferReadToEnd);
+        // Only the EOF state proves that the current byte belongs to the value; standing on the last
+        // buffered byte does not (it may be a following '}' or the end of a stream chunk).
+        var utf8Bytes = rec.GetRecordedBytes(buffer.BufferReadTillEnd);
         JsonFragment fragment = new JsonFragment(utf8Bytes);
         return fragment;
     }
@@ -2877,7 +2879,8 @@ public sealed partial class JsonDeserializer
                 integerPart = 0;
             }
 
-            if (map_IsFieldEnd[buffer.CurrentByte] == FilterResult.Found)
+            // A quoted number must not exit here: its closing quote is a field end byte, but still has to be consumed below.
+            if (!stringAsNumberStarted && map_IsFieldEnd[buffer.CurrentByte] == FilterResult.Found)
             {
                 undoHandle.SetUndoReading(false);
                 return true;
@@ -2920,7 +2923,8 @@ public sealed partial class JsonDeserializer
                 buffer.TryNextByte();
             }
 
-            if (!buffer.IsBufferReadToEnd && map_IsFieldEnd[buffer.CurrentByte] != FilterResult.Found) return false;
+            // At EOF the current byte is the already consumed last byte of the number; otherwise it must be a delimiter.
+            if (!buffer.BufferReadTillEnd && map_IsFieldEnd[buffer.CurrentByte] != FilterResult.Found) return false;
 
             undoHandle.SetUndoReading(false);
             return true;
@@ -3371,6 +3375,48 @@ public sealed partial class JsonDeserializer
             if (SkipWhiteSpaces() == '}') OnTrailingComma();
         }
         else if (b != '}') ThrowMissingComma(b, (byte)'}');
+    }
+
+    /// <summary>
+    /// Skips the meta fields <c>$id</c> and <c>$type</c> (with string values) at the beginning of an object whose
+    /// fields are read as keys (dictionaries), so they do not become entries. Expects the opening brace to be consumed.
+    /// </summary>
+    /// <param name="skipId">True if a leading <c>$id</c> is metadata for the calling reader.</param>
+    /// <param name="skipType">True if a leading <c>$type</c> is metadata for the calling reader.</param>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    void SkipLeadingMetaFields(bool skipId, bool skipType)
+    {
+        if (!skipId && !skipType) return;
+        if (SkipWhiteSpaces() != '"') return;
+#if NETSTANDARD2_0
+        var peekBytes = buffer.GetRemainingBytes();
+#else
+        var peekBytes = buffer.GetRemainingSpan();
+#endif
+        // A short peek (end of the buffered chunk) takes the slow path, which reads safely across chunks.
+        if (peekBytes.Length >= 2 && peekBytes[1] != (byte)'$') return;
+        SkipLeadingMetaFields_Slow(skipId, skipType);
+    }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    void SkipLeadingMetaFields_Slow(bool skipId, bool skipType)
+    {
+        while (true)
+        {
+            using (var undoHandle = CreateUndoReadHandle(true))
+            {
+                if (SkipWhiteSpaces() != '"') return;
+                var name = ReadStringBytes();
+                bool isMetaField = (skipId && name.Equals(idFieldName)) || (skipType && name.Equals(typeFieldName));
+                if (!isMetaField || SkipWhiteSpaces() != ':') return;
+                buffer.TryNextByte();
+                // Meta values are always strings; anything else is a regular entry and is read by the caller.
+                if (SkipWhiteSpaces() != '"') return;
+                ReadStringBytes();
+                undoHandle.SetUndoReading(false);
+            }
+            ConsumeFieldSeparator();
+        }
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
