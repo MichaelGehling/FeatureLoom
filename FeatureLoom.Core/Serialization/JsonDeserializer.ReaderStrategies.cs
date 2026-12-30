@@ -74,47 +74,6 @@ public partial class JsonDeserializer
         };
     }
 
-    private TypeReaderInitializer CreateGenericMutableCollectionTypeReaderViaStrategy<T, E, S, SV>(CachedTypeReader elementTypeReader, Func<T> constructor, CachedTypeReader cachedTypeReader) 
-        where T:ICollection<E> 
-        where S : struct, IReaderStrategy<SV>
-    {
-        bool setItemRef = true; //Always true, checked before in TryCreateEnumerableTypeReader
-        var r = () =>
-        {
-            if (TryReadNullValue()) return default;
-            var b = buffer.CurrentByte;
-            if (b != '[') throw new Exception("Failed reading Array");
-            if (!buffer.TryNextByte()) throw new Exception("Failed reading Array");
-            T item = constructor();
-            if (setItemRef) SetRefInCurrentItemInfo(item);
-            bool afterComma = false;
-            while (true)
-            {
-                b = SkipWhiteSpaces();
-                if (b == ']')
-                {
-                    if (afterComma) OnTrailingComma();
-                    break;
-                }
-#if NET5_0_OR_GREATER
-                SV v = S.Read(elementTypeReader);
-#else
-                SV v = default(S).Read(elementTypeReader);
-#endif                
-                E value = Unsafe.As<SV, E>(ref v);
-                item.Add(value);
-                b = SkipWhiteSpaces();
-                if (b == ',') { buffer.TryNextByte(); afterComma = true; }
-                else if (b == ']') break;
-                else ThrowMissingComma(b, (byte)']');
-            }
-            if (buffer.CurrentByte != ']') throw new Exception("Failed reading Array");
-            buffer.TryNextByte();
-            return item;
-        };
-        return TypeReaderInitializer.Create(this, r, null, elementTypeReader.WriteRefPath, cachedTypeReader.TypeSettings);
-    }
-
     private TypeReaderInitializer CreateGenericEnumerableTypeReaderViaStrategy<T, E, S, SV>(CachedTypeReader elementTypeReader, Func<IEnumerable<E>, T> constructor, Pool<List<E>> bufferPool, CachedTypeReader cachedTypeReader) where S : struct, IReaderStrategy<SV>
     {
         bool setItemRef = cachedTypeReader.ResolveRefs;

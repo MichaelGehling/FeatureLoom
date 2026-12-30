@@ -53,7 +53,7 @@ JSON deserializer strict mode (C57, C58) implemented with the recommended defaul
 | RPC | 57 | 2 | – | phase 4 |
 | Scheduling | 73 | 15 → 100 | ✔ | ✅ phase 3, wave A (E22–E25) |
 | ~~Security~~ | – | – | – | moved to `FeatureLoom.Web` (D4) |
-| Serialization | 78 (re-measure open) | 31 → 100 | ✔ (JSON) | 🔄 phase 3, wave C (E120–E133, E136–E164 fixed; C72, C73 open) |
+| Serialization | 78 → 96 (Serialization tests, net11+net48) | 31 → 100 | ✔ (JSON) | 🔄 phase 3, wave C (E120–E133, E136–E167 fixed; C72, C73 open) |
 | Statemachines | 0 | 28 | – | phase 4 |
 | Storages | 23 | 0 | – | frozen (D3) |
 | Synchronization | 70 | 74 → 100 | ✔ | ✅ phase 3, wave B (E46–E58) |

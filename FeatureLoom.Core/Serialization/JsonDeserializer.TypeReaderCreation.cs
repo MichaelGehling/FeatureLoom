@@ -598,7 +598,9 @@ public sealed partial class JsonDeserializer
         return true;
     }
 
-    private TypeReaderInitializer CreateDictionaryTypeReader<T, K, V>(CachedTypeReader cachedTypeReader) where T : IDictionary<K, V>, new()
+    // No new() constraint: abstract types must reach the placeholder below, and the constructor is resolved by
+    // GetConstructor (configured constructor, non-public parameterless constructor or uninitialized creation).
+    private TypeReaderInitializer CreateDictionaryTypeReader<T, K, V>(CachedTypeReader cachedTypeReader) where T : IDictionary<K, V>
     {
         var keyReader = GetCachedTypeReader(typeof(K));
         var valueReader = GetCachedTypeReaderForElement(typeof(V), cachedTypeReader.TypeSettings);
@@ -2337,6 +2339,16 @@ public sealed partial class JsonDeserializer
         {
             initializer = this.InvokeGenericMethod<TypeReaderInitializer>(nameof(CreateNonGenericMutableListTypeReader), [itemType], cachedTypeReader);
         }
+        // Generic mutable ICollection<T> without an IEnumerable<T> constructor (e.g. a class derived from List<T>,
+        // Collection<T>): the buffering reader below could not construct it, so its elements are added one by one.
+        else if (cachedTypeReader.TypeSettings?.collectionConstructor == null &&
+            !itemType.IsAbstract &&
+            itemType.TryGetTypeParamsOfGenericInterface(typeof(ICollection<>), out elementType) &&
+            itemType.GetConstructor(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, [typeof(IEnumerable<>).MakeGenericType(elementType)], null) == null &&
+            this.InvokeGenericMethod<bool>(nameof(IsMutableCollectionType), [itemType, elementType], []))
+        {
+            initializer = this.InvokeGenericMethod<TypeReaderInitializer>(nameof(CreateGenericMutableCollectionTypeReader), [itemType, elementType], cachedTypeReader);
+        }
         // Generic enumerable target: buffer typed elements, then invoke the configured or discovered
         // IEnumerable<T> constructor. This also covers List<T> when no earlier special path applies.
         else if (itemType.TryGetTypeParamsOfGenericInterface(typeof(IEnumerable<>), out elementType))
@@ -2369,16 +2381,27 @@ public sealed partial class JsonDeserializer
         return true;
     }
 
+    // The probes need an instance to read IsReadOnly; types that cannot be instantiated via a parameterless
+    // constructor (abstract types, interfaces, types without a parameterless constructor) are reported as not mutable, so the
+    // caller falls back to the buffering readers (which handle abstract placeholders and custom constructors).
     private static bool IsMutableCollectionType<T,E>() where T : ICollection<E>
     {
-        T probe = (T)Activator.CreateInstance(typeof(T));
+        if (!CanProbeInstance(typeof(T))) return false;
+        T probe = (T)Activator.CreateInstance(typeof(T), nonPublic: true);
         return !probe.IsReadOnly; 
     }
 
     private static bool IsMutableNonGenericListType<T>() where T : IList
     {
-        T probe = (T)Activator.CreateInstance(typeof(T));
+        if (!CanProbeInstance(typeof(T))) return false;
+        T probe = (T)Activator.CreateInstance(typeof(T), nonPublic: true);
         return !probe.IsReadOnly;
+    }
+
+    private static bool CanProbeInstance(Type type)
+    {
+        return !type.IsAbstract && !type.IsInterface && !type.ContainsGenericParameters &&
+               type.GetConstructor(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic, null, Type.EmptyTypes, null) != null;
     }
 
     private TypeReaderInitializer CreateGenericMutableCollectionTypeReader<T, E>(CachedTypeReader cachedTypeReader) where T : ICollection<E>
@@ -2394,6 +2417,8 @@ public sealed partial class JsonDeserializer
         }
 
         Func<T> constructor = GetConstructor<T>(null, typeSettings);
+        // Also used without reference resolution for collections lacking an IEnumerable<E> constructor.
+        var setItemRef = cachedTypeReader.ResolveRefs;
         Func<T> reader = () =>
         {
             if (TryReadNullValue()) return default;
@@ -2401,7 +2426,7 @@ public sealed partial class JsonDeserializer
             if (b != '[') throw new Exception("Failed reading Array");
             if (!buffer.TryNextByte()) throw new Exception("Failed reading Array");
             T item = constructor();
-            SetRefInCurrentItemInfo(item);
+            if (setItemRef) SetRefInCurrentItemInfo(item);
             int index = -1;
             E value;
             bool afterComma = false;
@@ -2425,7 +2450,7 @@ public sealed partial class JsonDeserializer
             return item;
         };
 
-        return TypeReaderInitializer.Create(this, reader, null, true, typeSettings);
+        return TypeReaderInitializer.Create(this, reader, null, setItemRef || elementTypeReader.WriteRefPath, typeSettings);
     }
 
     private TypeReaderInitializer CreateNonGenericMutableListTypeReader<T>(CachedTypeReader cachedTypeReader) where T : IList
@@ -2612,13 +2637,6 @@ public sealed partial class JsonDeserializer
         bool afterComma = false;
         readonly bool writeRefPath;
 
-        public ElementReader(JsonDeserializer deserializer)
-        {
-            this.deserializer = deserializer;            
-            reader = deserializer.GetCachedTypeReader(typeof(T));
-            writeRefPath =reader.WriteRefPath;
-        }
-
         public ElementReader(JsonDeserializer deserializer, CachedTypeReader reader)
         {
             this.deserializer = deserializer;
@@ -2656,62 +2674,6 @@ public sealed partial class JsonDeserializer
         public void Reset()
         {
             index = -1;
-            afterComma = false;
-            current = default;
-        }
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public void Dispose()
-        {
-            Reset();
-        }
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public IEnumerator<T> GetEnumerator() => this;
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        IEnumerator IEnumerable.GetEnumerator() => this;
-    }
-
-    private sealed class NoCheck_ElementReader<T> : IEnumerable<T>, IEnumerator<T>, IEnumerable, IEnumerator
-    {
-        JsonDeserializer deserializer;
-        CachedTypeReader reader;
-        T current = default;
-        bool afterComma = false;
-
-        public NoCheck_ElementReader(JsonDeserializer deserializer, CachedTypeReader reader)
-        {
-            this.deserializer = deserializer;
-            this.reader = reader;
-        }
-
-        public T Current => current;
-
-        object IEnumerator.Current => current;
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public bool MoveNext()
-        {
-            byte b = deserializer.SkipWhiteSpaces();
-            if (b == ']')
-            {
-                bool trailingComma = afterComma;
-                Reset();
-                if (trailingComma) deserializer.OnTrailingComma();
-                return false;
-            }
-            current = reader.ReadValue_NoCheck<T>();
-            b = deserializer.SkipWhiteSpaces();
-            if (b == ',') { deserializer.buffer.TryNextByte(); afterComma = true; }
-            else if (b == ']') afterComma = false;
-            else ThrowMissingComma(b, (byte)']');
-            return true;
-        }
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public void Reset()
-        {
             afterComma = false;
             current = default;
         }

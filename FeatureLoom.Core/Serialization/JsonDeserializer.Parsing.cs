@@ -2493,25 +2493,6 @@ public sealed partial class JsonDeserializer
         return true;
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    ulong BytesToInteger(ByteSegment byteSegment)
-    {
-        ulong value = 0;
-#if NETSTANDARD2_0            
-        var bytes = byteSegment;
-#else
-        var bytes = byteSegment.AsSpan();
-#endif
-        if (bytes.Length == 0) return value;
-        value += (byte)(bytes[0] - (byte)'0');
-        for (int i = 1; i < bytes.Length; i++)
-        {
-            value *= 10;
-            value += (byte)(bytes[i] - (byte)'0');
-        }
-        return value;
-    }
-
     [Flags]
     enum ValidNumberComponents
     {
@@ -3446,36 +3427,6 @@ public sealed partial class JsonDeserializer
         if (buffer.TryNextByte() && !LookupCheck(map_IsFieldEnd, buffer.CurrentByte, FilterResult.Found)) throw new Exception("Failed skipping object: expected field end after object end");
     }
 
-    [MethodImpl(MethodImplOptions.NoInlining)]
-    private bool TrySkipRemainingFieldsOfObject()
-    {
-        byte b = SkipWhiteSpaces();
-        bool afterComma = false;
-        if (b == ',') { buffer.TryNextByte(); afterComma = true; }
-        else if (b != '}') return false;
-        while (true)
-        {
-            b = SkipWhiteSpaces();
-            if (b == '}')
-            {
-                if (afterComma && settings.strict) return false;
-                break;
-            }
-
-            if (!TryReadStringBytes(true, out var _)) return false;
-            b = SkipWhiteSpaces();
-            if (b != ':') return false;
-            buffer.TryNextByte();
-            SkipValue();
-            b = SkipWhiteSpaces();
-            if (b == ',') { buffer.TryNextByte(); afterComma = true; }
-            else if (b == '}') break;
-            else return false;
-        }
-        if (buffer.TryNextByte() && !LookupCheck(map_IsFieldEnd, buffer.CurrentByte, FilterResult.Found)) return false;
-        return true;
-    }
-
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     bool TryReadEmptyStringValue()
     {
@@ -3499,14 +3450,6 @@ public sealed partial class JsonDeserializer
             undoHandle.SetUndoReading(false);
             return true;
         }
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private string DecodeUtf8Bytes(ArraySegment<byte> bytes)
-    {
-        string str = Utf8Converter.DecodeUtf8ToString(bytes, stringBuilder);
-        stringBuilder.Clear();
-        return str;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

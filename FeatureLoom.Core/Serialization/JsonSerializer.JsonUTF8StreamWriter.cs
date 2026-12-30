@@ -539,16 +539,6 @@ public sealed partial class JsonSerializer
             WriteToBufferWithoutCheck(CLOSE_OBJECT);
         }
 
-        static readonly byte[] TYPEINFO_PRE = "\"$type\":\"".ToByteArray();
-        static readonly byte TYPEINFO_POST = (byte)'\"';
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public void WriteTypeInfo(string typeName)
-        {
-            WriteToBuffer(TYPEINFO_PRE);
-            WriteString(typeName);
-            WriteToBufferWithoutCheck(TYPEINFO_POST);
-        }
-
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public byte[] PrepareTypeInfo(string typeName)
         {
