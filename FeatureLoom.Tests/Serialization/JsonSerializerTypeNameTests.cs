@@ -223,6 +223,26 @@ public class JsonSerializerTypeNameTests
         Assert.True(dog.CanBark);
     }
 
+    // Regression C66: custom type names were written unescaped, producing invalid JSON.
+    [Fact]
+    public void CustomTypeName_WithSpecialCharacters_IsEscapedAndRoundTrips()
+    {
+        const string name = "My\"Dog\\1\n";
+        var serializer = CreateSerializer(s => s.ConfigureType<Dog>(ts => ts.SetCustomTypeName(name)));
+        string json = serializer.Serialize(new Holder { Pet = new Dog { Name = "Rex", CanBark = true } });
+        Assert.Contains("\"$type\":\"My\\\"Dog\\\\1\\n\"", json);
+        Assert.NotNull(Newtonsoft.Json.Linq.JToken.Parse(json));
+
+        var deserializerSettings = new JsonDeserializer.Settings();
+        deserializerSettings.AddCustomTypeName(name, typeof(Dog));
+        var deserializer = new JsonDeserializer(deserializerSettings);
+
+        Assert.True(deserializer.TryDeserialize(json, out Holder result));
+        var dog = Assert.IsType<Dog>(result.Pet);
+        Assert.Equal("Rex", dog.Name);
+        Assert.True(dog.CanBark);
+    }
+
     [Fact]
     public void CustomTypeName_SetToNull_RestoresConfiguredFormat()
     {

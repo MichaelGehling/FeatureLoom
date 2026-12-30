@@ -1334,6 +1334,53 @@ namespace FeatureLoom.Serialization
             Assert.Equal(4, typed.V);
         }
 
+        public class CustomNameHolder { public object Pet; }
+
+        // Regression C69: inside a ConfigureRecursively scope the proposed-type cache is bypassed, so custom
+        // type names were never resolved there.
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void Settings_CustomTypeNames_AreResolvedInsideRecursiveScope(bool withRecursiveScope)
+        {
+            var settings = new JsonDeserializer.Settings
+            {
+                proposedTypeMode = JsonDeserializer.Settings.ProposedTypeMode.CheckAlways,
+                addCaseVariantsForCustomTypeNames = true
+            };
+            settings.AddCustomTypeName("My\"Alias", typeof(CaseDerived));
+            if (withRecursiveScope) settings.ConfigureType<CustomNameHolder>(t => t.ConfigureRecursively(r => r.SetPopulateAsMember(false)));
+
+            var deserializer = new JsonDeserializer(settings);
+            Assert.True(deserializer.TryDeserialize("{\"Pet\":{\"$type\":\"My\\\"Alias\",\"V\":4}}", out CustomNameHolder holder));
+            Assert.Equal(4, Assert.IsType<CaseDerived>(holder.Pet).V);
+            Assert.True(deserializer.TryDeserialize("{\"Pet\":{\"$type\":\"my\\\"alias\",\"V\":5}}", out holder));
+            Assert.Equal(5, Assert.IsType<CaseDerived>(holder.Pet).V);
+        }
+
+        public interface IMappedOptionBase { }
+        public class DateOption : IMappedOptionBase { public DateTime When; }
+        public class CharOption : IMappedOptionBase { public char C; public string When; }
+
+        // Regression C59 (review follow-up): a failed field-checker read of a mapping option left decoded chars
+        // in the shared StringBuilder, which prefixed the next char/date value ("q" was read as "x").
+        [Fact]
+        public void Settings_MappingOptionChecker_FailedRead_DoesNotContaminateLaterReads()
+        {
+            var settings = new JsonDeserializer.Settings();
+            settings.ConfigureType<IMappedOptionBase>(t =>
+            {
+                t.AddInstanceTypeMappingOption<DateOption, DateTime>("When", d => true);
+                t.AddInstanceTypeMappingOption<CharOption>();
+            });
+
+            var deserializer = new JsonDeserializer(settings);
+            Assert.True(deserializer.TryDeserialize("{\"C\":\"q\",\"When\":\"xyz\"}", out IMappedOptionBase value));
+            var typed = Assert.IsType<CharOption>(value);
+            Assert.Equal('q', typed.C);
+            Assert.Equal("xyz", typed.When);
+        }
+
         [Fact]
         public void Settings_CustomTypeNames_AddCaseVariants_False_DoesNotAllowLowerCaseAliasForProposedType()
         {

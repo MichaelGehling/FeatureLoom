@@ -656,7 +656,11 @@ public sealed partial class JsonDeserializer
             proposedTypeBytes = proposedTypeBytes.CropArray(true);
             proposedTypeReader = null;
             string proposedTypename = Encoding.UTF8.GetString(proposedTypeBytes.AsArraySegment.Array, proposedTypeBytes.AsArraySegment.Offset, proposedTypeBytes.AsArraySegment.Count);
-            var proposedType = TypeNameHelper.Shared.GetTypeFromSimplifiedName(proposedTypename);
+            // Inside a recursive scope the cache above was bypassed, so registered custom names must be resolved here.
+            // Like on the cached path, explicitly registered names are trusted without the whitelist check.
+            Type proposedType = null;
+            bool isCustomTypeName = recursiveContext != null && customTypeNameTypes.TryGetValue(proposedTypeBytes, out proposedType);
+            if (!isCustomTypeName) proposedType = TypeNameHelper.Shared.GetTypeFromSimplifiedName(proposedTypename);
             if (proposedType == null)
             {
                 // Try old format with assembly name for backward compatibility
@@ -676,7 +680,7 @@ public sealed partial class JsonDeserializer
             }
             else
             {
-                bool enforceWhitelist = settings.typeWhitelistMode != Settings.TypeWhitelistMode.Disabled;
+                bool enforceWhitelist = !isCustomTypeName && settings.typeWhitelistMode != Settings.TypeWhitelistMode.Disabled;
                 if (enforceWhitelist && !IsWhitelistedType(proposedType))
                 {
                     if (expectedType.IsInterface || expectedType.IsAbstract)

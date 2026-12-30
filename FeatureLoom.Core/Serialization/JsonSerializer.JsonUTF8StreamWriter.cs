@@ -552,7 +552,8 @@ public sealed partial class JsonSerializer
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public byte[] PrepareTypeInfo(string typeName)
         {
-            return $"\"$type\":\"{typeName}\"".ToByteArray();
+            // Custom type names may contain any character (C66), so they are escaped like field names.
+            return $"\"$type\":\"{JsonNameEscaping.Escape(typeName)}\"".ToByteArray();
         }
 
         static readonly byte[] VALUEFIELDNAME = "\"$value\":".ToByteArray();
@@ -4086,6 +4087,8 @@ public sealed partial class JsonSerializer
 #endif
 
         private static readonly byte[] zeroTimespanBytes = System.Text.Encoding.UTF8.GetBytes("\"00:00:00\"");
+        // TimeSpan.MinValue can't be negated (long overflow), so it is written from a precomputed constant.
+        private static readonly byte[] minValueTimespanBytes = System.Text.Encoding.UTF8.GetBytes("\"" + TimeSpan.MinValue.ToString("c", System.Globalization.CultureInfo.InvariantCulture) + "\"");
         public void WriteTimeSpanValue(TimeSpan value)
         {
             if (value == default)
@@ -4095,6 +4098,11 @@ public sealed partial class JsonSerializer
             }
 
             bool isNegative = value.Ticks < 0;
+            if (isNegative && value.Ticks == long.MinValue)
+            {
+                WriteToBuffer(minValueTimespanBytes);
+                return;
+            }
             long ticks = isNegative ? -value.Ticks : value.Ticks; // Make it positive for easier formatting
 
             // A single decomposition yields all parts. TimeSpan.Days, .Hours, .Minutes and .Seconds

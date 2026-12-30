@@ -1143,7 +1143,9 @@ public sealed partial class JsonDeserializer
                 applyProposedTypes = local?.applyProposedTypes ?? applyProposedTypes,
                 populateAsMember = local?.populateAsMember ?? populateAsMember,
                 castObjectArrayToCommonTypeArray = local?.castObjectArrayToCommonTypeArray ?? castObjectArrayToCommonTypeArray,
+                allowUninitializedObjectCreation = local?.allowUninitializedObjectCreation,
                 unknownFieldPolicy = local?.unknownFieldPolicy ?? unknownFieldPolicy,
+                keyParser = local?.keyParser,
                 constructor = local?.constructor,
                 collectionConstructor = local?.collectionConstructor,
                 customTypeReader = local?.customTypeReader,
@@ -1252,7 +1254,7 @@ public sealed partial class JsonDeserializer
 
             Type objType = genericType;
             Type memberType = typeof(TMember);
-            if (!objType.GetMember(memberName)
+            if (!objType.GetMember(memberName, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)
                 .TryFindFirst(member => member.MemberType == MemberTypes.Field || member.MemberType == MemberTypes.Property,
                 out MemberInfo member))
             {
@@ -1410,7 +1412,7 @@ public sealed partial class JsonDeserializer
 
             Type objType = typeof(T);
             Type memberType = typeof(TMember);
-            if (!objType.GetMember(memberName)
+            if (!objType.GetMember(memberName, BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance)
                 .TryFindFirst(member => member.MemberType == MemberTypes.Field || member.MemberType == MemberTypes.Property,
                 out MemberInfo member))
             {

@@ -169,6 +169,7 @@ public sealed partial class JsonDeserializer
             catch
             {
                 currentDepth = depth;
+                ResetDecodingState();
                 value = default;
                 return false;
             }
@@ -798,7 +799,8 @@ public sealed partial class JsonDeserializer
             span = chars;
             charSlicedBuffer.Reset(true); // We reset early, though the slice/span was not used yet. That works because the underlying array is not erased.
         }
-        result = DateOnly.Parse(span, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
+        // DateOnly/TimeOnly.Parse only accept whitespace styles (RoundtripKind throws).
+        result = DateOnly.Parse(span, CultureInfo.InvariantCulture, DateTimeStyles.AllowWhiteSpaces);
         stringBuilder.Clear();
         return result;
     }
@@ -902,7 +904,7 @@ public sealed partial class JsonDeserializer
             span = chars;
             charSlicedBuffer.Reset(true); // We reset early, though the slice/span was not used yet. That works because the underlying array is not erased.
         }
-        result = TimeOnly.Parse(span, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind);
+        result = TimeOnly.Parse(span, CultureInfo.InvariantCulture, DateTimeStyles.AllowWhiteSpaces);
         stringBuilder.Clear();
         return result;
     }
@@ -1103,6 +1105,16 @@ public sealed partial class JsonDeserializer
 
     StringBuilder stringBuilder = new StringBuilder(1024 * 8);
     SlicedBuffer<char> charSlicedBuffer = new SlicedBuffer<char>(1024 * 4, 1024 * 16, 2, true, false);
+
+    /// <summary>
+    /// Error-path cleanup: a parse that throws after decoding (e.g. an invalid date) skips the regular
+    /// clearing, so leftover chars would prefix the next decode. Kept off the success path on purpose.
+    /// </summary>
+    private void ResetDecodingState()
+    {
+        stringBuilder.Clear();
+        charSlicedBuffer.Reset(true);
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private object ReadNullValue()

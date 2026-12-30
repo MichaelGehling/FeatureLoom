@@ -128,7 +128,7 @@ public sealed partial class JsonDeserializer
             {
                 if (kvp.Key.EmptyOrNull()) continue;
                 var cachedTypeReader = GetCachedTypeReader(kvp.Value);
-                AddCustomTypeNameToProposedCache(kvp.Key, cachedTypeReader, settings.addCaseVariantsForCustomTypeNames);
+                AddCustomTypeNameToProposedCache(kvp.Key, kvp.Value, cachedTypeReader, settings.addCaseVariantsForCustomTypeNames);
             }
         }
 
@@ -167,23 +167,32 @@ public sealed partial class JsonDeserializer
     public void ResetStringCacheStatistics() => stringCache?.ResetStatistics();
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private void AddCustomTypeNameToProposedCache(string customTypeName, CachedTypeReader cachedTypeReader, bool addCaseVariants)
+    private void AddCustomTypeNameToProposedCache(string customTypeName, Type type, CachedTypeReader cachedTypeReader, bool addCaseVariants)
     {
-        proposedTypeReaderCache[new ByteSegment(customTypeName, true)] = cachedTypeReader;
+        // Proposed type names are looked up by their raw, still escaped payload bytes, so the keys
+        // must be escaped the same way the serializer writes them.
+        AddCustomTypeNameKey(customTypeName, type, cachedTypeReader);
 
         if (!addCaseVariants) return;
 
         string lower = customTypeName.ToLowerInvariant();
         if (lower != customTypeName)
         {
-            proposedTypeReaderCache[new ByteSegment(lower, true)] = cachedTypeReader;
+            AddCustomTypeNameKey(lower, type, cachedTypeReader);
         }
 
         string upper = customTypeName.ToUpperInvariant();
         if (upper != customTypeName && upper != lower)
         {
-            proposedTypeReaderCache[new ByteSegment(upper, true)] = cachedTypeReader;
+            AddCustomTypeNameKey(upper, type, cachedTypeReader);
         }
+    }
+
+    private void AddCustomTypeNameKey(string name, Type type, CachedTypeReader cachedTypeReader)
+    {
+        var key = new ByteSegment(JsonNameEscaping.EscapedUtf8(name), true);
+        proposedTypeReaderCache[key] = cachedTypeReader;
+        customTypeNameTypes[key] = type;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -305,6 +314,7 @@ public sealed partial class JsonDeserializer
         }
         catch (Exception e)
         {
+            ResetDecodingState();
             if (settings.logCatchedExceptions) OptLog.ERROR()?.Build($"Exception occurred on deserialation at buffer position {buffer.BufferPos}. SampleFromBuffer(50 chars before and after): {buffer.ShowBufferAroundCurrentPosition(50, 50)}", e);
             if (settings.jsonLines) SkipFailedJsonLineUnlocked();
             Reset();
@@ -373,6 +383,7 @@ public sealed partial class JsonDeserializer
             }
             catch (Exception e)
             {
+                ResetDecodingState();
                 if (settings.logCatchedExceptions) OptLog.ERROR()?.Build($"Exception occurred on deserialation at buffer position {buffer.BufferPos}. SampleFromBuffer(50 chars before and after): {buffer.ShowBufferAroundCurrentPosition(50, 50)}", e);
                 if (settings.jsonLines) SkipFailedJsonLineUnlocked();
                 Reset();
@@ -432,6 +443,7 @@ public sealed partial class JsonDeserializer
             }
             catch (Exception e)
             {
+                ResetDecodingState();
                 if (settings.logCatchedExceptions) OptLog.ERROR()?.Build($"Exception occurred on deserialation at buffer position {buffer.BufferPos}. SampleFromBuffer(50 chars before and after): {buffer.ShowBufferAroundCurrentPosition(50, 50)}", e);
                 if (settings.jsonLines) SkipFailedJsonLineUnlocked();
                 if (settings.rethrowExceptions) throw;
@@ -497,6 +509,7 @@ public sealed partial class JsonDeserializer
             }
             catch (Exception e)
             {
+                ResetDecodingState();
                 if (settings.logCatchedExceptions) OptLog.ERROR()?.Build($"Exception occurred on deserialation at buffer position {buffer.BufferPos}. SampleFromBuffer(50 chars before and after): {buffer.ShowBufferAroundCurrentPosition(50, 50)}", e);
                 if (settings.jsonLines) SkipFailedJsonLineUnlocked();
                 if (settings.rethrowExceptions) throw;

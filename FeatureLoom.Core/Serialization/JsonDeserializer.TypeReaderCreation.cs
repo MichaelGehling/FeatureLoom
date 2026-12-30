@@ -36,6 +36,9 @@ public sealed partial class JsonDeserializer
     readonly Dictionary<(RecursiveReadSettings, RecursiveReadSettings), RecursiveReadSettings> recursiveSettingsMergeCache = new();
     RecursiveReadSettings ambientRecursiveSettings;
     Dictionary<ByteSegment, CachedTypeReader> proposedTypeReaderCache = new();
+    // Custom type names (escaped bytes, incl. case variants) -> type. Needed inside recursive scopes,
+    // where proposedTypeReaderCache is bypassed because its readers carry no recursive settings.
+    readonly Dictionary<ByteSegment, Type> customTypeNameTypes = new();
     readonly Dictionary<Type, bool> forbiddenTypeCache = new();
 
     private BaseTypeSettings GetElementSettings(Type elementType, BaseTypeSettings containerSettings)
@@ -123,17 +126,22 @@ public sealed partial class JsonDeserializer
         }
 
         // Apply type mapping if configured for this type (and not already overridden by specific type settings for this type)
-        if (typeSettings?.mappedType != null && typeSettings.mappedType.Value.type != itemType)
+        if (typeSettings?.mappedType != null)
         {
             var mappedType = typeSettings.mappedType.Value.type;
-            var mappedTypeSettings = typeSettings.mappedType.Value.typeSettings;
             if (mappedType.IsGenericTypeDefinition)
             {
                 mappedType = mappedType.MakeGenericType(itemType.GenericTypeArguments);
             }
-            CachedTypeReader mappedTypeReader = CreateCachedTypeReader(mappedType, mappedTypeSettings);
-            if (!overriddenTypeSettings) typeReaderCache[itemType] = mappedTypeReader;
-            return mappedTypeReader;
+            // The self-mapping check must happen after constructing the generic type, otherwise
+            // Mapped<> -> Mapped<> would recurse endlessly (C63).
+            if (mappedType != itemType)
+            {
+                var mappedTypeSettings = typeSettings.mappedType.Value.typeSettings;
+                CachedTypeReader mappedTypeReader = CreateCachedTypeReader(mappedType, mappedTypeSettings);
+                if (!overriddenTypeSettings) typeReaderCache[itemType] = mappedTypeReader;
+                return mappedTypeReader;
+            }
         }
 
         if (typeSettings?.suppressCustomTypeReader != true &&
@@ -1136,6 +1144,7 @@ public sealed partial class JsonDeserializer
                                 }
                                 catch
                                 {
+                                    ResetDecodingState();
                                 }
                             }
                             foreach (var fieldChecker in checkerGroup.checkers)
@@ -1292,6 +1301,7 @@ public sealed partial class JsonDeserializer
                 }
                 catch
                 {
+                    ResetDecodingState();
                     continue;
                 }
 

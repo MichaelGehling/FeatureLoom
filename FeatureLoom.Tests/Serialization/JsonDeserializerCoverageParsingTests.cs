@@ -324,9 +324,9 @@ namespace FeatureLoom.Serialization
             Assert.False(Create(strict: true).TryDeserialize("\"\"", out DateOnly _));
         }
 
-        // The non-ISO fallback passes DateTimeStyles.RoundtripKind to DateOnly/TimeOnly.Parse, which only accept
-        // whitespace styles and therefore throw for every value that misses the ISO fast path.
-        [Fact(Skip = "Open bug C60: DateOnly/TimeOnly non-ISO fallback always fails (RoundtripKind not supported)")]
+        // Regression C60: the non-ISO fallback passed DateTimeStyles.RoundtripKind to DateOnly/TimeOnly.Parse, which only
+        // accept whitespace styles and therefore threw for every value that missed the ISO fast path.
+        [Fact]
         public void DateOnlyAndTimeOnly_NonIsoFallbackParses()
         {
             TestHelper.PrepareTestContext();
@@ -379,9 +379,9 @@ namespace FeatureLoom.Serialization
             Assert.Equal(new byte[] { 1, 2, 3 }, numbers);
         }
 
-        // ---- open bugs (C57-C59) ----
+        // ---- open bugs (C57-C58), regression C59 ----
 
-        [Fact(Skip = "Open bug C59: StringBuilder not cleared after a failed date/time parse")]
+        [Fact]
         public void FailedDateParse_DoesNotContaminateLaterReads()
         {
             TestHelper.PrepareTestContext();

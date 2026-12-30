@@ -95,7 +95,8 @@ public class SerializationDocs03TypeConfigurationTests : SerializationDocsTestBa
         Assert.Equal("{\"Id\":7,\"Customer\":{\"Name\":\"Ann\",\"Email\":\"ann@example.com\"},\"sum\":{\"Amount\":12,\"Currency\":\"EUR\"},\"Items\":[{\"Sku\":\"X\",\"Quantity\":2}],\"Tags\":[\"a\",\"b\"]}", json);
     }
 
-    [Fact(Skip = "Open bug C61: JsonDeserializer ConfigureMember looks members up with Type.GetMember(name) (public only), so private fields cannot be configured on the reading side (\"Member 'internalNote' not found\"), although the deserializer reads private fields by default and the serializer accepts them.")]
+    // Regression C61: ConfigureMember looked members up with Type.GetMember(name) (public only).
+    [Fact]
     public void Members_PrivateFieldCanBeConfiguredOnTheDeserializer()
     {
         using var testContext = TestHelper.PrepareTestContext();
@@ -107,11 +108,11 @@ public class SerializationDocs03TypeConfigurationTests : SerializationDocsTestBa
     }
 
     [Fact]
-    public void Members_PrivateFieldConfigurationThrowsOnTheDeserializer_CurrentBehavior()
+    public void Members_UnknownMemberConfigurationThrowsOnTheDeserializer()
     {
         using var testContext = TestHelper.PrepareTestContext();
         var settings = new JsonDeserializer.Settings();
-        var ex = Assert.ThrowsAny<Exception>(() => settings.ConfigureType<Order>(t => t.ConfigureMember<string>("internalNote", m => m.SetIgnore())));
+        var ex = Assert.ThrowsAny<Exception>(() => settings.ConfigureType<Order>(t => t.ConfigureMember<string>("doesNotExist", m => m.SetIgnore())));
         Assert.Contains("not found", ex.Message);
     }
 

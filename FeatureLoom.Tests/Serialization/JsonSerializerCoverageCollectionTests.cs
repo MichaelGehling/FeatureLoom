@@ -108,7 +108,21 @@ namespace FeatureLoom.Serialization
         [Fact] public void Char_Containers() => AssertIndexedContainers(Repeat(60, 'a', '"', '\\', '\n', '\u0001', 'ä', '\u20AC'));
         [Fact] public void Guid_Containers() => AssertIndexedContainers(Repeat(60, Guid.Empty, new Guid("0f8fad5b-d9cb-469f-a165-70867728950e")));
         [Fact] public void DateTime_Containers() => AssertIndexedContainers(Repeat(40, default(DateTime), new DateTime(2020, 2, 29, 23, 59, 58, DateTimeKind.Utc), new DateTime(637000000001234567, DateTimeKind.Unspecified)));
-        [Fact] public void TimeSpan_Containers() => AssertIndexedContainers(Repeat(40, TimeSpan.Zero, TimeSpan.FromTicks(1), TimeSpan.FromDays(-12345.5), TimeSpan.MaxValue));
+        [Fact] public void TimeSpan_Containers() => AssertIndexedContainers(Repeat(40, TimeSpan.Zero, TimeSpan.FromTicks(1), TimeSpan.FromDays(-12345.5), TimeSpan.MaxValue, TimeSpan.MinValue));
+
+        // Regression C65: TimeSpan.MinValue overflowed on negation and was written as garbage.
+        [Fact]
+        public void TimeSpan_MinAndMaxValue_RoundTrip()
+        {
+            var serializer = new JsonSerializer();
+            Assert.Equal("\"-10675199.02:48:05.4775808\"", serializer.Serialize(TimeSpan.MinValue));
+            Assert.Equal("\"10675199.02:48:05.4775807\"", serializer.Serialize(TimeSpan.MaxValue));
+            var deserializer = new JsonDeserializer();
+            Assert.True(deserializer.TryDeserialize(serializer.Serialize(TimeSpan.MinValue), out TimeSpan min));
+            Assert.Equal(TimeSpan.MinValue, min);
+            Assert.True(deserializer.TryDeserialize(serializer.Serialize(TimeSpan.MaxValue), out TimeSpan max));
+            Assert.Equal(TimeSpan.MaxValue, max);
+        }
         [Fact] public void String_Containers() => AssertIndexedContainers(Repeat(40, "plain", null, "", "esc\"\\\n\t\u0001", "unicode äöü \u20AC \U0001F600", new string('x', 300)));
 
 #if NET6_0_OR_GREATER && !CORE_NETSTANDARD2_0

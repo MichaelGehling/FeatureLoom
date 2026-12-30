@@ -461,7 +461,8 @@ public class SerializationDocs02SettingsModelTests : SerializationDocsTestBase
         Assert.Equal("y", value.ByKey[7]);
     }
 
-    [Fact(Skip = "Open bug C62: JsonDeserializer RecursiveReadSettings.ApplyBelow does not copy keyParser, so ConfigureObjectKey is ignored for dictionaries below any ConfigureRecursively scope.")]
+    // Regression C62: RecursiveReadSettings.ApplyBelow did not copy keyParser.
+    [Fact]
     public void ConfigureObjectKey_InsideRecursiveScope_IsApplied()
     {
         using var testContext = TestHelper.PrepareTestContext();
@@ -490,7 +491,8 @@ public class SerializationDocs02SettingsModelTests : SerializationDocsTestBase
         Assert.Equal(3, value.Child.A);
     }
 
-    [Fact(Skip = "Open bug C62: JsonDeserializer RecursiveReadSettings.ApplyBelow does not copy allowUninitializedObjectCreation, so SetAllowUninitializedObjectCreation is ignored below any ConfigureRecursively scope.")]
+    // Regression C62: RecursiveReadSettings.ApplyBelow did not copy allowUninitializedObjectCreation.
+    [Fact]
     public void AllowUninitializedObjectCreation_InsideRecursiveScope_IsApplied()
     {
         using var testContext = TestHelper.PrepareTestContext();
@@ -500,7 +502,8 @@ public class SerializationDocs02SettingsModelTests : SerializationDocsTestBase
 
     public class Mapped<T> { public T Value; }
 
-    [Fact(Skip = "Open bug C63: mapping a generic definition onto itself (SetInstanceTypeMapping(typeof(Mapped<>)) inside ConfigureGenericType(typeof(Mapped<>))) recurses endlessly in CreateCachedTypeReader -> stack overflow (the non-generic self-mapping is guarded).")]
+    // Regression C63: a generic definition mapped onto itself recursed endlessly in CreateCachedTypeReader.
+    [Fact]
     public void GenericSelfMapping_DoesNotRecurseEndlessly()
     {
         using var testContext = TestHelper.PrepareTestContext();
