@@ -61,14 +61,26 @@ namespace FeatureLoom.Serialization
 
         /// <summary>
         /// Writes a dictionary as an array of key/value pairs, which is the fallback shape for
-        /// key types that cannot be written as JSON property names.
+        /// key types that cannot be written as JSON property names. Element settings configured
+        /// for the pair type apply to the pairs, settings configured for the value type to the values.
         /// </summary>
         private bool CreateKeyValuePairArrayItemHandler(CachedTypeWriter typeHandler, Type itemType)
         {
             if (!itemType.TryGetTypeParamsOfGenericInterface(typeof(IEnumerable<>), out Type elementType)) return false;
 
-            CachedTypeWriter elementHandler = GetCachedTypeWriterForElement(elementType, typeHandler.TypeSettings);
-            var resolveDeviating = CreateDeviatingElementWriterResolver(elementType, typeHandler.TypeSettings);
+            CachedTypeWriter elementHandler;
+            Func<Type, CachedTypeWriter> resolveDeviating;
+            var pairSettings = GetPairSettingsFromValueSettings(elementType, typeHandler.TypeSettings);
+            if (pairSettings != null)
+            {
+                elementHandler = CreateCachedTypeWriter(elementType, pairSettings);
+                resolveDeviating = CreateDeviatingWriterResolver(pairSettings);
+            }
+            else
+            {
+                elementHandler = GetCachedTypeWriterForElement(elementType, typeHandler.TypeSettings);
+                resolveDeviating = CreateDeviatingElementWriterResolver(elementType, typeHandler.TypeSettings);
+            }
 
             Type enumerableType = typeof(IEnumerable<>).MakeGenericType(elementType);
             MethodInfo getEnumeratorMethod = enumerableType.GetMethod("GetEnumerator", BindingFlags.Public | BindingFlags.Instance);
@@ -78,6 +90,43 @@ namespace FeatureLoom.Serialization
             genericCreateMethod.Invoke(this, new object[] { getEnumeratorMethod, typeHandler, elementHandler, resolveDeviating });
 
             return true;
+        }
+
+        /// <summary>
+        /// Element settings configured for the dictionary's value type (<c>ConfigureElement&lt;V&gt;</c>) apply to the values in both
+        /// dictionary shapes, like in the deserializer. In the pair array the written elements are the pairs, so the value settings
+        /// are turned into member settings of the pair's value member. Returns <see langword="null"/> if no such settings apply.
+        /// </summary>
+        private BaseTypeWriteSettings GetPairSettingsFromValueSettings(Type pairType, BaseTypeWriteSettings containerSettings)
+        {
+            var valueSettings = containerSettings?.elementSettings;
+            if (valueSettings == null || !valueSettings.HasValueShapingOverrides) return null;
+            if (!pairType.IsGenericType || pairType.GetGenericTypeDefinition() != typeof(KeyValuePair<,>)) return null;
+            if (containerSettings.elementSettingsType != pairType.GetGenericArguments()[1]) return null;
+
+            // The value member is the field "value" or the property "Value", depending on the data selection.
+            settings.TryGetTypeSettings(pairType, out var generalPairSettings);
+            var pairSettings = new BaseTypeWriteSettings();
+            pairSettings.memberSettingsDict["value"] = CombineWithPairMemberSettings(valueSettings, generalPairSettings, "value");
+            pairSettings.memberSettingsDict["Value"] = CombineWithPairMemberSettings(valueSettings, generalPairSettings, "Value");
+            return pairSettings;
+        }
+
+        /// <summary>
+        /// The local pair settings replace the member entries configured for the pair type itself (see <c>MergeOnto</c>), so a
+        /// member configuration of the pair type (e.g. a rename or ignore of its value member) is combined into the entry here:
+        /// the value settings win for how the value is written, the member metadata comes from the pair type's member entry.
+        /// </summary>
+        private static BaseTypeWriteSettings CombineWithPairMemberSettings(BaseTypeWriteSettings valueSettings, BaseTypeWriteSettings generalPairSettings, string memberName)
+        {
+            if (generalPairSettings == null || !generalPairSettings.memberSettingsDict.TryGetValue(memberName, out var pairMemberSettings)) return valueSettings;
+
+            var combined = valueSettings.MergeOnto(pairMemberSettings, ignoreMergedFlag: true);
+            combined.member_ignore = pairMemberSettings.member_ignore;
+            combined.member_overrideName = pairMemberSettings.member_overrideName;
+            // Like the plain value settings, the entry is still merged with the general settings of the value type.
+            combined.isMerged = valueSettings.isMerged;
+            return combined;
         }
 
         private void CreateIDictionaryItemHandler<T, K, V, ENUM>(MethodInfo getEnumeratorMethod, CachedTypeWriter typeHandler, CachedTypeWriter valueHandler, CachedKeyWriter keyWriter, Func<Type, CachedTypeWriter> resolveDeviating)

@@ -724,7 +724,7 @@ namespace FeatureLoom.Serialization
                 {
                     throw new Exception($"Type {TypeNameHelper.Shared.GetSimplifiedTypeName(containerType)} is not a container type, so its elements cannot be configured.");
                 }
-                if (actualElementType != typeof(TElement))
+                if (actualElementType != typeof(TElement) && !IsDictionaryValueType(containerType, typeof(TElement)))
                 {
                     throw new Exception($"Type {TypeNameHelper.Shared.GetSimplifiedTypeName(containerType)} writes elements of type " +
                                         $"{TypeNameHelper.Shared.GetSimplifiedTypeName(actualElementType)}, not {TypeNameHelper.Shared.GetSimplifiedTypeName(typeof(TElement))}.");
@@ -734,6 +734,18 @@ namespace FeatureLoom.Serialization
                 configureElementSettings(settings);
                 elementSettings = settings;
                 elementSettingsType = typeof(TElement);
+            }
+
+            /// <summary>
+            /// True if <paramref name="containerType"/> is a dictionary with values of <paramref name="valueType"/>. Element settings
+            /// for the value type are accepted in both dictionary shapes, like in the deserializer: in the pair array they apply to
+            /// the value of each pair.
+            /// </summary>
+            private static bool IsDictionaryValueType(Type containerType, Type valueType)
+            {
+                return (containerType.TryGetTypeParamsOfGenericInterface(typeof(IDictionary<,>), out _, out Type actualValueType) ||
+                        containerType.TryGetTypeParamsOfGenericInterface(typeof(IReadOnlyDictionary<,>), out _, out actualValueType)) &&
+                       actualValueType == valueType;
             }
 
             /// <summary>
@@ -797,7 +809,7 @@ namespace FeatureLoom.Serialization
             /// A dictionary is only treated as such if it is written as a JSON object. When it is
             /// written as an array of key/value pairs instead - because its key cannot become a
             /// property name, or because that shape was requested - the written element is the
-            /// KeyValuePair itself.
+            /// KeyValuePair itself. The value type is accepted in that case as well (see <see cref="IsDictionaryValueType"/>).
             /// </remarks>
             private bool TryGetWrittenElementType(Type containerType, out Type elementType)
             {
@@ -987,8 +999,8 @@ namespace FeatureLoom.Serialization
             /// generic type definition.
             /// </summary>
             /// <typeparam name="TElement">
-            /// Expected element type: the value type for a dictionary written as a JSON object,
-            /// otherwise the element type of the sequence.
+            /// Expected element type: for a dictionary the value type (applied to the values in both shapes) or, when it is
+            /// written as an array of pairs, the KeyValuePair; otherwise the element type of the sequence.
             /// </typeparam>
             /// <param name="configureElementSettings">
             /// Callback to configure element settings. If <see langword="null"/>, existing element settings are removed.
@@ -1081,8 +1093,8 @@ namespace FeatureLoom.Serialization
             /// way <see cref="ConfigureMember{TMember}"/> configures a single member.
             /// </summary>
             /// <typeparam name="TElement">
-            /// Expected element type: the value type for a dictionary written as a JSON object,
-            /// otherwise the element type of the sequence.
+            /// Expected element type: for a dictionary the value type (applied to the values in both shapes) or, when it is
+            /// written as an array of pairs, the KeyValuePair; otherwise the element type of the sequence.
             /// </typeparam>
             /// <param name="configureElementSettings">
             /// Callback to configure element settings. If <see langword="null"/>, existing element settings are removed.
@@ -1482,8 +1494,10 @@ namespace FeatureLoom.Serialization
             /// own JSON value rather than as a string.
             /// </summary>
             /// <remarks>
-            /// The pair objects are the written elements, so element settings of such a dictionary are configured
-            /// for <see cref="System.Collections.Generic.KeyValuePair{TKey, TValue}"/>. The deserializer reads both
+            /// The pair objects are the written elements, so element settings of such a dictionary can be configured
+            /// for <see cref="System.Collections.Generic.KeyValuePair{TKey, TValue}"/> (applied to the pairs). Element settings
+            /// configured for the value type apply to the value of each pair, the same as in the object shape and in the deserializer.
+            /// The deserializer reads both
             /// dictionary shapes: pair objects with <c>key</c>/<c>Key</c> and <c>value</c>/<c>Value</c> fields in any
             /// order (other fields are skipped, a missing value becomes the default value).
             /// </remarks>

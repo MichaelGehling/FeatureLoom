@@ -156,7 +156,7 @@ namespace FeatureLoom.Serialization
         }
 
         [Fact]
-        public void PairArray_SerializerElementSettings_TargetTheKeyValuePair()
+        public void PairArray_SerializerElementSettings_TargetThePairOrTheValue()
         {
             var settings = new JsonSerializer.Settings();
             settings.ConfigureType<Dictionary<string, int>>(t =>
@@ -166,11 +166,20 @@ namespace FeatureLoom.Serialization
             });
             Assert.Equal("[{\"key\":\"a\",\"v\":1}]", new JsonSerializer(settings).Serialize(new Dictionary<string, int> { ["a"] = 1 }));
 
+            // C72: like the deserializer, the serializer also accepts the value type in pair-array shape.
+            var valueSettings = new JsonSerializer.Settings();
+            valueSettings.ConfigureType<Dictionary<string, int>>(t =>
+            {
+                t.SetDictionaryShape(JsonSerializer.DictionaryShape.KeyValuePairArray);
+                t.ConfigureElement<int>(e => { });
+            });
+            Assert.Equal("[{\"key\":\"a\",\"value\":1}]", new JsonSerializer(valueSettings).Serialize(new Dictionary<string, int> { ["a"] = 1 }));
+
             var invalid = new JsonSerializer.Settings();
             Assert.ThrowsAny<Exception>(() => invalid.ConfigureType<Dictionary<string, int>>(t =>
             {
                 t.SetDictionaryShape(JsonSerializer.DictionaryShape.KeyValuePairArray);
-                t.ConfigureElement<int>(e => { });
+                t.ConfigureElement<string>(e => { });
             }));
         }
 
