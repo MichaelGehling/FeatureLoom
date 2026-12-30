@@ -63,6 +63,8 @@ namespace FeatureLoom.Serialization
         /// data selection, the JsonIgnore/JsonInclude attributes and the per-member settings, and
         /// builds a value writer for each of them.
         /// </summary>
+        /// <param name="itemType">Type whose members are written.</param>
+        /// <param name="typeSettings">Settings of that type, may be null.</param>
         /// <param name="mergeCommas">
         /// If true, the separating comma is baked into the prepared field name of every writer but
         /// the first, so the caller must emit no commas itself. If false, every writer starts

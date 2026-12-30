@@ -1527,10 +1527,13 @@ public sealed partial class JsonSerializer
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void WriteColon() => WriteToBufferWithoutCheck(COLON);
 
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        /// <summary>
+        /// Prepares the UTF-8 bytes of a quoted, escaped field name followed by a colon.
+        /// Called once per member when a type writer is created, so it is not on the hot path.
+        /// </summary>
         public byte[] PrepareFieldNameBytes(string fieldname)
         {
-            return Encoding.UTF8.GetBytes($"\"{fieldname}\":");
+            return Encoding.UTF8.GetBytes($"\"{JsonNameEscaping.Escape(fieldname)}\":");
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]

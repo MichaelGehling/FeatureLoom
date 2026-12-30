@@ -155,12 +155,14 @@ int truncated = 3.7.ToIntTruncated();                       // 3 (NaN → 0)
 string name = DayOfWeek.Monday.ToName();                    // cached, no allocation
 DayOfWeek day = "Friday".ToEnum<DayOfWeek>();
 bool hidden = (FileAttributes.ReadOnly | FileAttributes.Hidden).IsFlagSet(FileAttributes.Hidden);
+var readWrite = FileAccess.Read.WithFlags(FileAccess.Write);  // FileAccess.ReadWrite, no boxing
+bool canWrite = readWrite.HasAllFlags(FileAccess.Write);      // like Enum.HasFlag
 
 static (bool, int) TryParse(string s) => (int.TryParse(s, out int v), v);
 if (TryParse("42").TryOut(out int value)) { }               // value = 42
 ```
 
-`Clamp`, `ClampLow` and `ClampHigh` work for every `IComparable<T>`. Enum helpers (`ToName`, `ToUtf8Name`, `ToInt`, `IsFlagSet`, comparisons) use a per-enum cache instead of boxing.
+`Clamp`, `ClampLow` and `ClampHigh` work for every `IComparable<T>`. Enum helpers (`ToName`, `ToUtf8Name`, `ToInt`, `ToLong`, `ToUlong`, `IsFlagSet`, `HasAllFlags`, `WithFlags`, `WithoutFlags`, comparisons) use a per-enum cache or plain integer operations instead of boxing (see `EnumHelper` in [FeatureLoom.Helpers](../Helpers/README.md)).
 
 ## Types, Reflection and Cloning
 

@@ -40,7 +40,7 @@ string json = serializer.Serialize(order);
 deserializer.TryDeserialize(json, out Order copy);
 ```
 
-The deserializer reads enums from both names and numbers, so no reader-side setting is needed.
+The deserializer reads enums from both names and numbers, so no reader-side setting is needed. Flag combinations (`"A, B"` or `3`) and numbers without a defined name are accepted as long as they fit into the underlying type.
 
 ## 3. Attributes
 

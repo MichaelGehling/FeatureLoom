@@ -5,11 +5,18 @@ using System.Text;
 namespace FeatureLoom.Serialization
 {
     
+    /// <summary>
+    /// Excludes a field or property from JSON serialization and deserialization, independent of the data selection mode.
+    /// </summary>
     [AttributeUsage(AttributeTargets.Property | AttributeTargets.Field, AllowMultiple = false)]
     public class JsonIgnoreAttribute : Attribute
     {
     }
 
+    /// <summary>
+    /// Includes a field or property in JSON serialization and deserialization that the data selection mode would
+    /// otherwise skip (e.g. a private member in public-only mode).
+    /// </summary>
     [AttributeUsage(AttributeTargets.Property | AttributeTargets.Field, AllowMultiple = false)]
     public class JsonIncludeAttribute : Attribute
     {

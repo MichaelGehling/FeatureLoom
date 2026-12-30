@@ -583,6 +583,9 @@ public sealed partial class JsonDeserializer
             CheckAlways = 2
         }
 
+        /// <summary>
+        /// Controls whether references in the payload ("$ref", "$id") are resolved, globally or per type.
+        /// </summary>
         public enum ReferenceResolutionMode
         {
             /// <summary>
@@ -648,6 +651,8 @@ public sealed partial class JsonDeserializer
         /// </summary>
         /// <param name="type">Destination type.</param>
         /// <param name="typeSettings">Optional nested settings for destination type handling.</param>
+        /// <param name="fieldChecker">Optional field predicate, see <see cref="fieldChecker"/>.</param>
+        /// <param name="valueChecker">Optional value predicate or converter, see <see cref="valueChecker"/>.</param>
         public MappedType(Type type, BaseTypeSettings typeSettings, IMappingOptionFieldChecker fieldChecker = null, IMappingOptionValueChecker valueChecker = null)
         {
             this.type = type;
@@ -1075,13 +1080,21 @@ public sealed partial class JsonDeserializer
         /// </summary>
         public void OverrideMemberNames(Func<string, string> nameTransform) => memberNameTransform = nameTransform;
 
+        /// <summary>Sets the data access for this subtree, like <see cref="BaseTypeSettings.SetDataAccess(DataAccess)"/>. Settings of a nested type override it.</summary>
         public void SetDataAccess(DataAccess value) => dataAccess = value;
+        /// <summary>Sets the backing-field lookup mode for this subtree, like <see cref="BaseTypeSettings.SetBackingFieldMode(BackingFieldMode)"/>. Settings of a nested type override it.</summary>
         public void SetBackingFieldMode(BackingFieldMode value) => backingFieldMode = value;
+        /// <summary>Enables or disables reference resolution for this subtree, like <see cref="BaseTypeSettings.SetReferenceResolution(bool)"/>. Settings of a nested type override it.</summary>
         public void SetReferenceResolution(bool value) => enableReferenceResolution = value;
+        /// <summary>Enables or disables proposed-type usage for this subtree, like <see cref="BaseTypeSettings.SetProposedTypeHandling(bool)"/>. Settings of a nested type override it.</summary>
         public void SetProposedTypeHandling(bool value) => applyProposedTypes = value;
+        /// <summary>Enables or disables populating existing members for this subtree, like <see cref="BaseTypeSettings.SetPopulateAsMember(bool)"/>. Settings of a nested type override it.</summary>
         public void SetPopulateAsMember(bool value) => populateAsMember = value;
+        /// <summary>Enables or disables converting <see cref="object"/> arrays to a common typed array for this subtree, like <see cref="BaseTypeSettings.SetCastObjectArrayToCommonTypeArray(bool)"/>. Settings of a nested type override it.</summary>
         public void SetCastObjectArrayToCommonTypeArray(bool value) => castObjectArrayToCommonTypeArray = value;
+        /// <summary>Enables or disables the string cache for all string values in this subtree. Settings of a nested type override it.</summary>
         public void SetUseStringCache(bool value) => useStringCache = value;
+        /// <summary>Sets how unmatched JSON object properties are handled in this subtree, like <see cref="BaseTypeSettings.SetUnknownFieldPolicy(UnknownFieldPolicy)"/>. Settings of a nested type override it.</summary>
         public void SetUnknownFieldPolicy(UnknownFieldPolicy value) => unknownFieldPolicy = value;
 
         internal RecursiveReadSettings MergeOnto(RecursiveReadSettings outer)
@@ -1934,6 +1947,12 @@ public sealed partial class JsonDeserializer
         /// <summary>Cached constructor delegate for creating new instances.</summary>
         Func<T> constructor;
 
+        /// <summary>
+        /// Sets the factory that creates the instance a populate delegate fills when a new value is read.
+        /// Only used for readers built from a populate delegate; if not set, the type's default constructor resolution is used.
+        /// Must be called before the reader is prepared.
+        /// </summary>
+        /// <param name="constructor">Factory for new instances.</param>
         public void SetConstructor(Func<T> constructor) => this.constructor = constructor;
 
         /// <summary>

@@ -28,6 +28,7 @@ namespace FeatureLoom.Extensions
         /// </summary>
         /// <param name="enumValue">The enum value.</param>
         /// <returns>The integer value.</returns>
+        /// <exception cref="NotSupportedException">The underlying type is uint, long or ulong; use <see cref="ToLong{T}(T)"/> instead.</exception>
         public static int ToInt<T>(this T enumValue) where T : struct, Enum => EnumHelper<T>.ToInt(enumValue);
 
         /// <summary>
@@ -40,6 +41,44 @@ namespace FeatureLoom.Extensions
         /// <param name="enumFlag">The flag(s) to look for.</param>
         /// <returns>True if any bit of <paramref name="enumFlag"/> is set in <paramref name="enumValue"/>.</returns>
         public static bool IsFlagSet<T>(this T enumValue, T enumFlag) where T : struct, Enum => EnumHelper<T>.IsFlagSet(enumValue, enumFlag);
+
+        /// <summary>
+        /// Checks whether all bits of <paramref name="flags"/> are set, like <see cref="Enum.HasFlag(Enum)"/> but without boxing.
+        /// </summary>
+        /// <param name="enumValue">The value to check.</param>
+        /// <param name="flags">The flag(s) that must all be set; zero always matches.</param>
+        /// <returns>True if every bit of <paramref name="flags"/> is set in <paramref name="enumValue"/>.</returns>
+        public static bool HasAllFlags<T>(this T enumValue, T flags) where T : struct, Enum => EnumHelper<T>.HasAllFlags(enumValue, flags);
+
+        /// <summary>
+        /// Returns the value with all bits of <paramref name="flags"/> set. The value itself is not changed.
+        /// </summary>
+        /// <param name="enumValue">The original value.</param>
+        /// <param name="flags">The flag(s) to add.</param>
+        /// <returns>The combined value.</returns>
+        public static T WithFlags<T>(this T enumValue, T flags) where T : struct, Enum => EnumHelper<T>.WithFlags(enumValue, flags);
+
+        /// <summary>
+        /// Returns the value with all bits of <paramref name="flags"/> cleared. The value itself is not changed.
+        /// </summary>
+        /// <param name="enumValue">The original value.</param>
+        /// <param name="flags">The flag(s) to remove.</param>
+        /// <returns>The value without the flags.</returns>
+        public static T WithoutFlags<T>(this T enumValue, T flags) where T : struct, Enum => EnumHelper<T>.WithoutFlags(enumValue, flags);
+
+        /// <summary>
+        /// Returns the underlying value as <see cref="long"/>; works for all underlying types.
+        /// </summary>
+        /// <param name="enumValue">The enum value.</param>
+        /// <returns>The value; ulong values above <see cref="long.MaxValue"/> wrap around.</returns>
+        public static long ToLong<T>(this T enumValue) where T : struct, Enum => EnumHelper<T>.ToLong(enumValue);
+
+        /// <summary>
+        /// Returns the underlying value as <see cref="ulong"/>, intended for ulong-based enums.
+        /// </summary>
+        /// <param name="enumValue">The enum value.</param>
+        /// <returns>The value; negative values of signed underlying types in two's complement.</returns>
+        public static ulong ToUlong<T>(this T enumValue) where T : struct, Enum => EnumHelper<T>.ToUlong(enumValue);
 
         /// <summary>
         /// Parses a name or numeric value case-insensitively.

@@ -13,8 +13,21 @@ namespace FeatureLoom.Serialization;
 
 public sealed partial class JsonDeserializer
 {
+    /// <summary>
+    /// Returns a diagnostic snippet of the buffered data around the current read position (e.g. to inspect a parsing error).
+    /// </summary>
+    /// <param name="before">Maximum number of bytes before the current position.</param>
+    /// <param name="after">Maximum number of bytes after the current position.</param>
+    /// <remarks>Only already buffered data is shown. Does not take the deserializer lock.</remarks>
     public string ShowBufferAroundCurrentPosition(int before = 100, int after = 50) => buffer.ShowBufferAroundCurrentPosition(before, after);
 
+    /// <summary>
+    /// Advances the data source to the next occurrence of <paramref name="delimiter"/> (UTF-8 encoded),
+    /// reading further stream data as needed; delimiters split across chunk boundaries are found, too.
+    /// </summary>
+    /// <param name="delimiter">The delimiter to search. If null or empty, nothing is skipped.</param>
+    /// <param name="alsoSkipDelimiter">True to position behind the delimiter, false to position on its first byte.</param>
+    /// <param name="found">True if the delimiter was found; false if the data ended before (the data is consumed) or an error occurred (it is logged).</param>
     public void SkipBufferUntil(string delimiter, bool alsoSkipDelimiter, out bool found)
     {
         found = false;
@@ -268,6 +281,11 @@ public sealed partial class JsonDeserializer
 
 
 
+    /// <summary>
+    /// Sets a stream as data source for subsequent source-less <c>TryDeserialize</c>/<c>TryPopulate</c> calls.
+    /// Setting the same stream again keeps already buffered data (unless the stream was repositioned), so values can be read continuously.
+    /// </summary>
+    /// <param name="stream">The stream providing UTF-8 encoded JSON. It is not disposed by the deserializer.</param>
     public void SetDataSource(Stream stream)
     {
         serializerLock.Enter();
@@ -281,6 +299,11 @@ public sealed partial class JsonDeserializer
         }
     }
 
+    /// <summary>
+    /// Sets a JSON string as data source for subsequent source-less <c>TryDeserialize</c>/<c>TryPopulate</c> calls.
+    /// The string is encoded into the internal buffer, replacing any previously buffered data.
+    /// </summary>
+    /// <param name="json">The JSON text.</param>
     public void SetDataSource(string json)
     {
         serializerLock.Enter();
@@ -294,6 +317,11 @@ public sealed partial class JsonDeserializer
         }
     }
 
+    /// <summary>
+    /// Sets UTF-8 encoded JSON as data source for subsequent source-less <c>TryDeserialize</c>/<c>TryPopulate</c> calls.
+    /// The bytes are copied into the internal buffer, replacing any previously buffered data.
+    /// </summary>
+    /// <param name="uft8Bytes">The UTF-8 encoded JSON.</param>
     public void SetDataSource(ByteSegment uft8Bytes)
     {
         serializerLock.Enter();
@@ -307,10 +335,27 @@ public sealed partial class JsonDeserializer
         }
     }
 
+    /// <summary>
+    /// Sets a range of a UTF-8 byte array as data source for subsequent source-less <c>TryDeserialize</c>/<c>TryPopulate</c> calls.
+    /// The bytes are copied into the internal buffer.
+    /// </summary>
+    /// <param name="utf8Bytes">The array containing UTF-8 encoded JSON.</param>
+    /// <param name="offset">Start index of the JSON within <paramref name="utf8Bytes"/>.</param>
+    /// <param name="count">Number of bytes to use.</param>
     public void SetDataSource(byte[] utf8Bytes, int offset, int count) => SetDataSource(new ByteSegment(utf8Bytes, offset, count));
+    /// <summary>
+    /// Sets a UTF-8 byte array as data source for subsequent source-less <c>TryDeserialize</c>/<c>TryPopulate</c> calls.
+    /// The bytes are copied into the internal buffer.
+    /// </summary>
+    /// <param name="utf8Bytes">The UTF-8 encoded JSON.</param>
     public void SetDataSource(byte[] utf8Bytes) => SetDataSource(new ByteSegment(utf8Bytes));
 
-    public void SetDataSource(JsonFragment json, int offset, int count)
+    /// <summary>
+    /// Sets a <see cref="JsonFragment"/> as data source for subsequent source-less <c>TryDeserialize</c>/<c>TryPopulate</c> calls.
+    /// An empty fragment only discards the buffered data (a previously set stream remains the source).
+    /// </summary>
+    /// <param name="json">The JSON fragment (string or UTF-8 based).</param>
+    public void SetDataSource(JsonFragment json)
     {
         serializerLock.Enter();
         try

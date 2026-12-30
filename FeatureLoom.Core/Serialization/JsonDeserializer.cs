@@ -78,9 +78,15 @@ public sealed partial class JsonDeserializer
         return map;
     }
 
+    /// <summary>
+    /// Determines which members of an object are filled from the JSON input.
+    /// Members marked with <see cref="JsonIgnoreAttribute"/> are always skipped, members marked with <see cref="JsonIncludeAttribute"/> are always included.
+    /// </summary>
     public enum DataAccess
     {
+        /// <summary>All instance fields, public and private, including private fields of base types (auto-property backing fields included).</summary>
         PublicAndPrivateFields = 0,
+        /// <summary>Public instance fields and public instance properties with a setter.</summary>
         PublicFieldsAndProperties = 1
     }
 
@@ -89,11 +95,22 @@ public sealed partial class JsonDeserializer
     // settings object each time is a dependent load on the entry path.
     readonly bool refResolutionEnabled;
 
+    /// <summary>
+    /// Creates a deserializer and configures its settings with a callback, so an instance can be
+    /// built in a single expression without preparing a <see cref="Settings"/> object first.
+    /// </summary>
+    /// <param name="buildSettings">Configuration action; may be <see langword="null"/>.</param>
     public JsonDeserializer(Action<Settings> buildSettings) : this(Settings.Build(buildSettings))
     {
 
     }
 
+    /// <summary>
+    /// Creates a deserializer from the given settings, or from the defaults if none are provided.
+    /// The settings are compiled on construction, so later changes to the passed instance have
+    /// no effect on this deserializer.
+    /// </summary>
+    /// <param name="deserializerSettings">Settings to use; may be <see langword="null"/>.</param>
     public JsonDeserializer(Settings deserializerSettings = null)
     {
         deserializerSettings = deserializerSettings ?? new Settings();
@@ -415,7 +432,7 @@ public sealed partial class JsonDeserializer
             }
             catch (Exception e)
             {
-                OptLog.ERROR()?.Build($"Exception occurred on deserialation at buffer position {buffer.BufferPos}. SampleFromBuffer(50 chars before and after): {buffer.ShowBufferAroundCurrentPosition(50, 50)}", e);
+                if (settings.logCatchedExceptions) OptLog.ERROR()?.Build($"Exception occurred on deserialation at buffer position {buffer.BufferPos}. SampleFromBuffer(50 chars before and after): {buffer.ShowBufferAroundCurrentPosition(50, 50)}", e);
                 if (settings.jsonLines) SkipFailedJsonLineUnlocked();
                 if (settings.rethrowExceptions) throw;
             }
@@ -480,7 +497,7 @@ public sealed partial class JsonDeserializer
             }
             catch (Exception e)
             {
-                OptLog.ERROR()?.Build($"Exception occurred on deserialation at buffer position {buffer.BufferPos}. SampleFromBuffer(50 chars before and after): {buffer.ShowBufferAroundCurrentPosition(50, 50)}", e);
+                if (settings.logCatchedExceptions) OptLog.ERROR()?.Build($"Exception occurred on deserialation at buffer position {buffer.BufferPos}. SampleFromBuffer(50 chars before and after): {buffer.ShowBufferAroundCurrentPosition(50, 50)}", e);
                 if (settings.jsonLines) SkipFailedJsonLineUnlocked();
                 if (settings.rethrowExceptions) throw;
             }
@@ -495,6 +512,15 @@ public sealed partial class JsonDeserializer
 
         return false;
     }
+
+    /// <summary>
+    /// Deserializes the next value from the current data source (see <see cref="SetDataSource(Stream)"/>).
+    /// </summary>
+    /// <param name="item">The deserialized value, or default on failure.</param>
+    /// <returns>
+    /// True on success; false if no data source is set, only whitespace is left or reading failed.
+    /// Failures are logged (if enabled) and rethrown instead if <c>rethrowExceptions</c> is set.
+    /// </returns>
     public bool TryDeserialize<T>(out T item)
     {
         serializerLock.Enter();
@@ -594,6 +620,12 @@ public sealed partial class JsonDeserializer
         return await TryDeserializeAsync<T>().ConfiguredAwait();
     }
 
+    /// <summary>
+    /// Deserializes the next value from the current data source as <paramref name="type"/>.
+    /// </summary>
+    /// <param name="type">The target type.</param>
+    /// <param name="item">The deserialized value, or null on failure.</param>
+    /// <returns>True on success; false if no data source is set, only whitespace is left or reading failed.</returns>
     public bool TryDeserialize(Type type, out object item)
     {
         serializerLock.Enter();
@@ -607,6 +639,12 @@ public sealed partial class JsonDeserializer
         }
     }
 
+    /// <summary>
+    /// Sets the stream as data source and deserializes the first value. Further values can be read with <see cref="TryDeserialize{T}(out T)"/>.
+    /// </summary>
+    /// <param name="stream">The stream providing UTF-8 JSON.</param>
+    /// <param name="item">The deserialized value, or default on failure.</param>
+    /// <returns>True on success; false if no value is available or reading failed.</returns>
     public bool TryDeserialize<T>(Stream stream, out T item)
     {
         serializerLock.Enter();
@@ -621,6 +659,13 @@ public sealed partial class JsonDeserializer
         }
     }
 
+    /// <summary>
+    /// Sets the stream as data source and deserializes the first value as <paramref name="type"/>.
+    /// </summary>
+    /// <param name="stream">The stream providing UTF-8 JSON.</param>
+    /// <param name="type">The target type.</param>
+    /// <param name="item">The deserialized value, or null on failure.</param>
+    /// <returns>True on success; false if no value is available or reading failed.</returns>
     public bool TryDeserialize(Stream stream, Type type, out object item)
     {
         serializerLock.Enter();
@@ -635,6 +680,12 @@ public sealed partial class JsonDeserializer
         }
     }
 
+    /// <summary>
+    /// Sets the JSON string as data source and deserializes the first value. Further values can be read with <see cref="TryDeserialize{T}(out T)"/>.
+    /// </summary>
+    /// <param name="json">The JSON text.</param>
+    /// <param name="item">The deserialized value, or default on failure.</param>
+    /// <returns>True on success; false if no value is available or reading failed.</returns>
     public bool TryDeserialize<T>(string json , out T item)
     {
         serializerLock.Enter();
@@ -649,6 +700,13 @@ public sealed partial class JsonDeserializer
         }
     }
 
+    /// <summary>
+    /// Sets the JSON string as data source and deserializes the first value as <paramref name="type"/>.
+    /// </summary>
+    /// <param name="json">The JSON text.</param>
+    /// <param name="type">The target type.</param>
+    /// <param name="item">The deserialized value, or null on failure.</param>
+    /// <returns>True on success; false if no value is available or reading failed.</returns>
     public bool TryDeserialize(string json, Type type, out object item)
     {
         serializerLock.Enter();
@@ -663,6 +721,12 @@ public sealed partial class JsonDeserializer
         }
     }
 
+    /// <summary>
+    /// Sets the UTF-8 bytes as data source and deserializes the first value. Further values can be read with <see cref="TryDeserialize{T}(out T)"/>.
+    /// </summary>
+    /// <param name="utf8Bytes">The UTF-8 encoded JSON.</param>
+    /// <param name="item">The deserialized value, or default on failure.</param>
+    /// <returns>True on success; false if no value is available or reading failed.</returns>
     public bool TryDeserialize<T>(ByteSegment utf8Bytes, out T item)
     {
         serializerLock.Enter();
@@ -677,6 +741,13 @@ public sealed partial class JsonDeserializer
         }
     }
 
+    /// <summary>
+    /// Sets the UTF-8 bytes as data source and deserializes the first value as <paramref name="type"/>.
+    /// </summary>
+    /// <param name="utf8Bytes">The UTF-8 encoded JSON.</param>
+    /// <param name="type">The target type.</param>
+    /// <param name="item">The deserialized value, or null on failure.</param>
+    /// <returns>True on success; false if no value is available or reading failed.</returns>
     public bool TryDeserialize(ByteSegment utf8Bytes, Type type, out object item)
     {
         serializerLock.Enter();
@@ -691,10 +762,18 @@ public sealed partial class JsonDeserializer
         }
     }
 
+    /// <inheritdoc cref="TryDeserialize{T}(ByteSegment, out T)"/>
     public bool TryDeserialize<T>(byte[] utf8Bytes, out T item) => TryDeserialize(new ByteSegment(utf8Bytes, true), out item);
-     
+
+    /// <inheritdoc cref="TryDeserialize(ByteSegment, Type, out object)"/>
     public bool TryDeserialize(byte[] utf8Bytes, Type type, out object item) => TryDeserialize(new ByteSegment(utf8Bytes, true), type, out item);
 
+    /// <summary>
+    /// Sets the JSON fragment as data source and deserializes the first value. Further values can be read with <see cref="TryDeserialize{T}(out T)"/>.
+    /// </summary>
+    /// <param name="json">The JSON fragment (string or UTF-8 based).</param>
+    /// <param name="item">The deserialized value, or default on failure.</param>
+    /// <returns>True on success; false if the fragment is empty, no value is available or reading failed.</returns>
     public bool TryDeserialize<T>(JsonFragment json, out T item)
     {
         serializerLock.Enter();
@@ -715,6 +794,13 @@ public sealed partial class JsonDeserializer
         }
     }
 
+    /// <summary>
+    /// Sets the JSON fragment as data source and deserializes the first value as <paramref name="type"/>.
+    /// </summary>
+    /// <param name="json">The JSON fragment (string or UTF-8 based).</param>
+    /// <param name="type">The target type.</param>
+    /// <param name="item">The deserialized value, or null on failure.</param>
+    /// <returns>True on success; false if the fragment is empty, no value is available or reading failed.</returns>
     public bool TryDeserialize(JsonFragment json, Type type, out object item)
     {
         serializerLock.Enter();
@@ -736,6 +822,12 @@ public sealed partial class JsonDeserializer
     }
 
 
+    /// <summary>
+    /// Populates the struct with the next value from the current data source: members present in the JSON are
+    /// overwritten, all others keep their values.
+    /// </summary>
+    /// <param name="item">The struct to populate; it may be partially populated if reading fails.</param>
+    /// <returns>True on success; false if no data source is set, only whitespace is left or reading failed.</returns>
     public bool TryPopulate<T>(ref T item) where T : struct
     {
         serializerLock.Enter();
@@ -749,6 +841,12 @@ public sealed partial class JsonDeserializer
         }
     }
 
+    /// <summary>
+    /// Sets the stream as data source and populates the struct with the first value.
+    /// </summary>
+    /// <param name="stream">The stream providing UTF-8 JSON.</param>
+    /// <param name="item">The struct to populate; it may be partially populated if reading fails.</param>
+    /// <returns>True on success; false if no value is available or reading failed.</returns>
     public bool TryPopulate<T>(Stream stream, ref T item) where T : struct
     {
         serializerLock.Enter();
@@ -763,6 +861,12 @@ public sealed partial class JsonDeserializer
         }
     }
 
+    /// <summary>
+    /// Sets the JSON string as data source and populates the struct with the first value.
+    /// </summary>
+    /// <param name="json">The JSON text.</param>
+    /// <param name="item">The struct to populate; it may be partially populated if reading fails.</param>
+    /// <returns>True on success; false if no value is available or reading failed.</returns>
     public bool TryPopulate<T>(string json, ref T item) where T : struct
     {
         serializerLock.Enter();
@@ -777,6 +881,12 @@ public sealed partial class JsonDeserializer
         }
     }
 
+    /// <summary>
+    /// Sets the JSON fragment as data source and populates the struct with the first value.
+    /// </summary>
+    /// <param name="json">The JSON fragment (string or UTF-8 based).</param>
+    /// <param name="item">The struct to populate; unchanged if the fragment is empty, and possibly partially populated if reading fails.</param>
+    /// <returns>True on success; false if the fragment is empty, no value is available or reading failed.</returns>
     public bool TryPopulate<T>(JsonFragment json, ref T item) where T : struct
     {
         serializerLock.Enter();
@@ -784,11 +894,7 @@ public sealed partial class JsonDeserializer
         {
             if (json.IsString) SetDataSourceUnlocked(json.JsonString);
             else if (json.IsUtf8) SetDataSourceUnlocked(json.JsonUtf8);
-            else
-            {
-                item = default;
-                return false;
-            }
+            else return false;
             return TryPopulateLocked(ref item);
         }
         finally
@@ -797,6 +903,15 @@ public sealed partial class JsonDeserializer
         }
     }
 
+    /// <inheritdoc cref="TryPopulate{T}(ByteSegment, ref T)"/>
+    public bool TryPopulate<T>(byte[] utf8Bytes, ref T item) where T : struct => TryPopulate(new ByteSegment(utf8Bytes, true), ref item);
+
+    /// <summary>
+    /// Sets the UTF-8 bytes as data source and populates the struct with the first value.
+    /// </summary>
+    /// <param name="utf8Bytes">The UTF-8 encoded JSON.</param>
+    /// <param name="item">The struct to populate; it may be partially populated if reading fails.</param>
+    /// <returns>True on success; false if no value is available or reading failed.</returns>
     public bool TryPopulate<T>(ByteSegment utf8Bytes, ref T item) where T : struct
     {
         serializerLock.Enter();
@@ -811,6 +926,16 @@ public sealed partial class JsonDeserializer
         }
     }
 
+    /// <summary>
+    /// Populates the existing object with the next value from the current data source: members present in the JSON are
+    /// overwritten, all others keep their values. The reader is selected by the runtime type of <paramref name="item"/>.
+    /// </summary>
+    /// <remarks>
+    /// The object is populated in place. If the reader has to replace the instance (e.g. for a JSON <c>null</c>),
+    /// the replacement cannot be passed back and is discarded; use <c>TryDeserialize</c> in such cases.
+    /// </remarks>
+    /// <param name="item">The object to populate; it may be partially populated if reading fails.</param>
+    /// <returns>True on success; false if no data source is set, only whitespace is left or reading failed.</returns>
     public bool TryPopulate<T>(T item) where T : class
     {
         serializerLock.Enter();
@@ -824,6 +949,12 @@ public sealed partial class JsonDeserializer
         }
     }
 
+    /// <summary>
+    /// Sets the stream as data source and populates the existing object with the first value.
+    /// </summary>
+    /// <param name="stream">The stream providing UTF-8 JSON.</param>
+    /// <param name="item">The object to populate; it may be partially populated if reading fails.</param>
+    /// <returns>True on success; false if no value is available or reading failed.</returns>
     public bool TryPopulate<T>(Stream stream, T item) where T : class
     {
         serializerLock.Enter();
@@ -838,6 +969,12 @@ public sealed partial class JsonDeserializer
         }
     }
 
+    /// <summary>
+    /// Sets the JSON string as data source and populates the existing object with the first value.
+    /// </summary>
+    /// <param name="json">The JSON text.</param>
+    /// <param name="item">The object to populate; it may be partially populated if reading fails.</param>
+    /// <returns>True on success; false if no value is available or reading failed.</returns>
     public bool TryPopulate<T>(string json, T item) where T : class
     {
         serializerLock.Enter();
@@ -852,6 +989,12 @@ public sealed partial class JsonDeserializer
         }
     }
 
+    /// <summary>
+    /// Sets the UTF-8 bytes as data source and populates the existing object with the first value.
+    /// </summary>
+    /// <param name="utf8Bytes">The UTF-8 encoded JSON.</param>
+    /// <param name="item">The object to populate; it may be partially populated if reading fails.</param>
+    /// <returns>True on success; false if no value is available or reading failed.</returns>
     public bool TryPopulate<T>(ByteSegment utf8Bytes, T item) where T : class
     {
         serializerLock.Enter();
@@ -865,5 +1008,30 @@ public sealed partial class JsonDeserializer
             serializerLock.Exit();
         }
     }
-    
+
+    /// <inheritdoc cref="TryPopulate{T}(ByteSegment, T)"/>
+    public bool TryPopulate<T>(byte[] utf8Bytes, T item) where T : class => TryPopulate(new ByteSegment(utf8Bytes, true), item);
+
+    /// <summary>
+    /// Sets the JSON fragment as data source and populates the existing object with the first value.
+    /// </summary>
+    /// <param name="json">The JSON fragment (string or UTF-8 based).</param>
+    /// <param name="item">The object to populate; unchanged if the fragment is empty, and possibly partially populated if reading fails.</param>
+    /// <returns>True on success; false if the fragment is empty, no value is available or reading failed.</returns>
+    public bool TryPopulate<T>(JsonFragment json, T item) where T : class
+    {
+        serializerLock.Enter();
+        try
+        {
+            if (json.IsString) SetDataSourceUnlocked(json.JsonString);
+            else if (json.IsUtf8) SetDataSourceUnlocked(json.JsonUtf8);
+            else return false;
+            return TryPopulateLocked(ref item);
+        }
+        finally
+        {
+            serializerLock.Exit();
+        }
+    }
+
 }

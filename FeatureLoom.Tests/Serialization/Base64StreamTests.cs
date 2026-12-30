@@ -193,6 +193,209 @@ public class Base64StreamTests
         Assert.Equal(data, Decode(base64, bufferSize: 333, readChunkSize: 999, sourceChunkSize: 555));
     }
 
+    [Fact]
+    public void Encoder_StreamCapabilities_AndUnsupportedMembers()
+    {
+        using var testContext = TestHelper.PrepareTestContext();
+
+        using var encoder = new Base64EncodingStream(new MemoryStream());
+        Assert.False(encoder.CanRead);
+        Assert.False(encoder.CanSeek);
+        Assert.True(encoder.CanWrite);
+        Assert.Throws<NotSupportedException>(() => encoder.Length);
+        Assert.Throws<NotSupportedException>(() => encoder.Position);
+        Assert.Throws<NotSupportedException>(() => encoder.Position = 0);
+        Assert.Throws<NotSupportedException>(() => encoder.Read(new byte[4], 0, 4));
+        Assert.Throws<NotSupportedException>(() => encoder.Seek(0, SeekOrigin.Begin));
+        Assert.Throws<NotSupportedException>(() => encoder.SetLength(0));
+    }
+
+    [Fact]
+    public void Decoder_StreamCapabilities_AndUnsupportedMembers()
+    {
+        using var testContext = TestHelper.PrepareTestContext();
+
+        using var decoder = new Base64DecodingStream(new MemoryStream(Encoding.ASCII.GetBytes("TQ==")));
+        Assert.True(decoder.CanRead);
+        Assert.False(decoder.CanSeek);
+        Assert.False(decoder.CanWrite);
+        Assert.Throws<NotSupportedException>(() => decoder.Length);
+        Assert.Throws<NotSupportedException>(() => decoder.Position);
+        Assert.Throws<NotSupportedException>(() => decoder.Position = 0);
+        Assert.Throws<NotSupportedException>(() => decoder.Seek(0, SeekOrigin.Begin));
+        Assert.Throws<NotSupportedException>(() => decoder.SetLength(0));
+        decoder.Flush(); // no-op
+        Assert.Equal(77, decoder.ReadByte());
+        Assert.Equal(-1, decoder.ReadByte());
+        Assert.Equal(0, decoder.Read(new byte[4], 0, 4));
+    }
+
+    [Fact]
+    public void Constructors_RejectNullStreams()
+    {
+        using var testContext = TestHelper.PrepareTestContext();
+
+        Assert.Throws<ArgumentNullException>(() => new Base64EncodingStream(null));
+        Assert.Throws<ArgumentNullException>(() => new Base64DecodingStream(null));
+    }
+
+    [Fact]
+    public void BufferSizesBelowFour_AreClampedAndStillWork()
+    {
+        using var testContext = TestHelper.PrepareTestContext();
+
+        var data = CreateData(11);
+        Assert.Equal(Convert.ToBase64String(data), Encode(data, bufferSize: 0, writeChunkSize: 5));
+        Assert.Equal(data, Decode(Convert.ToBase64String(data), bufferSize: -1, readChunkSize: 3));
+    }
+
+    [Fact]
+    public void Encoder_PropagatesFlushAndDispose_OnlyWhenConfigured()
+    {
+        using var testContext = TestHelper.PrepareTestContext();
+
+        var silentTarget = new TrackingStream();
+        var silent = new Base64EncodingStream(silentTarget, propagateFlush: false, propagateDispose: false);
+        silent.Write(new byte[] { 77, 97, 110 }, 0, 3);
+        silent.Flush();
+        Assert.Equal("TWFu", Encoding.ASCII.GetString(silentTarget.ToArray()));
+        Assert.Equal(0, silentTarget.FlushCount);
+        silent.Dispose();
+        Assert.False(silentTarget.IsDisposed);
+
+        var propagatingTarget = new TrackingStream();
+        var propagating = new Base64EncodingStream(propagatingTarget, propagateFlush: true, propagateDispose: true);
+        propagating.Write(new byte[] { 77 }, 0, 1);
+        propagating.Flush();
+        Assert.Equal(1, propagatingTarget.FlushCount);
+        Assert.Equal(0, propagatingTarget.Length); // the pending byte is only written with the final block
+        propagating.Dispose();
+        Assert.True(propagatingTarget.IsDisposed);
+        Assert.Equal("TQ==", Encoding.ASCII.GetString(propagatingTarget.ToArray()));
+    }
+
+    [Fact]
+    public void Decoder_PropagatesDispose_OnlyWhenConfigured()
+    {
+        using var testContext = TestHelper.PrepareTestContext();
+
+        var keptSource = new TrackingStream();
+        new Base64DecodingStream(keptSource, propagateDispose: false).Dispose();
+        Assert.False(keptSource.IsDisposed);
+
+        var disposedSource = new TrackingStream();
+        new Base64DecodingStream(disposedSource).Dispose();
+        Assert.True(disposedSource.IsDisposed);
+    }
+
+    [Fact]
+    public void Encoder_WritesAfterFlushFinalBlock_StartANewBlock()
+    {
+        using var testContext = TestHelper.PrepareTestContext();
+
+        var output = new MemoryStream();
+        using (var encoder = new Base64EncodingStream(output, propagateDispose: false))
+        {
+            encoder.Write(new byte[] { 77 }, 0, 1);
+            encoder.FlushFinalBlock();
+            encoder.Write(new byte[] { 77 }, 0, 1);
+        }
+        string base64 = Encoding.ASCII.GetString(output.ToArray());
+        Assert.Equal("TQ==TQ==", base64);
+        // The decoder stops at the first padded quartet, so only the first block is read back.
+        Assert.Equal(new byte[] { 77 }, Decode(base64));
+    }
+
+    [Fact]
+    public void Encoder_WritesWithOffset_AndZeroCount()
+    {
+        using var testContext = TestHelper.PrepareTestContext();
+
+        var output = new MemoryStream();
+        using (var encoder = new Base64EncodingStream(output, propagateDispose: false))
+        {
+            encoder.Write(new byte[] { 0, 77, 97, 110, 0 }, 1, 3);
+            encoder.Write(new byte[] { 1, 2 }, 1, 0);
+        }
+        Assert.Equal("TWFu", Encoding.ASCII.GetString(output.ToArray()));
+    }
+
+    [Theory]
+    [InlineData("TQ=A")]
+    [InlineData("T===")]
+    [InlineData("====")]
+    [InlineData("T")]
+    [InlineData("TWFuT")]
+    [InlineData("T=")]
+    [InlineData("==")]
+    [InlineData("=QA")]
+    [InlineData("TQ\u00e4=")]
+    public void Decoder_ThrowsOnInvalidPaddingOrLength(string base64)
+    {
+        using var testContext = TestHelper.PrepareTestContext();
+
+        Assert.Throws<FormatException>(() => Decode(base64));
+        Assert.Throws<FormatException>(() => Decode(base64, bufferSize: 4, readChunkSize: 1, sourceChunkSize: 1));
+    }
+
+    [Fact]
+    public void Decoder_AcceptsSinglePaddingCharacterWithoutTheSecond()
+    {
+        using var testContext = TestHelper.PrepareTestContext();
+
+        Assert.Equal(new byte[] { 77 }, Decode("TQ="));
+        Assert.Equal(new byte[] { 77 }, Decode("TQ=", sourceChunkSize: 1));
+    }
+
+    [Fact]
+    public void Decoder_EmptyOrWhitespaceOnlyInput_ReturnsNoBytes()
+    {
+        using var testContext = TestHelper.PrepareTestContext();
+
+        Assert.Empty(Decode(""));
+        Assert.Empty(Decode(" \r\n\t "));
+    }
+
+    [Fact]
+    public void Decoder_ReadWithOffset_FillsTheRequestedRange()
+    {
+        using var testContext = TestHelper.PrepareTestContext();
+
+        using var decoder = new Base64DecodingStream(new MemoryStream(Encoding.ASCII.GetBytes("TWFu")));
+        var buffer = new byte[] { 1, 1, 1, 1, 1 };
+        Assert.Equal(3, decoder.Read(buffer, 1, 4));
+        Assert.Equal(new byte[] { 1, 77, 97, 110, 1 }, buffer);
+    }
+
+    [Fact]
+    public void Decoder_IgnoresDataAfterPadding_IndependentOfSourceChunking()
+    {
+        using var testContext = TestHelper.PrepareTestContext();
+
+        // Chunked: the padded quartet ends decoding before '!' is read.
+        Assert.Equal(new byte[] { 77 }, Decode("TQ==!", sourceChunkSize: 4));
+        // Single read: '!' arrives together with the quartet, but is behind the padding, too.
+        Assert.Equal(new byte[] { 77 }, Decode("TQ==!"));
+    }
+
+    private sealed class TrackingStream : MemoryStream
+    {
+        public int FlushCount { get; private set; }
+        public bool IsDisposed { get; private set; }
+
+        public override void Flush()
+        {
+            FlushCount++;
+            base.Flush();
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            IsDisposed = true;
+            base.Dispose(disposing);
+        }
+    }
+
     private sealed class ChunkedReadStream : MemoryStream
     {
         private readonly int chunkSize;

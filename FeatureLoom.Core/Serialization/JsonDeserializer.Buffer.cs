@@ -525,8 +525,8 @@ public sealed partial class JsonDeserializer
             {
                 int bytesToKeep = bufferFillLevel - bufferStartPos;
                 Array.Copy(buffer, bufferStartPos, newBuffer, 0, bytesToKeep);
-                // Keep the read position relative to the moved data (callers like TryEnsureBuffered
-                // compact in the middle of a token and must continue at the same byte).
+                // Keep the read position relative to the moved data, so callers continue at the same byte.
+                // Must not happen in the middle of a value: undo handles and recordings hold absolute positions.
                 bufferPos = (bufferPos - bufferStartPos).Clamp(0, bytesToKeep);
                 lastLfPos = lastLfPos >= bufferStartPos ? lastLfPos - bufferStartPos : -1;
                 lfScanPos = (lfScanPos - bufferStartPos).Clamp(0, bytesToKeep);
@@ -704,17 +704,23 @@ public sealed partial class JsonDeserializer
             return count;
         }
 
+        /// <summary>
+        /// Tries to read from the stream until at least <paramref name="minBytes"/> unread bytes are buffered.
+        /// Returns false if that is not possible, either because the data ends or because the buffer is completely filled.
+        /// </summary>
+        /// <remarks>
+        /// Never compacts the buffer: it is called in the middle of a value, where undo handles and recordings hold
+        /// absolute buffer positions. A token that really crosses the end of a full buffer is handled by the
+        /// <see cref="BufferExceededException"/> retry: callers that scan the buffered bytes directly (e.g. the number
+        /// fast paths) must advance past the token with <see cref="TryNextByte"/>, which throws if the following byte
+        /// lies beyond a full buffer.
+        /// </remarks>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public bool TryEnsureBuffered(int minBytes)
         {
             while (GetAvailableBufferedCount() < minBytes)
             {
-                if (bufferFillLevel == buffer.Length)
-                {
-                    // compact, keep unread bytes
-                    ResetBuffer(true, false);
-                }
-
+                if (bufferFillLevel == buffer.Length) return false;
                 if (!TryReadFromStream()) return GetAvailableBufferedCount() >= minBytes;
             }
 
@@ -722,17 +728,31 @@ public sealed partial class JsonDeserializer
         }
     }
 
+    /// <summary>
+    /// Thrown internally when a value does not fit into the current read buffer while reading from a stream.
+    /// The deserializer catches it, enlarges or compacts the buffer and retries reading the value.
+    /// </summary>
+    /// <remarks>Custom readers must not swallow this exception (e.g. via a catch-all), otherwise the retry cannot happen.</remarks>
     public class BufferExceededException : Exception
     {
 
     }
 
+    /// <summary>
+    /// Remembers the read position at creation and allows to return to it, e.g. to try reading a value
+    /// and roll back on failure. Created via <see cref="ExtensionApi.CreateUndoReadHandle(bool)"/>;
+    /// on <see cref="Dispose"/> the position is restored if undo is (still) enabled.
+    /// </summary>
+    /// <remarks>Only valid within the current read operation; use it in a <c>using</c> block.</remarks>
     public struct UndoReadHandle : IDisposable
     {
         readonly private Buffer buffer;
         readonly private int startBufferPos;
         private bool undoReading;
 
+        /// <summary>Sets whether the read position is restored on <see cref="Dispose"/>.</summary>
+        /// <param name="undo">True to restore the start position on dispose, false to keep the current position.</param>
+        /// <returns>The assigned value.</returns>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public bool SetUndoReading(bool undo) => this.undoReading = undo;
 
@@ -743,9 +763,12 @@ public sealed partial class JsonDeserializer
             startBufferPos = buffer.BufferPos;
         }
 
+        /// <summary>Gets the UTF-8 bytes read since the handle was created.</summary>
+        /// <remarks>The segment refers to the internal buffer and is only valid until the buffer is read further or reset; copy it if it must be kept.</remarks>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public ByteSegment GetReadBytes() => new ByteSegment(buffer.InternalBuffer, startBufferPos, buffer.BufferPos - startBufferPos + (buffer.BufferReadTillEnd ? 1 : 0));
 
+        /// <summary>Restores the start position if undo is enabled (see <see cref="SetUndoReading(bool)"/>).</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void Dispose()
         {
@@ -755,6 +778,7 @@ public sealed partial class JsonDeserializer
             }
         }
 
+        /// <summary>Immediately restores the read position to where the handle was created, regardless of the undo flag.</summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void UndoNow()
         {

@@ -215,7 +215,8 @@ namespace FeatureLoom.Logging
             {
                 logger.Post(new LogMessage(Loglevel.INFO, "message exceeding the tiny size limit"));
 
-                await WaitUntil(() => ArchiveEntryNames(archivePath).Length == 1 && !ArchiveEntryNames(archivePath)[0].StartsWith("2000"));
+                // The log file is deleted only after the archive was written and pruned, so wait for both.
+                await WaitUntil(() => ArchiveEntryNames(archivePath).Length == 1 && !ArchiveEntryNames(archivePath)[0].StartsWith("2000") && !File.Exists(logPath));
                 var entryName = Assert.Single(ArchiveEntryNames(archivePath));
                 Assert.DoesNotContain("2000-01-01", entryName);
                 Assert.False(File.Exists(logPath));

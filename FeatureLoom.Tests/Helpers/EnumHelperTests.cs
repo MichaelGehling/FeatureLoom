@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Text;
+using FeatureLoom.Extensions;
 using FeatureLoom.Helpers;
 using Xunit;
 
@@ -181,5 +182,235 @@ public class EnumHelperTests
         Assert.Equal(-5, EnumHelper.ToInt(SByteEnum.A));
         Assert.True(EnumHelper.TryFromInt(5, out SByteEnum value));
         Assert.Equal(SByteEnum.B, value);
+    }
+
+    enum LongEnum : long { Min = long.MinValue, Zero = 0, Max = long.MaxValue }
+    enum UIntEnum : uint { A = 1, Max = uint.MaxValue }
+    enum ULongEnum : ulong { A = 1, Max = ulong.MaxValue }
+    [Flags] enum ULongFlags : ulong { None = 0, Low = 1, High = 1UL << 63 }
+    [Flags] enum SByteFlags : sbyte { None = 0, A = 1, Neg = sbyte.MinValue }
+    [Flags] enum TenFlags { F0 = 1, F1 = 2, F2 = 4, F3 = 8, F4 = 16, F5 = 32, F6 = 64, F7 = 128, F8 = 256, F9 = 512 }
+
+    [Fact]
+    public void WideEnums_NamesAndLookupsAreSupported()
+    {
+        Assert.Equal("Min", EnumHelper.ToName(LongEnum.Min));
+        Assert.Equal("Max", EnumHelper.ToName(UIntEnum.Max));
+        Assert.Equal("Max"u8.ToArray(), EnumHelper.ToUtf8Name(ULongEnum.Max));
+        Assert.Same(EnumHelper.ToUtf8Name(ULongEnum.Max), EnumHelper.ToUtf8Name(ULongEnum.Max));
+        Assert.Equal("5", EnumHelper.ToName((LongEnum)5));
+
+        Assert.True(EnumHelper.TryFromUtf8Name(new ArraySegment<byte>("Max"u8.ToArray()), out ULongEnum ulongMax));
+        Assert.Equal(ULongEnum.Max, ulongMax);
+        Assert.True(EnumHelper.TryFromInt(1, out UIntEnum uintA));
+        Assert.Equal(UIntEnum.A, uintA);
+        Assert.True(EnumHelper.TryFromInt(0, out LongEnum zero));
+        Assert.Equal(LongEnum.Zero, zero);
+        Assert.False(EnumHelper.TryFromInt(5, out LongEnum _));
+    }
+
+    [Fact]
+    public void ToInt_WideEnum_StillThrows()
+    {
+        Assert.Throws<NotSupportedException>(() => EnumHelper.ToInt(UIntEnum.A));
+        Assert.Throws<NotSupportedException>(() => EnumHelper.ToInt(LongEnum.Zero));
+    }
+
+    [Fact]
+    public void UnderlyingTypeInfo_IsReported()
+    {
+        Assert.Equal(TypeCode.Byte, EnumHelper<ByteEnum>.UnderlyingTypeCode);
+        Assert.Equal(TypeCode.UInt64, EnumHelper<ULongEnum>.UnderlyingTypeCode);
+        Assert.True(EnumHelper<UShortEnum>.IsIntCompatible);
+        Assert.False(EnumHelper<UIntEnum>.IsIntCompatible);
+        Assert.False(EnumHelper<LongEnum>.IsIntCompatible);
+    }
+
+    [Fact]
+    public void ToLongAndToUlong_ReturnUnderlyingValues()
+    {
+        Assert.Equal(-1L, EnumHelper.ToLong(ShortEnum.A));
+        Assert.Equal(60000L, EnumHelper.ToLong(UShortEnum.B));
+        Assert.Equal(uint.MaxValue, EnumHelper.ToLong(UIntEnum.Max));
+        Assert.Equal(long.MinValue, EnumHelper.ToLong(LongEnum.Min));
+        Assert.Equal(ulong.MaxValue, EnumHelper.ToUlong(ULongEnum.Max));
+        Assert.Equal(-1L, EnumHelper.ToLong(ULongEnum.Max)); // wraps, documented
+        Assert.Equal(ulong.MaxValue, EnumHelper.ToUlong(ShortEnum.A)); // two's complement, documented
+        Assert.Equal(200UL, EnumHelper.ToUlong((ByteEnum)200));
+    }
+
+    [Theory]
+    [InlineData(200L, true)]
+    [InlineData(255L, true)]
+    [InlineData(256L, false)]
+    [InlineData(-1L, false)]
+    public void TryFromNumber_Byte_AcceptsUndefinedValuesInRange(long number, bool expected)
+    {
+        Assert.Equal(expected, EnumHelper.TryFromNumber(number, out ByteEnum value));
+        if (expected) Assert.Equal(number, (long)value);
+    }
+
+    [Fact]
+    public void TryFromNumber_ChecksTheUnderlyingRange()
+    {
+        Assert.True(EnumHelper.TryFromNumber(-128L, out SByteEnum sb));
+        Assert.Equal((SByteEnum)(-128), sb);
+        Assert.False(EnumHelper.TryFromNumber(128L, out SByteEnum _));
+        Assert.False(EnumHelper.TryFromNumber(-32769L, out ShortEnum _));
+        Assert.False(EnumHelper.TryFromNumber(65536L, out UShortEnum _));
+        Assert.True(EnumHelper.TryFromNumber(42L, out SequentialIntEnum i));
+        Assert.Equal((SequentialIntEnum)42, i);
+        Assert.False(EnumHelper.TryFromNumber((long)int.MaxValue + 1, out SequentialIntEnum _));
+
+        Assert.True(EnumHelper.TryFromNumber((long)uint.MaxValue, out UIntEnum ui));
+        Assert.Equal(UIntEnum.Max, ui);
+        Assert.False(EnumHelper.TryFromNumber((long)uint.MaxValue + 1, out UIntEnum _));
+        Assert.False(EnumHelper.TryFromNumber(-1L, out UIntEnum _));
+
+        Assert.True(EnumHelper.TryFromNumber(long.MinValue, out LongEnum l));
+        Assert.Equal(LongEnum.Min, l);
+        Assert.False(EnumHelper.TryFromNumber(ulong.MaxValue, out LongEnum _));
+        Assert.True(EnumHelper.TryFromNumber((ulong)long.MaxValue, out LongEnum lmax));
+        Assert.Equal(LongEnum.Max, lmax);
+
+        Assert.True(EnumHelper.TryFromNumber(ulong.MaxValue, out ULongEnum ul));
+        Assert.Equal(ULongEnum.Max, ul);
+        Assert.False(EnumHelper.TryFromNumber(-1L, out ULongEnum _));
+        Assert.True(EnumHelper.TryFromNumber(5UL, out SequentialIntEnum fromUlong));
+        Assert.Equal((SequentialIntEnum)5, fromUlong);
+        Assert.False(EnumHelper.TryFromNumber(ulong.MaxValue, out SequentialIntEnum _));
+    }
+
+    [Fact]
+    public void IsDefined_DistinguishesNamedValues()
+    {
+        Assert.True(EnumHelper.IsDefined(OffsetIntEnum.Y));
+        Assert.False(EnumHelper.IsDefined((OffsetIntEnum)42));
+        Assert.True(EnumHelper.IsDefined(SparseEnum.C));
+        Assert.False(EnumHelper.IsDefined((SparseEnum)7));
+        Assert.True(EnumHelper.IsDefined(FlagEnum.AB));
+        Assert.False(EnumHelper.IsDefined(FlagEnum.A | FlagEnum.C));
+        Assert.True(EnumHelper.IsDefined(ULongEnum.Max));
+        Assert.False(EnumHelper.IsDefined((EmptyEnum)0));
+    }
+
+    [Fact]
+    public void IsFlags_ReflectsFlagsAttribute()
+    {
+        Assert.True(EnumHelper<FlagEnum>.IsFlags);
+        Assert.True(EnumHelper<ULongFlags>.IsFlags);
+        Assert.False(EnumHelper<SequentialIntEnum>.IsFlags);
+    }
+
+    [Fact]
+    public void HasAllFlags_UsesEnumHasFlagSemantics()
+    {
+        Assert.True(EnumHelper.HasAllFlags(FlagEnum.AB, FlagEnum.A));
+        Assert.True(EnumHelper.HasAllFlags(FlagEnum.AB | FlagEnum.C, FlagEnum.AB));
+        Assert.False(EnumHelper.HasAllFlags(FlagEnum.A, FlagEnum.AB));
+        Assert.True(EnumHelper.HasAllFlags(FlagEnum.A, FlagEnum.None));
+        Assert.True(EnumHelper.HasAllFlags(ULongFlags.High | ULongFlags.Low, ULongFlags.High));
+        Assert.False(EnumHelper.HasAllFlags(ULongFlags.Low, ULongFlags.High));
+        Assert.True(EnumHelper.HasAllFlags(SByteFlags.Neg | SByteFlags.A, SByteFlags.Neg));
+
+        // IsFlagSet keeps its "any common bit" semantics.
+        Assert.True(EnumHelper.IsFlagSet(FlagEnum.A, FlagEnum.AB));
+        Assert.False(EnumHelper.IsFlagSet(FlagEnum.A, FlagEnum.None));
+        Assert.True(EnumHelper.IsFlagSet(ULongFlags.High, ULongFlags.High));
+    }
+
+    [Fact]
+    public void WithFlagsAndWithoutFlags_CombineAndRemoveBits()
+    {
+        Assert.Equal(FlagEnum.A | FlagEnum.C, EnumHelper.WithFlags(FlagEnum.A, FlagEnum.C));
+        Assert.Equal(FlagEnum.B, EnumHelper.WithoutFlags(FlagEnum.AB, FlagEnum.A));
+        Assert.Equal(FlagEnum.A, EnumHelper.WithoutFlags(FlagEnum.A, FlagEnum.C));
+        Assert.Equal(ULongFlags.High | ULongFlags.Low, EnumHelper.WithFlags(ULongFlags.Low, ULongFlags.High));
+        Assert.Equal(ULongFlags.Low, EnumHelper.WithoutFlags(ULongFlags.High | ULongFlags.Low, ULongFlags.High));
+        Assert.Equal(SByteFlags.A, EnumHelper.WithoutFlags(SByteFlags.Neg | SByteFlags.A, SByteFlags.Neg));
+        Assert.Equal(SByteFlags.Neg | SByteFlags.A, EnumHelper.WithFlags(SByteFlags.A, SByteFlags.Neg));
+    }
+
+    [Fact]
+    public void FlagCombinationNames_AreCachedAndMatchEnumToString()
+    {
+        var value = FlagEnum.A | FlagEnum.C;
+        Assert.Same(EnumHelper.ToName(value), EnumHelper.ToName(value));
+        Assert.Same(EnumHelper.ToUtf8Name(value), EnumHelper.ToUtf8Name(value));
+        Assert.Equal("A, C", EnumHelper.ToName(value));
+        Assert.Equal("Low, High", EnumHelper.ToName(ULongFlags.Low | ULongFlags.High));
+        Assert.Equal("A, Neg", EnumHelper.ToName(SByteFlags.A | SByteFlags.Neg));
+    }
+
+    [Fact]
+    public void FlagCombinationNames_AreCorrectBeyondTheCacheLimit()
+    {
+        // 1024 combinations exceed the bounded name cache; names must stay correct either way.
+        for (int i = 0; i < 1024; i++)
+        {
+            var value = (TenFlags)i;
+            string expected = value.ToString();
+            Assert.Equal(expected, EnumHelper.ToName(value));
+            Assert.Equal(Encoding.UTF8.GetBytes(expected), EnumHelper.ToUtf8Name(value));
+        }
+    }
+
+    [Theory]
+    [InlineData("A, C")]
+    [InlineData("A,C")]
+    [InlineData("C, A")]
+    [InlineData(" A ,  C ")]
+    [InlineData("A, C, A")]
+    public void TryFromUtf8Name_ParsesFlagLists(string text)
+    {
+        Assert.True(EnumHelper.TryFromUtf8Name(new ArraySegment<byte>(Encoding.UTF8.GetBytes(text)), out FlagEnum value));
+        Assert.Equal(FlagEnum.A | FlagEnum.C, value);
+    }
+
+    [Theory]
+    [InlineData("A, X")]
+    [InlineData("A,")]
+    [InlineData(",A")]
+    [InlineData("A, , C")]
+    [InlineData("a, C")]
+    [InlineData("A, 4")]
+    [InlineData(" ")]
+    public void TryFromUtf8Name_InvalidFlagLists_ReturnFalse(string text)
+    {
+        Assert.False(EnumHelper.TryFromUtf8Name(new ArraySegment<byte>(Encoding.UTF8.GetBytes(text)), out FlagEnum _));
+    }
+
+    [Fact]
+    public void TryFromUtf8Name_FlagListsRoundTripAllCombinations()
+    {
+        for (int i = 0; i < 1024; i++)
+        {
+            var value = (TenFlags)i;
+            if (value == 0) continue; // "0" is a number, not a name
+            Assert.True(EnumHelper.TryFromUtf8Name(new ArraySegment<byte>(EnumHelper.ToUtf8Name(value)), out TenFlags parsed));
+            Assert.Equal(value, parsed);
+        }
+        Assert.True(EnumHelper.TryFromUtf8Name(new ArraySegment<byte>("Low, High"u8.ToArray()), out ULongFlags wide));
+        Assert.Equal(ULongFlags.Low | ULongFlags.High, wide);
+        Assert.True(EnumHelper.TryFromUtf8Name(new ArraySegment<byte>("xxA, Negyy"u8.ToArray(), 2, 6), out SByteFlags sb));
+        Assert.Equal(SByteFlags.A | SByteFlags.Neg, sb);
+    }
+
+    [Fact]
+    public void TryFromUtf8Name_ListOnNonFlagsEnum_MatchesEnumTryParse()
+    {
+        Assert.True(Enum.TryParse("B, C", out SequentialIntEnum expected));
+        Assert.True(EnumHelper.TryFromUtf8Name(new ArraySegment<byte>("B, C"u8.ToArray()), out SequentialIntEnum value));
+        Assert.Equal(expected, value);
+    }
+
+    [Fact]
+    public void Extensions_ForwardFlagOperations()
+    {
+        Assert.True((FlagEnum.AB | FlagEnum.C).HasAllFlags(FlagEnum.AB));
+        Assert.Equal(FlagEnum.AB, FlagEnum.A.WithFlags(FlagEnum.B));
+        Assert.Equal(FlagEnum.A, FlagEnum.AB.WithoutFlags(FlagEnum.B));
+        Assert.Equal(long.MinValue, LongEnum.Min.ToLong());
+        Assert.Equal(ulong.MaxValue, ULongEnum.Max.ToUlong());
     }
 }

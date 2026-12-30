@@ -50,7 +50,7 @@ public sealed partial class JsonDeserializer
                 localSettings = settings;
             }
             var valueReader = deserializer.GetCachedTypeReader(typeof(TValue), localSettings);
-            ByteSegment preparedName = new ByteSegment(name.ToByteArray(), true);
+            ByteSegment preparedName = new ByteSegment(JsonNameEscaping.EscapedUtf8(name), true);
             fieldReaders.Add((preparedName, item => setValue(item, valueReader.ReadFieldValue<TValue>(preparedName))));
             return this;
         }

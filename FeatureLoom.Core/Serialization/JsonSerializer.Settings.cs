@@ -14,6 +14,11 @@ namespace FeatureLoom.Serialization
 
     public sealed partial class JsonSerializer
     {
+        /// <summary>
+        /// Configuration of a <see cref="JsonSerializer"/>: global options, type and member configuration and custom writers.
+        /// The settings are compiled when the serializer is created, so later changes do not affect existing serializers.
+        /// </summary>
+        /// <remarks>A plain mutable object; do not modify it concurrently.</remarks>
         public class Settings
         {
             /// <summary>
@@ -841,13 +846,21 @@ namespace FeatureLoom.Serialization
             /// </summary>
             public void OverrideMemberNames(Func<string, string> nameTransform) => memberNameTransform = nameTransform;
 
+            /// <summary>Sets the data selection for this subtree, like <see cref="BaseTypeWriteSettings.SetDataSelection(DataSelection)"/>. Settings of a nested type override it.</summary>
             public void SetDataSelection(DataSelection value) => dataSelection = value;
+            /// <summary>Sets the type info handling for this subtree, like <see cref="BaseTypeWriteSettings.SetTypeInfoHandling(TypeInfoHandling)"/>. Settings of a nested type override it.</summary>
             public void SetTypeInfoHandling(TypeInfoHandling value) => typeInfoHandling = value;
+            /// <summary>Sets the type info format for this subtree, like <see cref="BaseTypeWriteSettings.SetTypeInfoFormat(TypeInfoFormat)"/>. Settings of a nested type override it.</summary>
             public void SetTypeInfoFormat(TypeInfoFormat value) => typeInfoFormat = value;
+            /// <summary>Sets the array payload field name ("$value"/"$values") for this subtree, like <see cref="BaseTypeWriteSettings.SetArrayValueFieldName(ValueFieldName)"/>. Settings of a nested type override it.</summary>
             public void SetArrayValueFieldName(ValueFieldName value) => arrayValueFieldName = value;
+            /// <summary>Sets whether enums in this subtree are written by name, like <see cref="BaseTypeWriteSettings.SetEnumAsString(bool)"/>. Settings of a nested type override it.</summary>
             public void SetEnumAsString(bool value) => enumAsString = value;
+            /// <summary>Sets whether byte arrays in this subtree are written as base64 string, like <see cref="BaseTypeWriteSettings.SetWriteByteArrayAsBase64String(bool)"/>. Settings of a nested type override it.</summary>
             public void SetWriteByteArrayAsBase64String(bool value) => writeByteArrayAsBase64String = value;
+            /// <summary>Sets whether plain enumerables in this subtree are written as arrays, like <see cref="BaseTypeWriteSettings.SetTreatEnumerablesAsCollections(bool)"/>. Settings of a nested type override it.</summary>
             public void SetTreatEnumerablesAsCollections(bool value) => treatEnumerablesAsCollections = value;
+            /// <summary>Sets the dictionary shape for this subtree, like <see cref="BaseTypeWriteSettings.SetDictionaryShape(DictionaryShape)"/>. Settings of a nested type override it.</summary>
             public void SetDictionaryShape(DictionaryShape value) => dictionaryShape = value;
 
             internal RecursiveWriteSettings MergeOnto(RecursiveWriteSettings outer)

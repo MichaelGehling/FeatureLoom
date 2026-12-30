@@ -13,8 +13,22 @@ using System.Xml.Serialization;
 
 namespace FeatureLoom.Serialization;
 
+/// <summary>
+/// Helper methods for XML serialization (based on <see cref="XmlSerializer"/>), XPath extraction and schema handling.
+/// </summary>
+/// <remarks>
+/// Thin convenience layer over the BCL XML APIs, extended on demand.
+/// The <c>Try*</c> methods catch all exceptions (unless noted otherwise) and return false instead.
+/// </remarks>
 public static class XmlHelper
 {
+    /// <summary>
+    /// Parses an XML string and returns its document element.
+    /// </summary>
+    /// <param name="xml">The XML text.</param>
+    /// <param name="xmlDoc">The document to load the XML into; a new one is created if null.</param>
+    /// <returns>The document element of the loaded XML.</returns>
+    /// <exception cref="XmlException">The XML is invalid.</exception>
     public static XmlElement ToXmlElement(string xml, XmlDocument xmlDoc = null)
     {
         if (xmlDoc == null) xmlDoc = new XmlDocument();
@@ -22,13 +36,20 @@ public static class XmlHelper
         return xmlDoc.DocumentElement;
     }
 
+    /// <summary>
+    /// Tries to deserialize an object of type <typeparamref name="T"/> from an XML stream using <see cref="XmlSerializer"/>.
+    /// </summary>
+    /// <param name="stream">The stream with the XML data. It is left open; the caller keeps ownership.</param>
+    /// <param name="xmlObject">The deserialized object, or default on failure.</param>
+    /// <param name="encoding">The text encoding of the stream; UTF-8 if null.</param>
+    /// <returns>True on success, false if any exception occurred.</returns>
     public static bool TryDeserializeXml<T>(Stream stream, out T xmlObject, Encoding encoding = null)
     {
         try
         {
             encoding ??= Encoding.UTF8;
             XmlSerializer serializer = new XmlSerializer(typeof(T));
-            using (StreamReader streamReader = new StreamReader(stream, encoding))
+            using (StreamReader streamReader = new StreamReader(stream, encoding, true, 1024, leaveOpen: true))
             using (XmlReader reader = XmlReader.Create(streamReader))
             {
                 xmlObject = (T)serializer.Deserialize(reader);
@@ -43,6 +64,12 @@ public static class XmlHelper
         }
     }
 
+    /// <summary>
+    /// Tries to deserialize an object of type <typeparamref name="T"/> from an XML string using <see cref="XmlSerializer"/>.
+    /// </summary>
+    /// <param name="xmlString">The XML text.</param>
+    /// <param name="xmlObject">The deserialized object, or default on failure.</param>
+    /// <returns>True on success, false if any exception occurred.</returns>
     public static bool TryDeserializeXml<T>(string xmlString, out T xmlObject)
     {
         try
@@ -63,6 +90,13 @@ public static class XmlHelper
         }
     }
 
+    /// <summary>
+    /// Tries to select the first node matching an XPath expression in an XML string and returns its outer XML.
+    /// </summary>
+    /// <param name="xmlString">The XML text.</param>
+    /// <param name="xPath">The XPath expression.</param>
+    /// <param name="xmlNode">The outer XML of the selected node, or null on failure.</param>
+    /// <returns>True if a node was found, false if none matched or any exception occurred.</returns>
     public static bool TryExtractXmlNode(string xmlString, string xPath, out string xmlNode)
     {               
         if (TryExtractXmlNode(xmlString, xPath, out XmlNode node))
@@ -75,6 +109,13 @@ public static class XmlHelper
         return false;
     }
 
+    /// <summary>
+    /// Tries to select the first node matching an XPath expression in an XML string.
+    /// </summary>
+    /// <param name="xmlString">The XML text.</param>
+    /// <param name="xPath">The XPath expression.</param>
+    /// <param name="xmlNode">The selected node, or null on failure.</param>
+    /// <returns>True if a node was found, false if none matched or any exception occurred.</returns>
     public static bool TryExtractXmlNode(string xmlString, string xPath, out XmlNode xmlNode)
     {
         try
@@ -91,6 +132,14 @@ public static class XmlHelper
         }
     }
 
+    /// <summary>
+    /// Tries to read an attribute of the node and convert its value to <typeparamref name="T"/>.
+    /// </summary>
+    /// <param name="node">The node holding the attribute; must not be null.</param>
+    /// <param name="attributeName">The name of the attribute.</param>
+    /// <param name="attributeValue">The converted value, or default on failure.</param>
+    /// <returns>True if the attribute exists and its value could be converted, otherwise false.</returns>
+    /// <remarks>Unlike the other <c>Try*</c> methods, this one does not catch exceptions.</remarks>
     public static bool TryGetAttribute<T>(this XmlNode node, string attributeName, out T attributeValue)
     {
         if (node.Attributes != null)
@@ -105,6 +154,13 @@ public static class XmlHelper
         return false;
     }
 
+    /// <summary>
+    /// Tries to select all nodes matching an XPath expression relative to the node.
+    /// </summary>
+    /// <param name="node">The context node.</param>
+    /// <param name="xPath">The XPath expression.</param>
+    /// <param name="elements">The matching nodes; null if an exception occurred.</param>
+    /// <returns>True if at least one node matched, false if none matched or any exception occurred.</returns>
     public static bool TryGetElements(this XmlNode node, string xPath, out XmlNodeList elements)
     {
         try
@@ -119,6 +175,13 @@ public static class XmlHelper
         }
     }
 
+    /// <summary>
+    /// Tries to select the first node matching an XPath expression relative to the node.
+    /// </summary>
+    /// <param name="node">The context node.</param>
+    /// <param name="xPath">The XPath expression.</param>
+    /// <param name="element">The selected node, or null on failure.</param>
+    /// <returns>True if a node was found, false if none matched or any exception occurred.</returns>
     public static bool TryGetElement(this XmlNode node, string xPath, out XmlNode element)
     {
         try
@@ -133,6 +196,14 @@ public static class XmlHelper
         }
     }
 
+    /// <summary>
+    /// Tries to select the first node matching an XPath expression in an XML string and deserialize it
+    /// as <typeparamref name="T"/> using <see cref="XmlSerializer"/>.
+    /// </summary>
+    /// <param name="xmlString">The XML text.</param>
+    /// <param name="xPath">The XPath expression selecting the node to deserialize.</param>
+    /// <param name="xmlObject">The deserialized object, or default on failure.</param>
+    /// <returns>True on success, false if no node matched or any exception occurred.</returns>
     public static bool TryDeserializeXmlElement<T>(string xmlString, string xPath, out T xmlObject)
     {
         try
@@ -157,6 +228,12 @@ public static class XmlHelper
         }
     }
 
+    /// <summary>
+    /// Tries to serialize an object with <see cref="XmlSerializer"/> into a new <see cref="XmlDocument"/>.
+    /// </summary>
+    /// <param name="obj">The object to serialize.</param>
+    /// <param name="xmlElement">The document element of the created document, or null on failure.</param>
+    /// <returns>True on success, false if any exception occurred.</returns>
     public static bool TrySerializeToXmlElement<T>(T obj, out XmlElement xmlElement)
     {
         try
@@ -179,6 +256,13 @@ public static class XmlHelper
         }
     }
 
+    /// <summary>
+    /// Tries to serialize an object with <see cref="XmlSerializer"/> into an indented XML string (two spaces).
+    /// </summary>
+    /// <param name="obj">The object to serialize.</param>
+    /// <param name="xmlString">The resulting XML, or null on failure.</param>
+    /// <param name="omitXmlDeclaration">If true, the XML declaration is omitted.</param>
+    /// <returns>True on success, false if any exception occurred.</returns>
     public static bool TrySerializeToXmlString<T>(T obj, out string xmlString, bool omitXmlDeclaration = false)
     {
         try
@@ -212,6 +296,15 @@ public static class XmlHelper
         }
     }
 
+    /// <summary>
+    /// Tries to create an XML schema for a type as <see cref="XmlSerializer"/> would serialize it.
+    /// Complex types with an <see cref="XmlTextAttribute"/> member are patched to simple content
+    /// including their <see cref="XmlAttributeAttribute"/> members.
+    /// </summary>
+    /// <param name="rootType">The root type of the schema.</param>
+    /// <param name="schema">The primary exported schema, or null on failure.</param>
+    /// <param name="xsd">The schema as XSD text, or null on failure.</param>
+    /// <returns>True on success, false if no schema was exported or any exception occurred.</returns>
     public static bool TryCreateXmlSchema(Type rootType, out XmlSchema schema, out string xsd)
     {
         schema = null;
@@ -233,6 +326,7 @@ public static class XmlHelper
             var allTypes = new HashSet<Type>();
             void Collect(Type t)
             {
+                if (t != null) t = Nullable.GetUnderlyingType(t) ?? t;
                 if (t == null || t == typeof(string) || t.IsPrimitive)
                     return;
                 if (!allTypes.Add(t))
@@ -282,15 +376,17 @@ public static class XmlHelper
             }
             Collect(rootType);
 
-            // map XML typeName -> CLR type
-            var nameMap = allTypes.ToDictionary(
-                t => {
-                    var xt = t.GetCustomAttribute<XmlTypeAttribute>();
-                    return !string.IsNullOrEmpty(xt?.TypeName)
-                         ? xt.TypeName
-                         : t.Name;
-                },
-                t => t);
+            // map XML typeName -> CLR type; ambiguous names (e.g. equally named types of different namespaces) are not patched
+            var nameMap = new Dictionary<string, Type>();
+            var ambiguousNames = new HashSet<string>();
+            foreach (var t in allTypes)
+            {
+                var xt = t.GetCustomAttribute<XmlTypeAttribute>();
+                string name = !string.IsNullOrEmpty(xt?.TypeName) ? xt.TypeName : t.Name;
+                if (nameMap.ContainsKey(name)) ambiguousNames.Add(name);
+                else nameMap[name] = t;
+            }
+            foreach (var name in ambiguousNames) nameMap.Remove(name);
 
             // Patch each complexType for [XmlText] or [XmlAttribute] on props + fields
             foreach (XmlSchemaComplexType ct in schema.Items.OfType<XmlSchemaComplexType>())
@@ -362,6 +458,7 @@ public static class XmlHelper
     private static XmlQualifiedName GetXsdTypeName(Type clrType)
     {
         var ns = XmlSchema.Namespace;  // "http://www.w3.org/2001/XMLSchema"
+        clrType = Nullable.GetUnderlyingType(clrType) ?? clrType;
         if (clrType == typeof(string)) return new XmlQualifiedName("string", ns);
         if (clrType == typeof(int)) return new XmlQualifiedName("int", ns);
         if (clrType == typeof(bool)) return new XmlQualifiedName("boolean", ns);
@@ -370,13 +467,27 @@ public static class XmlHelper
         if (clrType == typeof(float)) return new XmlQualifiedName("float", ns);
         if (clrType == typeof(long)) return new XmlQualifiedName("long", ns);
         if (clrType == typeof(short)) return new XmlQualifiedName("short", ns);
-        if (clrType == typeof(byte)) return new XmlQualifiedName("byte", ns);
+        if (clrType == typeof(sbyte)) return new XmlQualifiedName("byte", ns);
+        if (clrType == typeof(byte)) return new XmlQualifiedName("unsignedByte", ns);
+        if (clrType == typeof(ushort)) return new XmlQualifiedName("unsignedShort", ns);
+        if (clrType == typeof(uint)) return new XmlQualifiedName("unsignedInt", ns);
+        if (clrType == typeof(ulong)) return new XmlQualifiedName("unsignedLong", ns);
         if (clrType == typeof(DateTime)) return new XmlQualifiedName("dateTime", ns);
 
         // fallback
         return new XmlQualifiedName("string", ns);
     }
 
+    /// <summary>
+    /// Validates an XML string against a schema.
+    /// </summary>
+    /// <param name="xmlString">The XML text to validate.</param>
+    /// <param name="schema">The schema to validate against.</param>
+    /// <param name="errors">The validation and parsing error messages; empty if valid.</param>
+    /// <returns>True if the XML is valid, otherwise false.</returns>
+    /// <remarks>
+    /// <see cref="XmlException"/>s while parsing are reported as errors; other exceptions (e.g. from adding the schema) are not caught.
+    /// </remarks>
     public static bool ValidateXml(this string xmlString, XmlSchema schema, out string[] errors)
     {
         List<string> errorList = new List<string>();

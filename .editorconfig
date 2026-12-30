@@ -40,3 +40,6 @@ dotnet_diagnostic.CS1591.severity = warning
 
 [FeatureLoom.Core/MessageFlow/**.cs]
 dotnet_diagnostic.CS1591.severity = warning
+
+[FeatureLoom.Core/Serialization/**.cs]
+dotnet_diagnostic.CS1591.severity = warning

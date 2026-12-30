@@ -109,5 +109,14 @@ namespace FeatureLoom.Serialization
             Assert.Equal(0, defaultFragment.GetHashCode());
             Assert.Equal(0, nullStringFragment.GetHashCode());
         }
+
+        [Fact]
+        public void ToString_ReturnsTheJsonText()
+        {
+            const string json = "{\"text\":\"\u00e4\u20ac\"}";
+            Assert.Equal(json, new JsonFragment(json).ToString());
+            Assert.Equal(json, new JsonFragment(Encoding.UTF8.GetBytes(json)).ToString());
+            Assert.Equal(string.Empty, default(JsonFragment).ToString());
+        }
     }
 }

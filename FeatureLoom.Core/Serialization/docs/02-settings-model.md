@@ -39,11 +39,12 @@ An option is resolved from the most specific layer that sets it:
 
 | Priority | Layer | Example |
 |---|---|---|
-| 1 (highest) | context-local override (member/element/key, recursive settings) | `ConfigureMember(x => x.Notes, …)` |
+| 1 (highest) | context-local override (member/element/key settings) | `ConfigureMember<string>(nameof(Order.Notes), …)` |
 | 2 | constructed type | `ConfigureType<List<Order>>(…)` |
 | 3 | generic type definition | `ConfigureGenericType(typeof(List<>), …)` |
 | 4 | type-owned configuration (opt-in) | `[JsonTypeConfiguration]` method |
-| 5 (lowest) | global settings | `s.dataSelection = …` |
+| 5 | recursive settings of an enclosing scope (and of the type itself) | `ConfigureRecursively(r => …)` |
+| 6 (lowest) | global settings | `s.dataSelection = …` |
 
 Layers are merged **per option**: a member override that only changes the name keeps all other
 options of its type. Details and examples: [03 Type configuration](03-type-configuration.md).

@@ -1,5 +1,6 @@
 using FeatureLoom.Collections;
 using FeatureLoom.Extensions;
+using FeatureLoom.Helpers;
 using System;
 using System.Xml.Serialization;
 
@@ -1525,6 +1526,12 @@ public sealed partial class JsonSerializer
         // would double the number of variants below without a measurable benefit.
         bool asString = settings.ResolveEnumAsString(typeHandler.TypeSettings);
 
+        if (!EnumHelper<T>.IsIntCompatible)
+        {
+            CreateWideEnumItemHandler<T>(typeHandler, nullable, asString);
+            return;
+        }
+
         if (!nullable)
         {
             if (typeHandler.typeInfoHandling == TypeInfoHandling.AddAllTypeInfo)
@@ -1589,6 +1596,43 @@ public sealed partial class JsonSerializer
                     else writer.WriteIntValue(item.Value.ToInt());
                 }, false);
             }
+        }
+    }
+
+    /// <summary>
+    /// Enums with a long, ulong or uint underlying type don't fit into an int, so they use this rarely needed
+    /// path that writes numbers as long/ulong. Names come from the same EnumHelper cache as for other enums.
+    /// </summary>
+    private void CreateWideEnumItemHandler<T>(CachedTypeWriter typeHandler, bool nullable, bool asString) where T : struct, Enum
+    {
+        var typeInfoHandling = typeHandler.typeInfoHandling;
+        void WriteValue(T item)
+        {
+            if (asString) writer.WritePreparedStringValue(EnumHelper<T>.ToUtf8Name(item));
+            else if (EnumHelper<T>.UnderlyingTypeCode == TypeCode.UInt64) writer.WriteUlongValue(EnumHelper<T>.ToUlong(item));
+            else writer.WriteLongValue(EnumHelper<T>.ToLong(item));
+        }
+
+        if (!nullable)
+        {
+            typeHandler.SetItemWriter<T>((item, deviatingType, _) =>
+            {
+                bool addTypeInfo = typeInfoHandling == TypeInfoHandling.AddAllTypeInfo || (deviatingType && typeInfoHandling == TypeInfoHandling.AddDeviatingTypeInfo);
+                if (addTypeInfo) StartTypeInfoObject(typeHandler);
+                WriteValue(item);
+                if (addTypeInfo) FinishTypeInfoObject(typeHandler);
+            }, false);
+        }
+        else
+        {
+            typeHandler.SetItemWriter<T?>((item, deviatingType, _) =>
+            {
+                bool addTypeInfo = typeInfoHandling == TypeInfoHandling.AddAllTypeInfo || (deviatingType && typeInfoHandling == TypeInfoHandling.AddDeviatingTypeInfo);
+                if (addTypeInfo) StartTypeInfoObject(typeHandler);
+                if (!item.HasValue) writer.WriteNullValue();
+                else WriteValue(item.Value);
+                if (addTypeInfo) FinishTypeInfoObject(typeHandler);
+            }, false);
         }
     }
 }

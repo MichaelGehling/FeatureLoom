@@ -19,20 +19,33 @@ public sealed partial class JsonSerializer
 
         internal ValueWriteApi(JsonUTF8StreamWriter writer) => this.writer = writer;
 
+        /// <summary>Writes <c>null</c>.</summary>
         public void WriteNull() => writer.WriteNullValue();
+        /// <summary>Writes the string as escaped JSON string, or <c>null</c> if it is null.</summary>
         public void WriteString(string value) => writer.WriteStringValue(value);
+        /// <summary>Writes the text segment as escaped JSON string, or <c>null</c> if the segment is invalid.</summary>
         public void WriteString(TextSegment value) => writer.WriteTextSegmentValue(value);
 #if !NETSTANDARD2_0
+        /// <summary>Writes the characters as escaped JSON string.</summary>
         public void WriteString(ReadOnlySpan<char> value) => writer.WriteStringValue(value);
 #endif
+        /// <summary>Writes <c>true</c> or <c>false</c>.</summary>
         public void WriteBool(bool value) => writer.WriteBoolValue(value);
+        /// <summary>Writes the value as JSON number.</summary>
         public void WriteInt(int value) => writer.WriteIntValue(value);
+        /// <summary>Writes the value as JSON number.</summary>
         public void WriteLong(long value) => writer.WriteLongValue(value);
+        /// <summary>Writes the value as JSON number.</summary>
         public void WriteUlong(ulong value) => writer.WriteUlongValue(value);
+        /// <summary>Writes the value as JSON number; NaN and infinities are written as the strings "NaN", "Infinity" and "-Infinity".</summary>
         public void WriteDouble(double value) => writer.WriteDoubleValue(value);
+        /// <summary>Writes the value as JSON number; NaN and infinities are written as the strings "NaN", "Infinity" and "-Infinity".</summary>
         public void WriteFloat(float value) => writer.WriteFloatValue(value);
+        /// <summary>Writes the value as JSON number.</summary>
         public void WriteDecimal(decimal value) => writer.WriteDecimalValue(value);
+        /// <summary>Writes the value as JSON string in the format <c>xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx</c>.</summary>
         public void WriteGuid(Guid value) => writer.WriteGuidValue(value);
+        /// <summary>Writes the value as ISO 8601 JSON string, including fractional seconds and the time zone designator depending on <see cref="DateTime.Kind"/>.</summary>
         public void WriteDateTime(DateTime value) => writer.WriteDateTimeValue(value);
 
         /// <summary>
@@ -64,15 +77,26 @@ public sealed partial class JsonSerializer
 
         internal RawWriteApi(JsonUTF8StreamWriter writer) => this.writer = writer;
 
+        /// <summary>Writes <c>{</c> (increasing the indentation level if indented formatting is enabled).</summary>
+        /// <exception cref="InvalidOperationException">The configured maximum nesting depth is exceeded.</exception>
         public void OpenObject() => writer.OpenObject();
+        /// <summary>Writes <c>}</c> (decreasing the indentation level if indented formatting is enabled).</summary>
         public void CloseObject() => writer.CloseObject();
+        /// <summary>Writes <c>[</c> (increasing the indentation level if indented formatting is enabled).</summary>
+        /// <exception cref="InvalidOperationException">The configured maximum nesting depth is exceeded.</exception>
         public void OpenArray() => writer.OpenArray();
+        /// <summary>Writes <c>]</c> (decreasing the indentation level if indented formatting is enabled).</summary>
         public void CloseArray() => writer.CloseArray();
+        /// <summary>Writes <c>,</c> (followed by a line break if indented formatting is enabled).</summary>
         public void WriteComma() => writer.WriteComma();
+        /// <summary>Writes <c>:</c>.</summary>
         public void WriteColon() => writer.WriteColon();
+        /// <summary>Writes the field name as escaped JSON string followed by the colon.</summary>
         public void WriteFieldName(string fieldName) => writer.WriteFieldName(fieldName);
+        /// <summary>Writes the field name as escaped JSON string followed by the colon.</summary>
         public void WriteFieldName(TextSegment fieldName) => writer.WriteFieldName(fieldName);
 #if !NETSTANDARD2_0
+        /// <summary>Writes the field name as escaped JSON string followed by the colon.</summary>
         public void WriteFieldName(ReadOnlySpan<char> fieldName) => writer.WriteFieldName(fieldName);
 #endif
 
@@ -90,25 +114,43 @@ public sealed partial class JsonSerializer
         public void WritePrepared(ReadOnlySpan<byte> preparedBytes) => writer.WritePreparedBytes(preparedBytes);
 #endif
 
+        /// <summary>Writes <c>null</c>.</summary>
         public void WriteNull() => writer.WriteNullValue();
+        /// <summary>Writes the string as escaped JSON string, or <c>null</c> if it is null.</summary>
         public void WriteString(string value) => writer.WriteStringValue(value);
+        /// <summary>Writes the text segment as escaped JSON string, or <c>null</c> if the segment is invalid.</summary>
         public void WriteString(TextSegment value) => writer.WriteTextSegmentValue(value);
 #if !NETSTANDARD2_0
+        /// <summary>Writes the characters as escaped JSON string.</summary>
         public void WriteString(ReadOnlySpan<char> value) => writer.WriteStringValue(value);
 #endif
+        /// <summary>Writes <c>true</c> or <c>false</c>.</summary>
         public void WriteBool(bool value) => writer.WriteBoolValue(value);
+        /// <summary>Writes the value as JSON number.</summary>
         public void WriteInt(int value) => writer.WriteIntValue(value);
+        /// <summary>Writes the value as JSON number.</summary>
         public void WriteUint(uint value) => writer.WriteUintValue(value);
+        /// <summary>Writes the value as JSON number.</summary>
         public void WriteLong(long value) => writer.WriteLongValue(value);
+        /// <summary>Writes the value as JSON number.</summary>
         public void WriteUlong(ulong value) => writer.WriteUlongValue(value);
+        /// <summary>Writes the value as JSON number.</summary>
         public void WriteShort(short value) => writer.WriteShortValue(value);
+        /// <summary>Writes the value as JSON number.</summary>
         public void WriteUshort(ushort value) => writer.WriteUshortValue(value);
+        /// <summary>Writes the value as JSON number.</summary>
         public void WriteByte(byte value) => writer.WriteByteValue(value);
+        /// <summary>Writes the value as JSON number.</summary>
         public void WriteSbyte(sbyte value) => writer.WriteSbyteValue(value);
+        /// <summary>Writes the value as JSON number; NaN and infinities are written as the strings "NaN", "Infinity" and "-Infinity".</summary>
         public void WriteDouble(double value) => writer.WriteDoubleValue(value);
+        /// <summary>Writes the value as JSON number; NaN and infinities are written as the strings "NaN", "Infinity" and "-Infinity".</summary>
         public void WriteFloat(float value) => writer.WriteFloatValue(value);
+        /// <summary>Writes the value as JSON number.</summary>
         public void WriteDecimal(decimal value) => writer.WriteDecimalValue(value);
+        /// <summary>Writes the value as JSON string in the format <c>xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx</c>.</summary>
         public void WriteGuid(Guid value) => writer.WriteGuidValue(value);
+        /// <summary>Writes the value as ISO 8601 JSON string, including fractional seconds and the time zone designator depending on <see cref="DateTime.Kind"/>.</summary>
         public void WriteDateTime(DateTime value) => writer.WriteDateTimeValue(value);
 
         /// <summary>
@@ -243,6 +285,7 @@ public sealed partial class JsonSerializer
         /// the writer of the deviating runtime type as well; settings bound to the declared type,
         /// i.e. a custom type name or custom writer, apply to <typeparamref name="TItem"/> only.
         /// </remarks>
+        /// <param name="getItems">Returns the items to write; a null collection results in an empty array.</param>
         /// <param name="configure">Callback that applies the deviating settings.</param>
         public CustomWriter<T> PrepareArrayWriter<T, TItem>(Func<T, IEnumerable<TItem>> getItems, Action<BaseTypeWriteSettings> configure)
         {
@@ -423,6 +466,8 @@ public sealed partial class JsonSerializer
         /// the writer of the deviating runtime type as well; settings bound to the declared type,
         /// i.e. a custom type name or custom writer, apply to <typeparamref name="TValue"/> only.
         /// </remarks>
+        /// <param name="fieldName">Name of the JSON field.</param>
+        /// <param name="getValue">Returns the field value from the instance.</param>
         /// <param name="configure">Callback that applies the deviating settings.</param>
         public ObjectWriterBuilder<T> AddField<TValue>(string fieldName, Func<T, TValue> getValue, Action<BaseTypeWriteSettings> configure)
         {
@@ -520,6 +565,8 @@ public sealed partial class JsonSerializer
         /// deviate from the ones configured for <typeparamref name="TItem"/>.
         /// </summary>
         /// <inheritdoc cref="AddField{TValue}(string, Func{T, TValue}, Action{BaseTypeWriteSettings})" path="/remarks"/>
+        /// <param name="fieldName">Name of the JSON field.</param>
+        /// <param name="getItems">Returns the items from the instance; a null collection is written as the JSON null literal.</param>
         /// <param name="configure">Callback that applies the deviating settings.</param>
         public ObjectWriterBuilder<T> AddArray<TItem>(string fieldName, Func<T, IEnumerable<TItem>> getItems, Action<BaseTypeWriteSettings> configure)
         {

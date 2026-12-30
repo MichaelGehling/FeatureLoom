@@ -505,27 +505,44 @@ public sealed partial class JsonDeserializer
                 valueType = Lookup(map_TypeStart, b);
             }
 
-            if (valueType == TypeResult.Number)
-            {
-                int i = ReadIntValue();
-                if (!EnumHelper.TryFromInt(i, out T value)) throw new Exception("Invalid number for enum value");
-                return value;
-            }
-            else if (valueType == TypeResult.String)
-            {
-                // Try to match the raw UTF-8 name first, which avoids materializing a string.
-                // Escaped or differently cased names fail here and use the string path below.
-                var stringBytes = ReadStringBytes();
-                if (EnumHelper<T>.TryFromUtf8Name(stringBytes.AsArraySegment, out T value)) return value;
-
-                string s = DecodeStringBytes(stringBytes);
-                if (!EnumHelper.TryFromString(s, out value)) throw new Exception("Invalid string for enum value");
-                return value;
-            }
+            if (valueType == TypeResult.Number) return ReadEnumNumber<T>();
+            else if (valueType == TypeResult.String) return ReadEnumString<T>();
             else throw new Exception("Invalid character for determining enum value");
         };
 
         return TypeReaderInitializer.Create(this, reader, null, false, typeSettings);
+    }
+
+    /// <summary>
+    /// Reads a numeric enum value. Values without a defined name (e.g. flag combinations) are accepted
+    /// as long as they fit into the underlying type, because the serializer writes them as well.
+    /// </summary>
+    private T ReadEnumNumber<T>() where T : struct, Enum
+    {
+        T value;
+        if (EnumHelper<T>.IsIntCompatible)
+        {
+            if (EnumHelper<T>.TryFromNumber(ReadIntValue(), out value)) return value;
+        }
+        else if (EnumHelper<T>.UnderlyingTypeCode == TypeCode.UInt64)
+        {
+            if (EnumHelper<T>.TryFromNumber(ReadUlongValue(), out value)) return value;
+        }
+        else if (EnumHelper<T>.TryFromNumber(ReadLongValue(), out value)) return value;
+
+        throw new Exception("Invalid number for enum value");
+    }
+
+    private T ReadEnumString<T>() where T : struct, Enum
+    {
+        // Try to match the raw UTF-8 name or name list (flag combinations like "A, B") first, which avoids materializing a string.
+        // Escaped or differently cased names and numbers fail here and use the string path below.
+        var stringBytes = ReadStringBytes();
+        if (EnumHelper<T>.TryFromUtf8Name(stringBytes.AsArraySegment, out T value)) return value;
+
+        string s = DecodeStringBytes(stringBytes);
+        if (!Enum.TryParse(s, true, out value)) throw new Exception("Invalid string for enum value");
+        return value;
     }
 
     private TypeReaderInitializer CreateNullableEnumReader<T>(BaseTypeSettings typeSettings) where T : struct, Enum
@@ -542,21 +559,8 @@ public sealed partial class JsonDeserializer
                 valueType = Lookup(map_TypeStart, b);
             }
 
-            if (valueType == TypeResult.Number)
-            {
-                int i = ReadIntValue();
-                if (!EnumHelper.TryFromInt(i, out T value)) throw new Exception("Invalid number for enum value");
-                return (T?)value;
-            }
-            else if (valueType == TypeResult.String)
-            {
-                var stringBytes = ReadStringBytes();
-                if (EnumHelper<T>.TryFromUtf8Name(stringBytes.AsArraySegment, out T value)) return (T?)value;
-
-                string s = DecodeStringBytes(stringBytes);
-                if (!EnumHelper.TryFromString(s, out value)) throw new Exception("Invalid string for enum value");
-                return (T?)value;
-            }
+            if (valueType == TypeResult.Number) return (T?)ReadEnumNumber<T>();
+            else if (valueType == TypeResult.String) return (T?)ReadEnumString<T>();
             else throw new Exception("Invalid character for determining enum value");
         };
 
@@ -1007,7 +1011,7 @@ public sealed partial class JsonDeserializer
                 if (overriddenName != null)
                 {
                     name = overriddenName;
-                    itemFieldName = new ByteSegment(name.ToByteArray(), true);
+                    itemFieldName = new ByteSegment(JsonNameEscaping.EscapedUtf8(name), true);
                     if (!fieldNameToIsTypeMember.TryGetValue(itemFieldName, out indicesList))
                     {
                         indicesList = Enumerable.Repeat(false, objectTypeOptions.Length).ToList();
@@ -1364,7 +1368,7 @@ public sealed partial class JsonDeserializer
         bool Check(object value) => checker.Check(value);
         return new PreparedMappingOptionFieldChecker(
             optionIndex,
-            new ByteSegment(checker.FieldName.ToByteArray(), true),
+            new ByteSegment(JsonNameEscaping.EscapedUtf8(checker.FieldName), true),
             typeof(TField),
             ReadValue,
             Check);
@@ -1556,7 +1560,7 @@ public sealed partial class JsonDeserializer
 
             void AddReader(string fieldName)
             {
-                ByteSegment preparedName = new ByteSegment(fieldName.ToByteArray(), true);
+                ByteSegment preparedName = new ByteSegment(JsonNameEscaping.EscapedUtf8(fieldName), true);
                 Func<T, T> fieldReader = this.InvokeGenericMethod<Func<T, T>>(nameof(CreateItemFieldWriter), new Type[] { itemType, fieldType, itemType }, memberInfo, preparedName, memberSettings);
                 indexLookup[preparedName] = fieldReaders.Count;
                 fieldReaders.Add((preparedName, fieldReader));
@@ -1598,13 +1602,14 @@ public sealed partial class JsonDeserializer
                 t = t.BaseType;
             }
 
+            // Get-only properties cannot be set (their backing fields are already part of the field list).
             memberInfos.AddRange(itemType.GetPropertiesInDeclarationOrder(BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Instance)
-                .Where(prop => prop.IsDefined(typeof(JsonIncludeAttribute), true)));
+                .Where(prop => prop.SetMethod != null && prop.IsDefined(typeof(JsonIncludeAttribute), true)));
             t = itemType.BaseType;
             while (t != null)
             {
                 memberInfos.AddRange(t.GetPropertiesInDeclarationOrder(BindingFlags.NonPublic | BindingFlags.Instance)
-                    .Where(baseProp => baseProp.IsDefined(typeof(JsonIncludeAttribute), true) && !memberInfos.Any(field => field.Name == baseProp.Name)));
+                    .Where(baseProp => baseProp.SetMethod != null && baseProp.IsDefined(typeof(JsonIncludeAttribute), true) && !memberInfos.Any(field => field.Name == baseProp.Name)));
                 t = t.BaseType;
             }
         }

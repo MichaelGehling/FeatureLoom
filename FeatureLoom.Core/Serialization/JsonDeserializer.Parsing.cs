@@ -153,38 +153,32 @@ public sealed partial class JsonDeserializer
     {
         value = default;
         int depth = currentDepth;
-        try
+        using (var undoHandle = CreateUndoReadHandle(true))
         {
-            var typeReader = GetCachedTypeReader(typeof(T));
-            if (itemName.IsEmptyOrInvalid) value = typeReader.ReadValue_CheckProposed<T>();
-            else value = typeReader.ReadFieldValue<T>(itemName);
+            try
+            {
+                var typeReader = GetCachedTypeReader(typeof(T));
+                if (itemName.IsEmptyOrInvalid) value = typeReader.ReadValue_CheckProposed<T>();
+                else value = typeReader.ReadFieldValue<T>(itemName);
+            }
+            catch (BufferExceededException)
+            {
+                // The value must be read again from the start after the buffer was extended.
+                throw;
+            }
+            catch
+            {
+                currentDepth = depth;
+                value = default;
+                return false;
+            }
+            undoHandle.SetUndoReading(false);
+            return true;
         }
-        catch
-        {
-            currentDepth = depth;
-            return false;
-        }
-        return true;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private bool TryReadArrayValue<T>(out T value, ByteSegment itemName) where T : IEnumerable
-    {
-        value = default;
-        int depth = currentDepth;
-        try
-        {
-            var typeReader = GetCachedTypeReader(typeof(T));
-            if (itemName.IsEmptyOrInvalid) value = typeReader.ReadValue_CheckProposed<T>();
-            else value = typeReader.ReadFieldValue<T>(itemName);
-        }
-        catch
-        {
-            currentDepth = depth;
-            return false;
-        }
-        return true;
-    }
+    private bool TryReadArrayValue<T>(out T value, ByteSegment itemName) where T : IEnumerable => TryReadObjectValue(out value, itemName);
 
     readonly Utf8StringCache stringCache;
     readonly bool useStringCache;
@@ -411,7 +405,7 @@ public sealed partial class JsonDeserializer
     /// <summary>
     /// Shared scanner for the strict ISO-8601 layouts. Produces the wall clock tick count together
     /// with the kind implied by the trailing designator: <see cref="DateTimeKind.Utc"/> for
-    /// <c>Z</c>, <see cref="DateTimeKind.Local"/> plus <paramref name="offsetMinutes"/> for an
+    /// <c>Z</c>, <see cref="DateTimeKind.Local"/> plus <paramref name="resultOffsetMinutes"/> for an
     /// explicit numeric offset and <see cref="DateTimeKind.Unspecified"/> when no designator is
     /// present.
     /// </summary>
@@ -1391,7 +1385,11 @@ public sealed partial class JsonDeserializer
             out var exponentPart, out bool isExponentNegative, out bool hasDecimalPart, out bool hasExponentPart, ValidNumberComponents.all,
             out int droppedIntegerDigits);
 
-        if (hasDecimalPart || isExponentNegative || droppedIntegerDigits > 0)
+        // Integers whose exponent result or negative value does not fit the integer types are read as double.
+        ulong integerValue = integerPart;
+        if (hasDecimalPart || isExponentNegative || droppedIntegerDigits > 0 ||
+            (hasExponentPart && !TryApplyExponent(ref integerValue, exponentPart, false)) ||
+            (isNegative && integerValue > 1UL + long.MaxValue))
         {
             int exp = 0;
             if (hasExponentPart)
@@ -1404,15 +1402,10 @@ public sealed partial class JsonDeserializer
         }
         else
         {
-            if (hasExponentPart)
-            {
-                int exp = (int)exponentPart;
-                integerPart = ApplyExponent(integerPart, exp);
-            }
-
+            integerPart = integerValue;
             if (isNegative)
             {
-                long value = -(long)integerPart;
+                long value = integerPart == 1UL + long.MaxValue ? long.MinValue : -(long)integerPart;
                 if (value < int.MinValue) return value;
                 return (int)value;
             }
@@ -1426,12 +1419,18 @@ public sealed partial class JsonDeserializer
         }
     }
 
+    /// <summary>Reads an integer number as <see cref="long"/>; same as <see cref="ReadSignedIntegerValue"/>.</summary>
+    /// <exception cref="Exception">Thrown if the next value is not a valid integer number or is out of range.</exception>
+    /// <remarks>Reads at the current position of the data source; intended for reader code. Does not take the deserializer lock.</remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public long ReadLongValue()
     {
         return ReadSignedIntegerValue();
     }
 
+    /// <summary>Reads an integer number (an exponent is allowed, a fraction is not) as <see cref="long"/>.</summary>
+    /// <exception cref="Exception">Thrown if the next value is not a valid integer number or is out of range.</exception>
+    /// <remarks>Reads at the current position of the data source; intended for reader code. In non-strict mode, numbers enclosed in quotes are accepted, too.</remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public long ReadSignedIntegerValue()
     {
@@ -1443,51 +1442,62 @@ public sealed partial class JsonDeserializer
 
         // Digits that did not fit the accumulator mean the value exceeds the integer range.
         if (droppedIntegerDigits > 0) throw new Exception("Value is out of bounds.");
+        if (!TryComposeSignedInteger(isNegative, integerPart, exponentPart, isExponentNegative, hasExponentPart, out long value)) throw new Exception("Value is out of bounds.");
+        return value;
+    }
 
-        if (hasExponentPart)
-        {
-            int exp = (int)exponentPart;
-            if (isExponentNegative) exp = -exp;
-            integerPart = ApplyExponent(integerPart, exp);
-        }
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    static bool TryComposeSignedInteger(bool isNegative, ulong integerPart, ulong exponentPart, bool isExponentNegative, bool hasExponentPart, out long value)
+    {
+        value = 0;
+        if (hasExponentPart && !TryApplyExponent(ref integerPart, exponentPart, isExponentNegative)) return false;
 
         const ulong maxPos = (ulong)long.MaxValue;
         const ulong maxNegAbs = 1UL + (ulong)long.MaxValue; // abs(long.MinValue)
 
         if (isNegative)
         {
-            if (integerPart > maxNegAbs) throw new Exception("Value is out of bounds.");
-            return integerPart == maxNegAbs ? long.MinValue : -(long)integerPart;
+            if (integerPart > maxNegAbs) return false;
+            value = integerPart == maxNegAbs ? long.MinValue : -(long)integerPart;
         }
         else
         {
-            if (integerPart > maxPos) throw new Exception("Value is out of bounds.");
-            return (long)integerPart;
+            if (integerPart > maxPos) return false;
+            value = (long)integerPart;
         }
+        return true;
     }
 
+    /// <summary>Tries to read an integer number (an exponent is allowed, a fraction is not).</summary>
+    /// <param name="value">The read value.</param>
+    /// <returns>False if the next value is not an integer number or exceeds the <see cref="long"/> range; the read position is then restored.</returns>
+    /// <remarks>Reads at the current position of the data source; intended for reader code. Does not take the deserializer lock.</remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryReadSignedIntegerValue(out long value)
     {
         value = default;
+        // Only needed to restore the position on overflow; TryReadNumberParts restores it on all other failures.
+        var undoHandle = CreateUndoReadHandle(false);
         if (!TryReadNumberParts(out var isNegative, out var integerPart, out _, out _,
-            out var exponentPart, out bool isExponentNegative, out _, out bool hasExponentPart, ValidNumberComponents.signedInteger))
+            out var exponentPart, out bool isExponentNegative, out _, out bool hasExponentPart, ValidNumberComponents.signedInteger,
+            out int droppedIntegerDigits))
         {
             return false;
         }
 
-        if (hasExponentPart)
+        if (droppedIntegerDigits > 0 ||
+            !TryComposeSignedInteger(isNegative, integerPart, exponentPart, isExponentNegative, hasExponentPart, out value))
         {
-            int exp = (int)exponentPart;
-            if (isExponentNegative) exp = -exp;
-            integerPart = ApplyExponent(integerPart, exp);
+            undoHandle.UndoNow();
+            return false;
         }
 
-        value = (long)integerPart;
-        if (isNegative) value *= -1;
         return true;
     }
 
+    /// <summary>Reads an integer number as <see cref="long"/>, or JSON <c>null</c> as null.</summary>
+    /// <exception cref="Exception">Thrown if the next value is neither null nor valid.</exception>
+    /// <remarks>Reads at the current position of the data source; intended for reader code. In non-strict mode an empty string yields null, too.</remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public long? ReadNullableLongValue()
     {
@@ -1496,6 +1506,9 @@ public sealed partial class JsonDeserializer
         return ReadLongValue();
     }
 
+    /// <summary>Reads an integer number as <see cref="int"/>.</summary>
+    /// <exception cref="Exception">Thrown if the next value is not a valid integer number or is out of range.</exception>
+    /// <remarks>Reads at the current position of the data source; intended for reader code. Does not take the deserializer lock.</remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public int ReadIntValue()
     {
@@ -1505,6 +1518,9 @@ public sealed partial class JsonDeserializer
         return value;
     }
 
+    /// <summary>Reads an integer number as <see cref="int"/>, or JSON <c>null</c> as null.</summary>
+    /// <exception cref="Exception">Thrown if the next value is neither null nor valid.</exception>
+    /// <remarks>Reads at the current position of the data source; intended for reader code. In non-strict mode an empty string yields null, too.</remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public int? ReadNullableIntValue()
     {
@@ -1513,6 +1529,9 @@ public sealed partial class JsonDeserializer
         return ReadIntValue();
     }
 
+    /// <summary>Reads an integer number as <see cref="short"/>.</summary>
+    /// <exception cref="Exception">Thrown if the next value is not a valid integer number or is out of range.</exception>
+    /// <remarks>Reads at the current position of the data source; intended for reader code. Does not take the deserializer lock.</remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public short ReadShortValue()
     {
@@ -1522,6 +1541,9 @@ public sealed partial class JsonDeserializer
         return value;
     }
 
+    /// <summary>Reads an integer number as <see cref="short"/>, or JSON <c>null</c> as null.</summary>
+    /// <exception cref="Exception">Thrown if the next value is neither null nor valid.</exception>
+    /// <remarks>Reads at the current position of the data source; intended for reader code. In non-strict mode an empty string yields null, too.</remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public short? ReadNullableShortValue()
     {
@@ -1530,6 +1552,9 @@ public sealed partial class JsonDeserializer
         return ReadShortValue();
     }
 
+    /// <summary>Reads an integer number as <see cref="sbyte"/>.</summary>
+    /// <exception cref="Exception">Thrown if the next value is not a valid integer number or is out of range.</exception>
+    /// <remarks>Reads at the current position of the data source; intended for reader code. Does not take the deserializer lock.</remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public sbyte ReadSbyteValue()
     {
@@ -1539,6 +1564,9 @@ public sealed partial class JsonDeserializer
         return value;
     }
 
+    /// <summary>Reads an integer number as <see cref="sbyte"/>, or JSON <c>null</c> as null.</summary>
+    /// <exception cref="Exception">Thrown if the next value is neither null nor valid.</exception>
+    /// <remarks>Reads at the current position of the data source; intended for reader code. In non-strict mode an empty string yields null, too.</remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public sbyte? ReadNullableSbyteValue()
     {
@@ -1547,12 +1575,18 @@ public sealed partial class JsonDeserializer
         return ReadSbyteValue();
     }
 
+    /// <summary>Reads a non-negative integer number as <see cref="ulong"/>; same as <see cref="ReadUnsignedIntegerValue"/>.</summary>
+    /// <exception cref="Exception">Thrown if the next value is not a valid integer number or is out of range.</exception>
+    /// <remarks>Reads at the current position of the data source; intended for reader code. Does not take the deserializer lock.</remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public ulong ReadUlongValue()
     {
         return ReadUnsignedIntegerValue();
     }
 
+    /// <summary>Reads a non-negative integer number (an exponent is allowed, a fraction or sign is not) as <see cref="ulong"/>.</summary>
+    /// <exception cref="Exception">Thrown if the next value is not a valid integer number or is out of range.</exception>
+    /// <remarks>Reads at the current position of the data source; intended for reader code. In non-strict mode, numbers enclosed in quotes are accepted, too.</remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public ulong ReadUnsignedIntegerValue()
     {
@@ -1566,38 +1600,41 @@ public sealed partial class JsonDeserializer
         if (droppedIntegerDigits > 0) throw new Exception("Value is out of bounds.");
 
         var value = integerPart;
-
-        if (hasExponentPart)
-        {
-            int exp = (int)exponentPart;
-            if (isExponentNegative) exp = -exp;
-            value = ApplyExponent(value, exp);
-        }
-
+        if (hasExponentPart && !TryApplyExponent(ref value, exponentPart, isExponentNegative)) throw new Exception("Value is out of bounds.");
         return value;
     }
 
+    /// <summary>Tries to read a non-negative integer number (an exponent is allowed, a fraction or sign is not).</summary>
+    /// <param name="value">The read value.</param>
+    /// <returns>False if the next value is not a non-negative integer number or exceeds the <see cref="ulong"/> range; the read position is then restored.</returns>
+    /// <remarks>Reads at the current position of the data source; intended for reader code. Does not take the deserializer lock.</remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public bool TryReadUnsignedIntegerValue(out ulong value)
     {
         value = default;
+        // Only needed to restore the position on overflow; TryReadNumberParts restores it on all other failures.
+        var undoHandle = CreateUndoReadHandle(false);
         if (!TryReadNumberParts(out _, out var integerPart, out _, out _,
-            out var exponentPart, out bool isExponentNegative, out _, out bool hasExponentPart, ValidNumberComponents.unsignedInteger))
+            out var exponentPart, out bool isExponentNegative, out _, out bool hasExponentPart, ValidNumberComponents.unsignedInteger,
+            out int droppedIntegerDigits))
         {
             return false;
         }
 
-        value = integerPart;
-        if (hasExponentPart)
+        if (droppedIntegerDigits > 0 ||
+            (hasExponentPart && !TryApplyExponent(ref integerPart, exponentPart, isExponentNegative)))
         {
-            int exp = (int)exponentPart;
-            if (isExponentNegative) exp = -exp;
-            value = ApplyExponent(value, exp);
+            undoHandle.UndoNow();
+            return false;
         }
 
+        value = integerPart;
         return true;
     }
 
+    /// <summary>Reads a non-negative integer number as <see cref="ulong"/>, or JSON <c>null</c> as null.</summary>
+    /// <exception cref="Exception">Thrown if the next value is neither null nor valid.</exception>
+    /// <remarks>Reads at the current position of the data source; intended for reader code. In non-strict mode an empty string yields null, too.</remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public ulong? ReadNullableUlongValue()
     {
@@ -1606,6 +1643,9 @@ public sealed partial class JsonDeserializer
         return ReadUlongValue();
     }
 
+    /// <summary>Reads a non-negative integer number as <see cref="uint"/>.</summary>
+    /// <exception cref="Exception">Thrown if the next value is not a valid integer number or is out of range.</exception>
+    /// <remarks>Reads at the current position of the data source; intended for reader code. Does not take the deserializer lock.</remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public uint ReadUintValue()
     {
@@ -1614,6 +1654,9 @@ public sealed partial class JsonDeserializer
         return (uint)longValue;
     }
 
+    /// <summary>Reads a non-negative integer number as <see cref="uint"/>, or JSON <c>null</c> as null.</summary>
+    /// <exception cref="Exception">Thrown if the next value is neither null nor valid.</exception>
+    /// <remarks>Reads at the current position of the data source; intended for reader code. In non-strict mode an empty string yields null, too.</remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public uint? ReadNullableUintValue()
     {
@@ -1622,6 +1665,9 @@ public sealed partial class JsonDeserializer
         return ReadUintValue();
     }
 
+    /// <summary>Reads a non-negative integer number as <see cref="ushort"/>.</summary>
+    /// <exception cref="Exception">Thrown if the next value is not a valid integer number or is out of range.</exception>
+    /// <remarks>Reads at the current position of the data source; intended for reader code. Does not take the deserializer lock.</remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public ushort ReadUshortValue()
     {
@@ -1630,6 +1676,9 @@ public sealed partial class JsonDeserializer
         return (ushort)longValue;
     }
 
+    /// <summary>Reads a non-negative integer number as <see cref="ushort"/>, or JSON <c>null</c> as null.</summary>
+    /// <exception cref="Exception">Thrown if the next value is neither null nor valid.</exception>
+    /// <remarks>Reads at the current position of the data source; intended for reader code. In non-strict mode an empty string yields null, too.</remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public ushort? ReadNullableUshortValue()
     {
@@ -1638,6 +1687,9 @@ public sealed partial class JsonDeserializer
         return ReadUshortValue();
     }
 
+    /// <summary>Reads a non-negative integer number as <see cref="byte"/>.</summary>
+    /// <exception cref="Exception">Thrown if the next value is not a valid integer number or is out of range.</exception>
+    /// <remarks>Reads at the current position of the data source; intended for reader code. Does not take the deserializer lock.</remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public byte ReadByteValue()
     {
@@ -1646,6 +1698,9 @@ public sealed partial class JsonDeserializer
         return (byte)longValue;
     }
 
+    /// <summary>Reads a non-negative integer number as <see cref="byte"/>, or JSON <c>null</c> as null.</summary>
+    /// <exception cref="Exception">Thrown if the next value is neither null nor valid.</exception>
+    /// <remarks>Reads at the current position of the data source; intended for reader code. In non-strict mode an empty string yields null, too.</remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public byte? ReadNullableByteValue()
     {
@@ -1658,16 +1713,29 @@ public sealed partial class JsonDeserializer
     static ByteSegment SPECIAL_NUMBER_POS_INFINITY = new ByteSegment("Infinity".ToByteArray(), true);
     static ByteSegment SPECIAL_NUMBER_NEG_INFINITY = new ByteSegment("-Infinity".ToByteArray(), true);
 
+    /// <summary>Reads a number as <see cref="double"/>. The strings <c>"NaN"</c>, <c>"Infinity"</c> and <c>"-Infinity"</c> are accepted, too.</summary>
+    /// <exception cref="Exception">Thrown if the next value is not a valid number.</exception>
+    /// <remarks>Reads at the current position of the data source; intended for reader code. Does not take the deserializer lock.</remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public double ReadDoubleValue()
     {
         byte b = SkipWhiteSpaces();
         if (b == (byte)'"')
         {
-            var str = ReadStringBytes();
-            if (SPECIAL_NUMBER_NAN.Equals(str)) return double.NaN;
-            if (SPECIAL_NUMBER_POS_INFINITY.Equals(str)) return double.PositiveInfinity;
-            if (SPECIAL_NUMBER_NEG_INFINITY.Equals(str)) return double.NegativeInfinity;
+            // A quoted value that is no special number must be re-read as a (non-strict) quoted number.
+            using (var undoHandle = CreateUndoReadHandle(true))
+            {
+                var str = ReadStringBytes();
+                double special = 0;
+                if (SPECIAL_NUMBER_NAN.Equals(str)) special = double.NaN;
+                else if (SPECIAL_NUMBER_POS_INFINITY.Equals(str)) special = double.PositiveInfinity;
+                else if (SPECIAL_NUMBER_NEG_INFINITY.Equals(str)) special = double.NegativeInfinity;
+                if (special != 0)
+                {
+                    undoHandle.SetUndoReading(false);
+                    return special;
+                }
+            }
         }
         ReadNumberParts(out var isNegative, out var integerPart, out var decimalPart, out var numDecimalDigits,
             out var exponentPart, out bool isExponentNegative, out bool hasDecimalPart, out bool hasExponentPart, ValidNumberComponents.floatingPointNumber,
@@ -1683,21 +1751,32 @@ public sealed partial class JsonDeserializer
         return ComposeDouble(isNegative, integerPart, decimalPart, numDecimalDigits, exponent, droppedIntegerDigits);
     }
 
+    /// <summary>Tries to read a number as <see cref="double"/>. The strings <c>"NaN"</c>, <c>"Infinity"</c> and <c>"-Infinity"</c> are accepted, too.</summary>
+    /// <param name="value">The read value.</param>
+    /// <returns>False if the next value is not a number; the read position is then restored.</returns>
+    /// <remarks>Reads at the current position of the data source; intended for reader code. Does not take the deserializer lock.</remarks>
     public bool TryReadFloatingPointValue(out double value)
     {
         value = default;
         byte b = SkipWhiteSpaces();
         if (b == (byte)'"')
         {
-            bool isValidString = TryReadStringBytes(out var str);
-            if (isValidString)
+            using (var undoHandle = CreateUndoReadHandle(true))
             {
-                if (SPECIAL_NUMBER_NAN.Equals(str)) value = double.NaN;
-                else if (SPECIAL_NUMBER_POS_INFINITY.Equals(str)) value = double.PositiveInfinity;
-                else if (SPECIAL_NUMBER_NEG_INFINITY.Equals(str)) value = double.NegativeInfinity;
-                else isValidString = false;
+                if (TryReadStringBytes(out var str))
+                {
+                    if (SPECIAL_NUMBER_NAN.Equals(str)) value = double.NaN;
+                    else if (SPECIAL_NUMBER_POS_INFINITY.Equals(str)) value = double.PositiveInfinity;
+                    else if (SPECIAL_NUMBER_NEG_INFINITY.Equals(str)) value = double.NegativeInfinity;
+                    else str = default;
+
+                    if (!str.IsEmptyOrInvalid)
+                    {
+                        undoHandle.SetUndoReading(false);
+                        return true;
+                    }
+                }
             }
-            if (isValidString) return true;
         }
 
         if (!TryReadNumberParts(out var isNegative, out var integerPart, out var decimalPart, out var decimalDigits,
@@ -1718,6 +1797,9 @@ public sealed partial class JsonDeserializer
         return true;
     }
 
+    /// <summary>Reads a number as <see cref="double"/>, or JSON <c>null</c> as null.</summary>
+    /// <exception cref="Exception">Thrown if the next value is neither null nor valid.</exception>
+    /// <remarks>Reads at the current position of the data source; intended for reader code. In non-strict mode an empty string yields null, too.</remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public double? ReadNullableDoubleValue()
     {
@@ -1726,6 +1808,12 @@ public sealed partial class JsonDeserializer
         return ReadDoubleValue();
     }
 
+    /// <summary>
+    /// Reads a number as <see cref="decimal"/>. Numbers fitting the decimal representation are parsed exactly,
+    /// others (and quoted numbers) are read via <see cref="double"/>.
+    /// </summary>
+    /// <exception cref="Exception">Thrown if the next value is not a valid number or is NaN/Infinity.</exception>
+    /// <remarks>Reads at the current position of the data source; intended for reader code. Does not take the deserializer lock.</remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public decimal ReadDecimalValue()
     {
@@ -1867,6 +1955,9 @@ public sealed partial class JsonDeserializer
         return (t >> 32) == 0;
     }
 
+    /// <summary>Reads a number as <see cref="decimal"/>, or JSON <c>null</c> as null.</summary>
+    /// <exception cref="Exception">Thrown if the next value is neither null nor valid.</exception>
+    /// <remarks>Reads at the current position of the data source; intended for reader code. In non-strict mode an empty string yields null, too.</remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public decimal? ReadNullableDecimalValue()
     {
@@ -1875,9 +1966,15 @@ public sealed partial class JsonDeserializer
         return ReadDecimalValue();
     }
 
+    /// <summary>Reads a number as <see cref="float"/> (read as <see cref="double"/> and converted).</summary>
+    /// <exception cref="Exception">Thrown if the next value is not a valid number.</exception>
+    /// <remarks>Reads at the current position of the data source; intended for reader code. Does not take the deserializer lock.</remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public float ReadFloatValue() => (float)ReadDoubleValue();
 
+    /// <summary>Reads a number as <see cref="float"/>, or JSON <c>null</c> as null.</summary>
+    /// <exception cref="Exception">Thrown if the next value is neither null nor valid.</exception>
+    /// <remarks>Reads at the current position of the data source; intended for reader code. In non-strict mode an empty string yields null, too.</remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public float? ReadNullableFloatValue()
     {
@@ -1902,6 +1999,9 @@ public sealed partial class JsonDeserializer
         return new UIntPtr(value);
     }
 
+    /// <summary>Reads the next JSON value of any shape unparsed as <see cref="JsonFragment"/>.</summary>
+    /// <exception cref="Exception">Thrown if the data is not valid JSON.</exception>
+    /// <remarks>Reads at the current position of the data source; intended for reader code. Does not take the deserializer lock.</remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public JsonFragment ReadJsonFragmentValue()
     {
@@ -1913,6 +2013,9 @@ public sealed partial class JsonDeserializer
         return fragment;
     }
 
+    /// <summary>Reads the next JSON value unparsed as <see cref="JsonFragment"/>, or JSON <c>null</c> as null.</summary>
+    /// <exception cref="Exception">Thrown if the data is not valid JSON.</exception>
+    /// <remarks>Reads at the current position of the data source; intended for reader code. Does not take the deserializer lock.</remarks>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public JsonFragment? ReadNullableJsonFragmentValue()
     {
@@ -2240,59 +2343,26 @@ public sealed partial class JsonDeserializer
         }
     }
 
-    ulong ApplyExponent(ulong value, int exponent)
+    /// <summary>
+    /// Applies a decimal exponent to an integer value. A negative exponent truncates the fraction.
+    /// Returns false if the result exceeds the <see cref="ulong"/> range.
+    /// </summary>
+    static bool TryApplyExponent(ref ulong value, ulong exponentPart, bool isExponentNegative)
     {
+        if (value == 0 || exponentPart == 0) return true;
         int maxExponentFactorLookup = exponentFactorMap.Length - 1;
-        if (exponent < 0)
+        if (isExponentNegative)
         {
-            exponent = -exponent;
-
-            if (exponent <= maxExponentFactorLookup)
-            {
-                ulong factor = exponentFactorMap[exponent];
-                value = value / factor;
-                return value;
-            }
-
-            while (exponent > 0)
-            {
-                int partialExp = exponent;
-                if (exponent > maxExponentFactorLookup)
-                {
-                    partialExp = maxExponentFactorLookup;
-                    exponent -= maxExponentFactorLookup;
-                }
-                else exponent = 0;
-
-                ulong factor = exponentFactorMap[partialExp];
-                value = value / factor;
-            }
-            return value;
+            // Any ulong is smaller than 10^20, so larger negative exponents always yield zero.
+            value = exponentPart > (ulong)maxExponentFactorLookup ? 0 : value / exponentFactorMap[exponentPart];
+            return true;
         }
-        else
-        {
-            if (exponent <= maxExponentFactorLookup)
-            {
-                ulong factor = exponentFactorMap[exponent];
-                value = value * factor;
-                return value;
-            }
 
-            while (exponent > 0)
-            {
-                int partialExp = exponent;
-                if (exponent > maxExponentFactorLookup)
-                {
-                    partialExp = maxExponentFactorLookup;
-                    exponent -= maxExponentFactorLookup;
-                }
-                else exponent = 0;
-
-                ulong factor = exponentFactorMap[partialExp];
-                value = value * factor;
-            }
-            return value;
-        }
+        if (exponentPart > (ulong)maxExponentFactorLookup) return false;
+        ulong factor = exponentFactorMap[exponentPart];
+        if (value > ulong.MaxValue / factor) return false;
+        value *= factor;
+        return true;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -2401,7 +2471,6 @@ public sealed partial class JsonDeserializer
     }
 
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     /// <summary>
     /// Reads a run of ASCII digits into a <see cref="ulong"/>.
     /// <para>
@@ -2412,6 +2481,7 @@ public sealed partial class JsonDeserializer
     /// or constitute an out-of-range value (integers).
     /// </para>
     /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private ulong ReadDigitSegmentAsUInt64(out int digitCount, out bool couldNotSkip, out int droppedDigits)
     {
         ulong value = 0;
@@ -2753,7 +2823,7 @@ public sealed partial class JsonDeserializer
     /// <summary>
     /// General string reading path, used when the value contains escape sequences or is not
     /// fully buffered. Kept as a separate non-inlined method so that its loop and its throw
-    /// sites do not bloat every <see cref="ReadStringBytes"/> call site.
+    /// sites do not bloat every <see cref="ReadStringBytes(bool)"/> call site.
     /// </summary>
     [MethodImpl(MethodImplOptions.NoInlining)]
     ByteSegment ReadStringBytes_Slow()
@@ -2850,7 +2920,7 @@ public sealed partial class JsonDeserializer
     }
 
     /// <summary>
-    /// General path for <see cref="TryReadStringBytes"/>, used when the value contains escape
+    /// General path for <see cref="TryReadStringBytes(bool, out ByteSegment)"/>, used when the value contains escape
     /// sequences or is not fully buffered. Kept separate so the undo handle and the loop stay
     /// out of the inlined fast path.
     /// </summary>
@@ -3173,15 +3243,24 @@ public sealed partial class JsonDeserializer
         Unexpected
     }
 
+    /// <summary>Classifies a byte by the kind of JSON value it can start.</summary>
     public enum TypeResult : byte
     {
+        /// <summary>Whitespace, to be skipped.</summary>
         Whitespace,
+        /// <summary>Start of an object (<c>{</c>).</summary>
         Object,
+        /// <summary>Start of a number.</summary>
         Number,
+        /// <summary>Start of a string (<c>"</c>).</summary>
         String,
+        /// <summary>Start of <c>null</c>.</summary>
         Null,
+        /// <summary>Start of <c>true</c> or <c>false</c>.</summary>
         Bool,
+        /// <summary>Start of an array (<c>[</c>).</summary>
         Array,
+        /// <summary>Byte that cannot start a JSON value.</summary>
         Invalid
     }
 

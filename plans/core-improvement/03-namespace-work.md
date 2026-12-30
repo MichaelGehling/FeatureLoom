@@ -63,8 +63,12 @@ Coverage numbers: baseline net11.0 run, see [../core-quality-overview.md](../cor
 - TCP/RPC join in phase 4.
 - Manual exists (709 lines): align; add `docs/` pages for routing, request/response, remote (TCP), RPC.
 
-### Serialization (78 %, 31 %) ⬜
-- Tests: `XmlHelper` (only the guide snippet), `Base64EncodingStream`/`Base64DecodingStream` (covered since phase 1: `Base64StreamTests`), `JsonHelper`, attributes (`JsonIgnore`, `JsonInclude`, `JsonTypeConfiguration`) if not covered indirectly. `EncoderRegistry`/`IEncoder`: decision C12 first.
+### Serialization (78 %, 31 %) 🔄
+- Done: E120–E133 fixed with regression tests; XML docs complete (CS1591 enabled for the folder, 0 warnings); `PreparationApi.ConvertFieldNameToByteSegment` added (escaped field names for custom readers); mid-value buffer compaction removed again (E127, hot path unchanged).
+- Coverage (baseline with Serialization tests only 71.7 %, 10951/15271 lines; not re-measured yet): merged writer tests (`JsonSerializerCoverage{Collection,Dictionary,PrimitiveMatrix}Tests`), reader tests (`JsonDeserializerCoverage{Number,Parsing}Tests`) and docs snippet tests for pages 01–03 (`SerializationDocs0*Tests`). Open: remaining writer/reader gaps, non-JSON parts, docs snippet tests for pages 04+.
+- Open bugs: C54 (`$ref` path escaping, next), C55–C67 (found by coverage tests; failing ones are skipped with reason `Open bug Cxx`).
+- `XmlHelper`: status Stable (used in production, extended on demand; decision 2026-12-30). Optional low-hanging fruit for later, no priority: error details for `Try*` methods (e.g. `out Exception`/log on failure), `TryDeserializeXml` overloads for `byte[]`/`TextReader`, async stream variants.
+- Tests: `XmlHelper` (covered by `XmlHelperTests` since E132), `Base64EncodingStream`/`Base64DecodingStream` (covered since phase 1: `Base64StreamTests`), `JsonHelper`, attributes (`JsonIgnore`, `JsonInclude`, `JsonTypeConfiguration`) if not covered indirectly. `EncoderRegistry`/`IEncoder`: decision C12 first.
 - XML: public builder/settings APIs of JSON (writer side complete per `custom-typehandler-api-redesign.md`; reader side not started → document the current reader API only where it stays).
 - Manual: entry `Serialization/README.md` exists (phase 2); finish open points of `../serialization-docs.md`.
 

@@ -2,7 +2,7 @@
 
 Converts objects to and from JSON, compact binary records, Base64 streams and XML.
 
-Status: **Stable** (JSON, Base64 streams), **Preview** (`SelectiveSerializer`), **Legacy** (`XmlHelper`). The unfinished encoder abstraction (`IDeserializer`, `IEncoder`, `EncoderRegistry`, `EncodedMessage`) is under review and may be removed ([plan](../../plans/core-improvement/01-bugs.md), C12).
+Status: **Stable** (JSON, Base64 streams, `XmlHelper`), **Preview** (`SelectiveSerializer`). The unfinished encoder abstraction (`IDeserializer`, `IEncoder`, `EncoderRegistry`, `EncodedMessage`) is under review and may be removed ([plan](../../plans/core-improvement/01-bugs.md), C12).
 
 ## Contents
 
@@ -43,7 +43,7 @@ if (deserializer.TryDeserialize(json, out Order copy)) { /* ... */ }
 | System.Text.Json, Newtonsoft.Json | Standard JSON serializers of .NET; STJ supports source generation, trimming and Native AOT and is the ASP.NET Core default. | See the [feature matrix](docs/feature-matrix.md) and the migration guides. FeatureLoom compiles handlers at runtime and is not trimming-safe. |
 | protobuf-net, MessagePack | Cross-language binary formats with schemas or attributes and versioning. | `SelectiveSerializer` is .NET-only and its format has no version, but needs no attributes or schema files. |
 | `Convert.ToBase64String` / `FromBase64String` | Converting data in memory. | The Base64 streams encode and decode incrementally. |
-| `XmlSerializer` | XML serialization. | `XmlHelper` (Legacy) only wraps it with `Try*` methods. |
+| `XmlSerializer` | XML serialization. | `XmlHelper` builds on it and adds `Try*` methods, XPath access and XSD generation/validation. |
 
 ## Feature Catalog
 
@@ -97,7 +97,7 @@ decoder.CopyTo(decoded);
 
 ## XmlHelper
 
-Convenience wrappers around `XmlSerializer` and `XmlDocument` that return `false` instead of throwing.
+Convenience wrappers around `XmlSerializer` and `XmlDocument` that return `false` instead of throwing. Stable and used in production; it is a thin layer over the BCL and is extended on demand (no dedicated FeatureLoom XML serializer is planned).
 
 ```csharp
 XmlHelper.TrySerializeToXmlString(new Config { Name = "srv", Port = 8080 }, out string xml);

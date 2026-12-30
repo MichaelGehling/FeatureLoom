@@ -151,6 +151,8 @@ public class ExtensionsGuideTests
         string name = DayOfWeek.Monday.ToName();
         DayOfWeek day = "Friday".ToEnum<DayOfWeek>();
         bool hidden = (FileAttributes.ReadOnly | FileAttributes.Hidden).IsFlagSet(FileAttributes.Hidden);
+        var readWrite = FileAccess.Read.WithFlags(FileAccess.Write);
+        bool canWrite = readWrite.HasAllFlags(FileAccess.Write);
         bool parsed = TryParse("42").TryOut(out int value);
 
         Assert.Equal(new byte[] { 1, 2, 3, 4 }, bigEndian);
@@ -158,6 +160,8 @@ public class ExtensionsGuideTests
         Assert.Equal("Monday", name);
         Assert.Equal(DayOfWeek.Friday, day);
         Assert.True(hidden);
+        Assert.Equal(FileAccess.ReadWrite, readWrite);
+        Assert.True(canWrite);
         Assert.True(parsed);
         Assert.Equal(42, value);
     }

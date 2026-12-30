@@ -15,6 +15,14 @@ using FeatureLoom.Collections;
 
 namespace FeatureLoom.Serialization
 {
+    /// <summary>
+    /// Serializes objects to UTF-8 JSON, configurable via <see cref="Settings"/>
+    /// (type configuration, custom writers, polymorphism, references, JSON Lines).
+    /// </summary>
+    /// <remarks>
+    /// Instances can be shared: calls on one instance are serialized by an internal lock.
+    /// For parallel throughput use one instance per thread or a small pool.
+    /// </remarks>
     public sealed partial class JsonSerializer
     {
         MicroValueLock serializerLock = new MicroValueLock();        
@@ -61,6 +69,11 @@ namespace FeatureLoom.Serialization
             rootName = new ByteSegment(writer.PrepareRootName());
         }
 
+        /// <summary>
+        /// Debugging aid: returns the content of the internal write buffer (data written but not yet flushed
+        /// to the target) decoded as UTF-8 text. Outside of a running serialization the buffer is empty.
+        /// </summary>
+        /// <remarks>Does not take the serializer lock.</remarks>
         public string ShowBufferAsString()
         {            
             ByteSegment segment = new ByteSegment(writer.Buffer, 0, writer.BufferCount);
@@ -86,6 +99,11 @@ namespace FeatureLoom.Serialization
         CachedTypeWriter lastTypeHandler = null;
         Type lastTypeHandlerType = null;
 
+        /// <summary>
+        /// Serializes the item to a JSON string.
+        /// </summary>
+        /// <param name="item">The item to serialize; null is written as <c>null</c>.</param>
+        /// <returns>The JSON text, terminated by a line feed if JSON Lines output is enabled.</returns>
         public string Serialize<T>(T item)
         {
             serializerLock.Enter();
@@ -344,6 +362,12 @@ namespace FeatureLoom.Serialization
             currentItemInfo = parentItemInfo;
         }
 
+        /// <summary>
+        /// Serializes the item as UTF-8 JSON to the stream. Full buffers are written synchronously while serializing;
+        /// the remaining buffer is written before the method returns. The stream is neither flushed nor disposed.
+        /// </summary>
+        /// <param name="stream">The target stream.</param>
+        /// <param name="item">The item to serialize; null is written as <c>null</c>.</param>
         public void Serialize<T>(Stream stream, T item)
         {
             serializerLock.Enter();
@@ -441,6 +465,8 @@ namespace FeatureLoom.Serialization
         /// Returns false if the type is not supported as a key, in which case the dictionary is
         /// not written as a JSON object.
         /// </summary>
+        /// <param name="keyType">Type of the dictionary keys.</param>
+        /// <param name="keyWriter">The created key writer.</param>
         /// <param name="typeSettings">
         /// Settings of the dictionary type, used to find a configured key formatter. A formatter
         /// takes precedence over the built-in key handling and makes any key type writable.
@@ -627,13 +653,19 @@ namespace FeatureLoom.Serialization
         {
             if (settings.enumAsString)
             {
-                keyWriter.SetWriterMethod<T>(value => writer.WritePrimitiveValueAsString(value.ToString()));
-                keyWriter.SetWriterWithCopyMethod<T>(value => writer.WriteStringValueAsStringWithCopy(value.ToString()));
+                keyWriter.SetWriterMethod<T>(value => writer.WritePrimitiveValueAsString(EnumHelper<T>.ToName(value)));
+                keyWriter.SetWriterWithCopyMethod<T>(value => writer.WriteStringValueAsStringWithCopy(EnumHelper<T>.ToName(value)));
+            }
+            else if (EnumHelper<T>.UnderlyingTypeCode == TypeCode.UInt64)
+            {
+                // Convert.ToInt64 would overflow for values above long.MaxValue.
+                keyWriter.SetWriterMethod<T>(value => writer.WriteUlongValueAsString(EnumHelper<T>.ToUlong(value)));
+                keyWriter.SetWriterWithCopyMethod<T>(value => writer.WriteUlongValueAsStringWithCopy(EnumHelper<T>.ToUlong(value)));
             }
             else
             {
-                keyWriter.SetWriterMethod<T>(value => writer.WriteLongValueAsString(Convert.ToInt64(value)));
-                keyWriter.SetWriterWithCopyMethod<T>(value => writer.WriteLongValueAsStringWithCopy(Convert.ToInt64(value)));
+                keyWriter.SetWriterMethod<T>(value => writer.WriteLongValueAsString(EnumHelper<T>.ToLong(value)));
+                keyWriter.SetWriterWithCopyMethod<T>(value => writer.WriteLongValueAsStringWithCopy(EnumHelper<T>.ToLong(value)));
             }
         }
 

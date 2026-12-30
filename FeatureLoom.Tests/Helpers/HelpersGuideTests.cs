@@ -1,4 +1,5 @@
 using FeatureLoom.Collections;
+using FeatureLoom.Extensions;
 using System;
 using System.Collections;
 using System.Collections.Generic;
@@ -417,6 +418,20 @@ public class HelpersGuideTests
 
         Assert.Equal("42", EnumHelper<DayOfWeek>.ToName((DayOfWeek)42));
         Assert.False(EnumHelper<DayOfWeek>.TryFromInt(42, out _));
+    }
+
+    [Fact]
+    public void EnumHelper_Flags()
+    {
+        using var testContext = TestHelper.PrepareTestContext();
+
+        var access = FileAccess.Read.WithFlags(FileAccess.Write);
+        bool canWrite = access.HasAllFlags(FileAccess.Write);
+        string text = EnumHelper.ToName(FileShare.Read | FileShare.Delete);
+
+        Assert.Equal(FileAccess.ReadWrite, access);
+        Assert.True(canWrite);
+        Assert.Equal("Read, Delete", text);
     }
 
     [Fact]

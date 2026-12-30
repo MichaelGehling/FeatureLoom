@@ -519,14 +519,17 @@ writer.Write("payload");
 
 ### EnumHelper\<T> and EnumHelper
 
-- Purpose: `EnumHelper<T>` provides cached generic enum operations; `EnumHelper` adds forwarding overloads for call sites that prefer one static entry point.
-- Benefit vs usual approach: Consolidates enum parsing/flag logic and avoids repeated conversion code.
-- Performance emphasis: Generic static caches are initialized once per enum type, enabling fast repeated parse/convert operations.
+- Purpose: `EnumHelper<T>` provides cached, boxing-free enum operations for all underlying types; `EnumHelper` adds forwarding overloads for call sites that prefer one static entry point.
+- Benefit vs usual approach: Consolidates enum naming, parsing, numeric conversion and flag logic and avoids the boxing of `Enum.HasFlag`, `Enum.IsDefined` or `Convert.ToInt64`.
+- Performance emphasis: Generic static caches are initialized once per enum type, enabling fast repeated parse/convert operations; numeric conversions and flag operations compile down to plain integer operations.
 - Main options:
-  `EnumHelper<T>`: `ToName`, `ToUtf8Name`, `ToInt`, `TryFromString`, `TryFromUtf8Name`, `TryFromInt`, `Compare`, `IsFlagSet`.
-  `EnumHelper`: the same operations as generic methods (except `Compare`).
-- Supported underlying types: `int`, `short`, `ushort`, `byte`, `sbyte`; others throw `NotSupportedException`.
-- Values without a defined name (flag combinations, out-of-range values) return `Enum.ToString()` (e.g. `"A, C"`, `"42"`), which allocates; `TryFromInt` returns false for them.
+  `EnumHelper<T>`: names `ToName`, `ToUtf8Name`, `TryFromString`, `TryFromUtf8Name`; numbers `ToInt`, `ToLong`, `ToUlong`, `TryFromInt`, `TryFromNumber`, `IsDefined`; flags `IsFlagSet`, `HasAllFlags`, `WithFlags`, `WithoutFlags`; type info `UnderlyingTypeCode`, `IsIntCompatible`, `IsFlags`; `Compare`.
+  `EnumHelper`: the same operations as generic methods (except `Compare` and the type info).
+- Supported underlying types: all (`int`, `short`, `ushort`, `byte`, `sbyte`, `uint`, `long`, `ulong`). Only `ToInt` throws `NotSupportedException` for `uint`/`long`/`ulong`; use `ToLong`/`ToUlong` there.
+- Values without a defined name (flag combinations, out-of-range values) return `Enum.ToString()` (e.g. `"A, C"`, `"42"`). For `[Flags]` enums these names are cached (up to 256 distinct combinations per type), otherwise they allocate.
+- `TryFromInt` only resolves defined values; `TryFromNumber` accepts every value that fits into the underlying type (e.g. flag combinations).
+- `TryFromUtf8Name` resolves names and comma-separated name lists (`"A, C"`, whitespace ignored) case-sensitively without allocating; `TryFromString` is case-insensitive and also accepts numbers.
+- Flags: `IsFlagSet` checks for any common bit (a zero flag never matches), `HasAllFlags` has the semantics of `Enum.HasFlag` (all bits set, zero always matches). `WithFlags`/`WithoutFlags` return the combined/reduced value. They work for any enum, `[Flags]` is not required.
 
 ```csharp
 string name = EnumHelper<DayOfWeek>.ToName(DayOfWeek.Friday);
@@ -534,6 +537,12 @@ string name = EnumHelper<DayOfWeek>.ToName(DayOfWeek.Friday);
 
 ```csharp
 bool ok = EnumHelper.TryFromString("Friday", out DayOfWeek value);
+```
+
+```csharp
+var access = FileAccess.Read.WithFlags(FileAccess.Write);   // FileAccess.ReadWrite
+bool canWrite = access.HasAllFlags(FileAccess.Write);       // true
+string text = EnumHelper.ToName(FileShare.Read | FileShare.Delete); // "Read, Delete", cached
 ```
 
 ### LazyFactoryValue<T>, LazyValue<T>, and LazyUnsafeValue<T>

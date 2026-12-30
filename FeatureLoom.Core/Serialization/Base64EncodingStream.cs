@@ -41,13 +41,28 @@ public class Base64EncodingStream : Stream
         _propagateDispose = propagateDispose;
     }
 
+    /// <inheritdoc/>
+    /// <remarks>Always false.</remarks>
     public override bool CanRead => false; // This stream only supports writing (encoding)
+    /// <inheritdoc/>
+    /// <remarks>Always false.</remarks>
     public override bool CanSeek => false;
+    /// <inheritdoc/>
+    /// <remarks>Always true.</remarks>
     public override bool CanWrite => true;
+    /// <inheritdoc/>
+    /// <remarks>Not supported: always throws <see cref="NotSupportedException"/>.</remarks>
     public override long Length => throw new NotSupportedException();
+    /// <inheritdoc/>
+    /// <remarks>Not supported: getting or setting always throws <see cref="NotSupportedException"/>.</remarks>
     public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
 
     // Write the Base64-encoded data in chunks to the output buffer and flush it when full
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Encodes the bytes into the internal output buffer, which is written to the underlying stream when full.
+    /// Up to two trailing bytes stay pending until more data is written or <see cref="FlushFinalBlock"/> is called.
+    /// </remarks>
     public override void Write(byte[] buffer, int offset, int count)
     {        
         int inputPos = offset;
@@ -154,21 +169,32 @@ public class Base64EncodingStream : Stream
     }
 
     // This stream only supports writing, not reading
+    /// <inheritdoc/>
+    /// <remarks>Not supported: always throws <see cref="NotSupportedException"/>.</remarks>
     public override int Read(byte[] buffer, int offset, int count)
     {
         throw new NotSupportedException();
     }
 
+    /// <inheritdoc/>
+    /// <remarks>Not supported: always throws <see cref="NotSupportedException"/>.</remarks>
     public override long Seek(long offset, SeekOrigin origin)
     {
         throw new NotSupportedException();
     }
 
+    /// <inheritdoc/>
+    /// <remarks>Not supported: always throws <see cref="NotSupportedException"/>.</remarks>
     public override void SetLength(long value)
     {
         throw new NotSupportedException();
     }
 
+    /// <inheritdoc/>
+    /// <remarks>
+    /// On the first dispose, calls <see cref="FlushFinalBlock"/> and disposes the underlying stream
+    /// if <c>propagateDispose</c> was set in the constructor.
+    /// </remarks>
     protected override void Dispose(bool disposing)
     {
         if (disposing && !_disposed)

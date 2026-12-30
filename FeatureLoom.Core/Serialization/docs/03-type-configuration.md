@@ -30,7 +30,7 @@ are no per-value lookups.
 var writeSettings = new JsonSerializer.Settings();
 writeSettings.ConfigureType<Customer>(t =>
 {
-	t.SetEnumAsString(true);
+	t.SetDataSelection(JsonSerializer.DataSelection.PublicFieldsAndProperties);
 	t.ConfigureMember<string>(nameof(Customer.Email), m => m.OverrideName("mail"));
 });
 
@@ -42,6 +42,10 @@ readSettings.ConfigureType<Customer>(t =>
 ```
 
 `Customer` has no attributes and does not know about JSON at all.
+
+Value-shaping options such as `SetEnumAsString` or `SetWriteByteArrayAsBase64String` apply to
+values *of* the configured type (an enum, a byte array). Set on a class, they do not change its
+members; use `ConfigureMember`, `ConfigureElement` or `ConfigureRecursively` for that.
 
 ### Renaming all members by rule
 
@@ -177,12 +181,15 @@ settings.ConfigureType<Dictionary<Guid, Customer>>(t =>
 
 ```csharp
 settings.ConfigureGenericType(typeof(Page<>), t => t.SetTypeInfoHandling(JsonSerializer.TypeInfoHandling.AddNoTypeInfo));
-settings.ConfigureType<Page<Order>>(t => t.SetEnumAsString(true));
+settings.ConfigureType<Page<Order>>(t => t.SetDataSelection(JsonSerializer.DataSelection.PublicFieldsAndProperties));
 ```
 
 `Page<Order>` gets both: its own settings are **merged onto** the open generic definition; the
 constructed type wins per option it sets explicitly. The same applies to custom writers/readers
 (see page 04).
+
+`ConfigureMember` on a generic definition accepts only members whose type does not depend on the
+type parameters (e.g. `int Count`, not `T Value`); configure those on the constructed type.
 
 ⚠ STJ requires a `JsonConverterFactory` with `MakeGenericType` for anything generic; Newtonsoft a
 converter with a reflective `CanConvert`. Neither layers settings of a constructed type onto the

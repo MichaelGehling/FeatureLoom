@@ -117,6 +117,32 @@ public class JsonMemberNameOverrideTests
     }
 
     [Fact]
+    public void Serializer_NameWithCharactersRequiringEscaping_ProducesValidJson()
+    {
+        var serializer = Serializer(s => s.ConfigureType<Root>(t =>
+        {
+            t.ConfigureMember<int>(nameof(Root.x_y), m => m.OverrideName("a\"b\\c\n"));
+            t.ConfigureMember<string>(nameof(Root.keep_me), m => m.OverrideName("\u00e4\u20ac"));
+        }));
+
+        string json = serializer.Serialize(new Root { x_y = 1, keep_me = "k" });
+
+        Assert.Contains("\"a\\\"b\\\\c\\n\":1", json);
+        Assert.Contains("\"\u00e4\u20ac\":\"k\"", json);
+    }
+
+    [Fact]
+    public void RoundTrip_NameWithCharactersRequiringEscaping()
+    {
+        var serializer = Serializer(s => s.ConfigureType<Root>(t => t.ConfigureMember<int>(nameof(Root.x_y), m => m.OverrideName("a\"b\\c"))));
+        var deserializer = Deserializer(s => s.ConfigureType<Root>(t => t.ConfigureMember<int>(nameof(Root.x_y), m => m.OverrideName("a\"b\\c"))));
+
+        string json = serializer.Serialize(new Root { x_y = 5 });
+        Assert.True(deserializer.TryDeserialize(json, out Root root));
+        Assert.Equal(5, root.x_y);
+    }
+
+    [Fact]
     public void RoundTrip_WithRecursiveRule()
     {
         var serializer = Serializer(s => s.ConfigureType<Root>(t => t.ConfigureRecursively(r => r.OverrideMemberNames(Slash))));

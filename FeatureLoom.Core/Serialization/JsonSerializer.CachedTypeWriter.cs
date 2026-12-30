@@ -11,6 +11,11 @@ namespace FeatureLoom.Serialization
     public sealed partial class JsonSerializer
     {
 
+        /// <summary>
+        /// The writer the serializer creates and caches for one type (and optionally one set of local or
+        /// recursive settings). It holds the item writer delegate and the type info decisions resolved at creation time.
+        /// </summary>
+        /// <remarks>Infrastructure type: instances are created and managed by the <see cref="JsonSerializer"/>.</remarks>
         public sealed class CachedTypeWriter
         {
             private JsonSerializer serializer;
@@ -19,6 +24,10 @@ namespace FeatureLoom.Serialization
             private Action<object, bool, ByteSegment> objectItemWriter;
             private Type handlerType;
             private bool noRefTypes;
+            /// <summary>
+            /// The UTF-8 encoded <c>"$type":"..."</c> member for <see cref="HandlerType"/>, prepared by the serializer
+            /// when the writer is created and written whenever type info is required.
+            /// </summary>
             public byte[] preparedTypeInfo;
 
             /// <summary>
@@ -58,6 +67,14 @@ namespace FeatureLoom.Serialization
             public BaseTypeWriteSettings TypeSettings => typeSettings;
             private readonly BaseTypeWriteSettings typeSettings;
 
+            /// <summary>
+            /// Creates a writer for <paramref name="handlerType"/> and resolves its type info handling, type info format
+            /// and array value field name from the serializer settings and <paramref name="typeSettings"/>.
+            /// The item writer must be set via <see cref="SetItemWriter{T}"/> before the writer is used.
+            /// </summary>
+            /// <param name="serializer">The owning serializer.</param>
+            /// <param name="handlerType">The type this writer handles.</param>
+            /// <param name="typeSettings">The type settings to build with; may be null.</param>
             public CachedTypeWriter(JsonSerializer serializer, Type handlerType, BaseTypeWriteSettings typeSettings = null)
             {
                 this.serializer = serializer;
@@ -70,8 +87,14 @@ namespace FeatureLoom.Serialization
                 this.useValuesFieldName = serializer.settings.ResolveArrayValueFieldName(typeSettings) == ValueFieldName.Values;
             }
 
+            /// <summary>
+            /// True if values written by this writer can never contain a reference that must be tracked, i.e. the handler
+            /// type is a value type whose children do not need to write a reference path (or this was forced by a custom writer).
+            /// It only describes the handler type, not derived runtime types.
+            /// </summary>
             public bool NoRefTypes => noRefTypes;
 
+            /// <summary>The type this writer handles.</summary>
             public Type HandlerType => handlerType;
 
             /// <summary>
@@ -81,6 +104,11 @@ namespace FeatureLoom.Serialization
             /// </summary>
             public bool IsNoCheckPossible<T>() => typeof(T) == handlerType && !serializer.settings.requiresItemInfos;
 
+            /// <summary>
+            /// Sets the delegate that writes a value of type <typeparamref name="T"/> and sets <see cref="HandlerType"/> to <typeparamref name="T"/>.
+            /// </summary>
+            /// <param name="itemWriter">Writes the item; receives the item, whether its runtime type deviates from the call type, and the item name.</param>
+            /// <param name="childrenMustWriteRefPath">True if nested values may need reference tracking; if false and <typeparamref name="T"/> is a value type, <see cref="NoRefTypes"/> becomes true.</param>
             public void SetItemWriter<T>(Action<T, bool, ByteSegment> itemWriter, bool childrenMustWriteRefPath)
             {
                 this.handlerType = typeof(T);
@@ -104,6 +132,12 @@ namespace FeatureLoom.Serialization
 
 
 
+            /// <summary>
+            /// Writes the item, or <c>null</c> if it is null. If <typeparamref name="T"/> differs from <see cref="HandlerType"/>
+            /// (other than being its nullable form), the item is written as deviating type, which may add type info.
+            /// </summary>
+            /// <param name="item">The item to write.</param>
+            /// <param name="fieldName">The item name used for reference paths.</param>
             [MethodImpl(MethodImplOptions.AggressiveInlining)]
             public void WriteItem<T>(T item, ByteSegment fieldName)
             {

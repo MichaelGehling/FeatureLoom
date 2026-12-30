@@ -7,7 +7,7 @@ using FeatureLoom.Collections;
 using FeatureLoom.Serialization;
 using Xunit;
 
-namespace FeatureLoom.Tests.Serialization;
+namespace FeatureLoom.Serialization;
 
 public class SelectiveSerializerTests
 {

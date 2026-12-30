@@ -73,7 +73,7 @@ See [02 Settings model](02-settings-model.md) for how settings are compiled and 
 | Type info | `$type` only where the runtime type deviates from the declared type | serializer `typeInfoHandling` |
 | Proposed types on reading | applied where reasonable, forbidden types always blocked | deserializer `proposedTypeMode`, `typeWhitelistMode` ([06](06-polymorphism.md)) |
 | References | not written / not resolved | serializer `referenceCheck`, deserializer `referenceResolutionMode` ([07](07-references.md)) |
-| Enums | numbers | serializer `enumAsString` |
+| Enums | numbers; flag combinations and undefined values round-trip; all underlying types incl. `long`/`ulong` | serializer `enumAsString` |
 | Formatting | `Compact` (`JsonHelper.DefaultSerializer`: `Indented`) | serializer `formatting` (`Compact`, `Indented`, `JsonLines`) |
 | Unknown fields | skipped | deserializer `unknownFieldPolicy` |
 | Numbers in strings | accepted | deserializer `strict = true` |

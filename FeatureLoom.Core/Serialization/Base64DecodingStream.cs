@@ -6,7 +6,7 @@ namespace FeatureLoom.Serialization;
 /// <summary>
 /// A read-only stream that decodes Base64 text read from an underlying stream.
 /// Whitespace is ignored, other invalid characters cause a <see cref="FormatException"/>.
-/// Unpadded input is accepted. Decoding stops after the first padded quartet.
+/// Unpadded input is accepted. Decoding stops after the first padded quartet; any data after it is ignored (not validated).
 /// </summary>
 public class Base64DecodingStream : Stream
 {
@@ -63,12 +63,27 @@ public class Base64DecodingStream : Stream
         _propagateDispose = propagateDispose;
     }
 
+    /// <inheritdoc/>
+    /// <remarks>Always true.</remarks>
     public override bool CanRead => true;
+    /// <inheritdoc/>
+    /// <remarks>Always false.</remarks>
     public override bool CanSeek => false;
+    /// <inheritdoc/>
+    /// <remarks>Always false.</remarks>
     public override bool CanWrite => false;
+    /// <inheritdoc/>
+    /// <remarks>Not supported: always throws <see cref="NotSupportedException"/>.</remarks>
     public override long Length => throw new NotSupportedException();
+    /// <inheritdoc/>
+    /// <remarks>Not supported: getting or setting always throws <see cref="NotSupportedException"/>.</remarks>
     public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
 
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Returns decoded bytes. Fewer than <paramref name="count"/> bytes are only returned when the end of the Base64 data is reached;
+    /// 0 indicates the end. Throws <see cref="FormatException"/> on invalid characters or padding.
+    /// </remarks>
     public override int Read(byte[] buffer, int offset, int count)
     {
         int totalRead = 0;
@@ -97,6 +112,8 @@ public class Base64DecodingStream : Stream
         return totalRead;
     }
 
+    /// <inheritdoc/>
+    /// <remarks>Returns the next decoded byte or -1 at the end of the Base64 data.</remarks>
     public override int ReadByte()
     {
         int bytesLeft = _outputBufferCount - _outputBufferIndex;
@@ -129,14 +146,21 @@ public class Base64DecodingStream : Stream
                 break;
             }
 
-            // Convert to 6-bit values in place (the write index never overtakes the read index)
+            // Convert to 6-bit values in place (the write index never overtakes the read index).
+            // An invalid character only fails if it is reached before the padding ends the data,
+            // so data after the padding is ignored independent of how the source delivers it.
             int validCharCount = leftover;
             int end = leftover + bytesRead;
+            int invalidChar = -1;
             for (int i = leftover; i < end; i++)
             {
                 byte value = Base64Lookup[_inputBuffer[i]];
                 if (value == WHITESPACE) continue;
-                if (value == INVALID) throw new FormatException($"Invalid Base64 character (code {_inputBuffer[i]}).");
+                if (value == INVALID)
+                {
+                    invalidChar = _inputBuffer[i];
+                    break;
+                }
                 _inputBuffer[validCharCount++] = value;
             }
 
@@ -148,6 +172,8 @@ public class Base64DecodingStream : Stream
             {
                 DecodeInputBuffer();
             }
+
+            if (invalidChar >= 0 && !_finished) throw new FormatException($"Invalid Base64 character (code {invalidChar}).");
 
             // Move remaining values to the beginning of the buffer
             int remaining = _finished ? 0 : _inputBufferCount - _inputBufferIndex;
@@ -208,11 +234,15 @@ public class Base64DecodingStream : Stream
         if (byteCount > 2) _outputBuffer[_outputBufferCount++] = (byte)(bufferValue & 0xFF);
     }
 
+    /// <inheritdoc/>
+    /// <remarks>Does nothing, as this stream is read-only.</remarks>
     public override void Flush()
     {
         // No implementation needed for a decoding stream
     }
 
+    /// <inheritdoc/>
+    /// <remarks>Disposes the underlying input stream if <c>propagateDispose</c> was set in the constructor.</remarks>
     protected override void Dispose(bool disposing)
     {
         if (disposing)
@@ -222,16 +252,22 @@ public class Base64DecodingStream : Stream
         base.Dispose(disposing);
     }
 
+    /// <inheritdoc/>
+    /// <remarks>Not supported: always throws <see cref="NotSupportedException"/>.</remarks>
     public override long Seek(long offset, SeekOrigin origin)
     {
         throw new NotSupportedException();
     }
 
+    /// <inheritdoc/>
+    /// <remarks>Not supported: always throws <see cref="NotSupportedException"/>.</remarks>
     public override void SetLength(long value)
     {
         throw new NotSupportedException();
     }
 
+    /// <inheritdoc/>
+    /// <remarks>Not supported: always throws <see cref="NotSupportedException"/>.</remarks>
     public override void Write(byte[] buffer, int offset, int count)
     {
         throw new NotSupportedException();
