@@ -338,10 +338,33 @@ public sealed partial class JsonDeserializer
 
     private bool IsWhitelistedType(Type itemType)
     {
+        itemType = Nullable.GetUnderlyingType(itemType) ?? itemType;
+
         if (IsIntrinsicSafeType(itemType)) return true;
 
         if (settings.allowedTypes.Contains(itemType)) return true;
 
+        if (itemType.IsArray) return IsWhitelistedTypeArgument(itemType.GetElementType());
+
+        if (!IsWhitelistedByDefinitionOrNamespace(itemType)) return false;
+
+        // An allowed generic type must not be a detour to types that aren't allowed.
+        if (itemType.IsGenericType && !itemType.IsGenericTypeDefinition)
+        {
+            foreach (var typeArgument in itemType.GetGenericArguments())
+            {
+                if (!IsWhitelistedTypeArgument(typeArgument)) return false;
+            }
+        }
+
+        return true;
+    }
+
+    // Object is harmless as type argument, because the types of its actual values are proposed and checked separately.
+    private bool IsWhitelistedTypeArgument(Type type) => type == typeof(object) || IsWhitelistedType(type);
+
+    private bool IsWhitelistedByDefinitionOrNamespace(Type itemType)
+    {
         if (itemType.IsGenericType &&
             settings.allowedTypes.Contains(itemType.GetGenericTypeDefinition())) return true;
 

@@ -88,6 +88,35 @@ namespace FeatureLoom.Helpers
             Assert.Equal(typeof(int?), typeNameHelper.GetTypeFromSimplifiedName("System.Nullable<System.Int32>"));
         }
 
+        [Theory]
+        [InlineData("System.Int32", "[]", "")]
+        [InlineData("System.Int32", "*", "")]
+        [InlineData("System.Collections.Generic.List", "<System.Collections.Generic.List", "<System.Int32>")]
+        public void GetTypeFromSimplifiedName_ShouldNotResolveExcessivelyNestedNames(string start, string repeated, string end)
+        {
+            TypeNameHelper typeNameHelper = new TypeNameHelper();
+
+            // Before the fix, the recursion ended the process with a stack overflow.
+            const int depth = 100_000;
+            string name = start + string.Concat(System.Linq.Enumerable.Repeat(repeated, depth)) + end;
+            if (repeated.StartsWith("<")) name += new string('>', depth);
+            Assert.Null(typeNameHelper.GetTypeFromSimplifiedName(name));
+            Assert.Null(typeNameHelper.GetTypeFromSimplifiedName(new string('A', 1_000_000)));
+        }
+
+        [Fact]
+        public void GetTypeFromSimplifiedName_ShouldResolveNestedNamesUpToTheLimit()
+        {
+            TypeNameHelper typeNameHelper = new TypeNameHelper();
+
+            Type type = typeof(int);
+            for (int i = 0; i < 100; i++) type = type.MakeArrayType();
+            string name = typeNameHelper.GetSimplifiedTypeName(type);
+            Assert.Equal(type, typeNameHelper.GetTypeFromSimplifiedName(name));
+            Assert.Equal(type, typeNameHelper.GetTypeFromSimplifiedName(name));
+            Assert.Null(typeNameHelper.GetTypeFromSimplifiedName(name + "[]"));
+        }
+
         [Fact]
         public void MethodsShouldBeThreadSafe()
         {

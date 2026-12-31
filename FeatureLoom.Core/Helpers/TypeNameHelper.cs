@@ -34,6 +34,12 @@ namespace FeatureLoom.Helpers
         readonly private Dictionary<Type, string> typeToName = new Dictionary<Type, string>();
         readonly private FeatureLock typeToNameLock = null;
 
+        // Names can come from untrusted sources (e.g. "$type" in JSON), so their complexity and the size of the cache are limited:
+        // resolving is recursive, and there is an endless number of valid array and generic types.
+        private const int MaxNameLength = 16 * 1024;
+        private const int MaxNameNesting = 100;
+        private const int MaxCachedNames = 10_000;
+
         readonly private Dictionary<string, Type> nameToType = new Dictionary<string, Type>();
         readonly private FeatureLock nameToTypeLock = null;
 
@@ -103,13 +109,17 @@ namespace FeatureLoom.Helpers
         /// </example>
         /// </summary>
         /// <param name="typeName">The simplified type name string.</param>
+        /// <remarks>
+        /// To be safe for names from untrusted sources, names with more than 16384 characters or more than 100 array suffixes, generic
+        /// argument lists and nested types altogether are not resolved.
+        /// </remarks>
         /// <returns>The resolved <see cref="Type"/> object, or null if the type could not be found.</returns>
         public Type GetTypeFromSimplifiedName(string typeName)
         {
             if (nameToTypeLock == null)
             {
                 if (nameToType.TryGetValue(typeName, out Type type)) return type;
-                return LockedGetTypeFromSimplifiedName(typeName);
+                return LockedGetAndCacheType(typeName);
             }
 
             using (var lockHandle = nameToTypeLock.LockReadOnly())
@@ -118,8 +128,34 @@ namespace FeatureLoom.Helpers
 
                 lockHandle.UpgradeToWriteMode();
 
-                return LockedGetTypeFromSimplifiedName(typeName);
+                return LockedGetAndCacheType(typeName);
             }
+        }
+
+        private static bool IsTooComplex(string typeName)
+        {
+            if (typeName.Length > MaxNameLength) return true;
+            int nesting = 0;
+            foreach (char c in typeName)
+            {
+                // Besides the simplified names, Type.GetType also resolves pointers and references.
+                if (c == '[' || c == '<' || c == '+' || c == '*' || c == '&') nesting++;
+            }
+            return nesting > MaxNameNesting;
+        }
+
+        // Of nested names, only the complete name and the simple types are cached. All parts together would need a multiple of its length.
+        private Type LockedGetAndCacheType(string typeName)
+        {
+            if (IsTooComplex(typeName)) return null;
+            Type type = LockedGetTypeFromSimplifiedName(typeName);
+            LockedCacheType(typeName, type);
+            return type;
+        }
+
+        private void LockedCacheType(string typeName, Type type)
+        {
+            if (type != null && nameToType.Count < MaxCachedNames) nameToType[typeName] = type;
         }
 
         private string LockedGetSimplifiedTypeName(Type type)
@@ -182,7 +218,8 @@ namespace FeatureLoom.Helpers
 
         private Type LockedGetTypeFromSimplifiedName(string typeName)
         {
-            Type type;
+            if (nameToType.TryGetValue(typeName, out Type type)) return type;
+
             if (TryGetArraySuffixRank(typeName, out int rank, out int bracketIndex))
             {
                 // It's an array type ("[]" for single dimensional, "[,]", "[,,]", ... for multi-dimensional)
@@ -197,11 +234,13 @@ namespace FeatureLoom.Helpers
                 int paramListEnd = typeName.LastIndexOf('>');
                 if (paramListEnd <= paramListStart) return null;
                 int paramListLength = paramListEnd - paramListStart;
-                var genericTypeArgs = SplitTypeArguments(typeName.Substring(paramListStart, paramListLength))
-                    .Select(LockedGetTypeFromSimplifiedName)
-                    .ToArray();
-
-                if (genericTypeArgs.Any(t => t == null)) return null;
+                var genericTypeArgNames = SplitTypeArguments(typeName.Substring(paramListStart, paramListLength));
+                var genericTypeArgs = new Type[genericTypeArgNames.Count];
+                for (int i = 0; i < genericTypeArgs.Length; i++)
+                {
+                    genericTypeArgs[i] = LockedGetTypeFromSimplifiedName(genericTypeArgNames[i]);
+                    if (genericTypeArgs[i] == null) return null;
+                }
 
                 var genericTypeDefName = typeName.Substring(0, typeName.IndexOf('<')) + '`' + genericTypeArgs.Length;
 
@@ -222,6 +261,7 @@ namespace FeatureLoom.Helpers
                 // It's a simple type
                 type = GetTypeFromAssemblies(typeName, AppDomain.CurrentDomain.GetAssemblies().OrderByDescending(ass => checkedAssemblies.TryGetValue(ass, out var count) ? count.value : 0));
                 if (type == null) type = LoadAndGetTypeFromSupplementaryAssemblies(typeName);
+                LockedCacheType(typeName, type);
             }
 
             if (type == null)
@@ -231,7 +271,6 @@ namespace FeatureLoom.Helpers
                 catch (Exception) { type = null; }
             }
 
-            if (type != null) nameToType[typeName] = type;
             return type;
         }
 

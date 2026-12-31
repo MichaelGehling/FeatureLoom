@@ -32,7 +32,7 @@ Status: ✅ done, 🔄 in progress, ⬜ open.
 | 1 | Fix obvious bugs, verify unconfirmed candidates, scan the not yet reviewed namespaces | [01-bugs.md](01-bugs.md) | ✅ |
 | 2 | Docs infrastructure: manual template, XML doc rules, CS1591 per-folder mechanism, snippet tests, root README skeleton | [02-docs-concept.md](02-docs-concept.md) | ✅ |
 | 3 | Namespace work (tests + XML + manual) in waves | [03-namespace-work.md](03-namespace-work.md) | 🔄 |
-| 4 | Restructuring: Statemachines → Helpers, TCP/RPC → MessageFlow | [04-restructuring.md](04-restructuring.md) | ⬜ |
+| 4 | Restructuring: Statemachines → Helpers, TCP/RPC → MessageFlow | [04-restructuring.md](04-restructuring.md) | ✅ |
 | 5 | Security decision and execution | [05-security-decision.md](05-security-decision.md) | ✅ moved to Web |
 | 6 | Root README final version, PackageReadmeFile | [02-docs-concept.md](02-docs-concept.md) | ⬜ |
 
@@ -46,16 +46,13 @@ JSON deserializer strict mode (C57, C58) implemented with the recommended defaul
 | Collections | 80 → 99 | 89 → 100 | ✔ | ✅ phase 3, wave B (E68–E77) |
 | DependencyInversion | 92 | 77 → 100 | ✔ | ✅ phase 3, wave B (E62–E67) |
 | Extensions | 35 | 14 → 100 | ✔ | ✅ phase 3, wave A (E26–E45) |
-| Helpers | 78 → 96 | 88 → 100 | ✔ | ✅ phase 3, wave C (E93–E115, E119) (+ Statemachine from phase 4) |
+| Helpers | 78 → 96 | 88 → 100 | ✔ | ✅ phase 3, wave C (E93–E115, E119); `Statemachine<T>` from phase 4 (E169–E177) |
 | Logging | 51 → 97 | 0 → 100 | ✔ | ✅ phase 3, wave B (E78–E92) |
 | LogStorage | 96 | 72 → 100 | ✔ | ✅ phase 3, wave D (XML only) |
-| MessageFlow | 60–73 → 97 | 90+ → 100 | ✔ | ✅ phase 3, wave C (E116–E118) (+ TCP/RPC from phase 4) |
-| RPC | 57 | 2 | – | phase 4 |
+| MessageFlow | 60–73 → 97 | 90+ → 100 | ✔ | ✅ phase 3, wave C (E116–E118); from phase 4: RPC (E178–E190), TCP (E191–E202) |
 | Scheduling | 73 | 15 → 100 | ✔ | ✅ phase 3, wave A (E22–E25) |
 | ~~Security~~ | – | – | – | moved to `FeatureLoom.Web` (D4) |
 | Serialization | 78 → 96 (Serialization tests, net11+net48) | 31 → 100 | ✔ (JSON) | ✅ phase 3, wave C (E120–E133, E136–E168 fixed; C73 decided) |
-| Statemachines | 0 | 28 | – | phase 4 |
 | Storages | 23 | 0 | – | frozen (D3) |
 | Synchronization | 70 | 74 → 100 | ✔ | ✅ phase 3, wave B (E46–E58) |
-| TCP | 64 | 2 | – | phase 4 |
 | Time | 55 | 2 → 100 | ✔ | ✅ phase 3, wave A (E17–E21, C13) |

@@ -22,6 +22,89 @@ public class JsonHelperTests
         Assert.Equal("{\"a\":1}", json.Replace("\r", "").Replace("\n", "").Replace(" ", "").Replace("\t", ""));
     }
 
+    [Theory]
+    [InlineData("0")]
+    [InlineData("-0")]
+    [InlineData("-12.50e+3")]
+    [InlineData("1E5")]
+    [InlineData("1e400")]
+    [InlineData("true")]
+    [InlineData("false")]
+    [InlineData(" null\r\n\t")]
+    [InlineData("\"\"")]
+    [InlineData("\"\\\"\\\\\\/\\b\\f\\n\\r\\t\\u00aF { ] , \u00e4\"")]
+    [InlineData("{}")]
+    [InlineData("[ ]")]
+    [InlineData("{ \"a\" : 1 , \"b\":[1,{\"c\":[]},\"x\"], \"d\":{} }")]
+    [InlineData("[[],[[]],{\"a\":{}}]")]
+    public void IsValidJson_AcceptsOneJsonValue(string text)
+    {
+        Assert.True(JsonHelper.IsValidJson(text));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("  ")]
+    [InlineData("word")]
+    [InlineData("True")]
+    [InlineData("tru")]
+    [InlineData("truee")]
+    [InlineData("007")]
+    [InlineData("-")]
+    [InlineData("+1")]
+    [InlineData("1.")]
+    [InlineData(".5")]
+    [InlineData("1.e5")]
+    [InlineData("1e")]
+    [InlineData("1e+")]
+    [InlineData("NaN")]
+    [InlineData("1 2")]
+    [InlineData("1,2")]
+    [InlineData("\"open")]
+    [InlineData("\"open\\")]
+    [InlineData("\"open\\\"")]
+    [InlineData("\"\\x\"")]
+    [InlineData("\"\\u12\"")]
+    [InlineData("\"\\u12g4\"")]
+    [InlineData("\"line\nbreak\"")]
+    [InlineData("'a'")]
+    [InlineData("\"a\"b")]
+    [InlineData("\"a\",\"b\":1")]
+    [InlineData("{")]
+    [InlineData("{\"a\"")]
+    [InlineData("{\"a\":")]
+    [InlineData("{\"a\":}")]
+    [InlineData("{\"a\":1")]
+    [InlineData("{\"a\":1,}")]
+    [InlineData("{\"a\" 1}")]
+    [InlineData("{a:1}")]
+    [InlineData("{1:1}")]
+    [InlineData("{,}")]
+    [InlineData("[")]
+    [InlineData("[1")]
+    [InlineData("[1,]")]
+    [InlineData("[,1]")]
+    [InlineData("[1 2]")]
+    [InlineData("[1}")]
+    [InlineData("{\"a\":1]")]
+    [InlineData("[]]")]
+    [InlineData("]")]
+    [InlineData("{} {}")]
+    public void IsValidJson_RejectsEverythingElse(string text)
+    {
+        Assert.False(JsonHelper.IsValidJson(text));
+    }
+
+    [Fact]
+    public void IsValidJson_SupportsDeepNesting()
+    {
+        const int depth = 200_000;
+        string nested = new string('[', depth) + new string(']', depth);
+        Assert.True(JsonHelper.IsValidJson(nested));
+        Assert.False(JsonHelper.IsValidJson(nested + "]"));
+    }
+
     [Fact]
     public void DefaultDeserializer_IsNotStrict()
     {

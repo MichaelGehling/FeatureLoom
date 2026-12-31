@@ -2,7 +2,7 @@
 
 A practical guide to the `FeatureLoom.MessageFlow` namespace in `FeatureLoom.Core`.
 
-Status: **Stable**. RPC and TCP endpoints will move into this namespace ([plan](../../plans/core-improvement/04-restructuring.md)).
+Status: **Stable**
 
 MessageFlow provides a composable in-process messaging model based on:
 - sources (`IMessageSource`)
@@ -22,6 +22,10 @@ MessageFlow provides a composable in-process messaging model based on:
 - [Advanced APIs and Helper Usage](#advanced-apis-and-helper-usage)
 - [Target Framework Notes](#target-framework-notes)
 - [Related Namespaces](#related-namespaces)
+
+Further pages:
+- [01 Request/Response and RPC](docs/01-request-response-rpc.md)
+- [02 Remote Messaging over TCP](docs/02-tcp.md)
 
 ## Quick Start
 
@@ -63,7 +67,7 @@ sender.Send("System started");
 | `System.Threading.Channels` | Async producer/consumer queues. | No graph composition, routing or request/reply; MessageFlow's queue receivers cover the queue part and connect to the rest of a flow. |
 | Reactive Extensions (Rx) | Declarative stream queries with a large operator set (time windows, joins, …). | MessageFlow is endpoint-and-connector oriented with explicit operational nodes and has fewer query operators. |
 | MediatR-style dispatch | Dispatching commands, queries and notifications to handlers. | No topology, buffering or routing nodes. |
-| Brokers (RabbitMQ, Kafka, …) | Durable distribution across processes and machines. | MessageFlow runs in-process without infrastructure; persistence via LogStorage, remote messaging via TCP (being reworked). |
+| Brokers (RabbitMQ, Kafka, …) | Durable distribution across processes and machines. | MessageFlow runs in-process without infrastructure; persistence via LogStorage, remote messaging via [TCP](docs/02-tcp.md). |
 
 ## Feature Catalog
 
@@ -132,6 +136,24 @@ sender.Send("System started");
 - `MessageLogReader<T>`: Reads from log buffers and forwards entries in id order.
 - `ProcessingEndpoint<T>`: Delegate-based processing sink (sync/async, optional reject route).
 - `StatisticsMessageProbe<T1, T2>`: Probe endpoint for filtering, conversion, buffering, and time-slice statistics.
+
+### Remote Procedure Calls
+
+See [01 Request/Response and RPC](docs/01-request-response-rpc.md).
+
+- `RpcCallee`: Executes registered methods that are called by messages and sends the results back.
+- `QueuingRpcCallee`: Queues the calls until they are handled explicitly, e.g. in one specific thread.
+- `RpcCaller`: Calls the methods with typed parameters and results.
+- `StringRpcCaller`: Calls the methods by text, e.g. from a console or a web request.
+- `RpcException`: Reports a failed or unknown method to the caller.
+
+### Remote Messaging
+
+See [02 Remote Messaging over TCP](docs/02-tcp.md).
+
+- `TcpServerEndpoint`: Exchanges messages with any number of connected clients.
+- `TcpClientEndpoint`: Exchanges messages with a server and reconnects automatically.
+- `TcpConnection`: Identifies the connection of a received message, to answer only one client.
 
 ### Extension APIs
 
@@ -205,6 +227,8 @@ Console.WriteLine(length);
 // Expected output:
 // 11
 ```
+
+Named methods with parameters, errors and timeouts: see [01 Request/Response and RPC](docs/01-request-response-rpc.md).
 
 ### Queue Backpressure
 
@@ -657,4 +681,4 @@ The API and behavior are the same on all target frameworks.
 
 - [Synchronization](../Synchronization/): wait handles (`IAsyncWaitHandle`) implemented by the receivers.
 - [LogStorage](../LogStorage/README.md): `MessageLog<T>` can persist messages to a log, `MessageLogReader<T>` resumes reading from it after a restart.
-- `FeatureLoom.RPC` and `FeatureLoom.TCP`: remote calls and remote messaging over message flows (moving into MessageFlow).
+- [Serialization](../Serialization/README.md): the JSON format of messages that are sent via TCP.

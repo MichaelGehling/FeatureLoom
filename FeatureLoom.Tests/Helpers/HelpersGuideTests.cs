@@ -1,11 +1,13 @@
 using FeatureLoom.Collections;
 using FeatureLoom.Extensions;
+using FeatureLoom.MessageFlow;
 using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using Xunit;
 
@@ -14,6 +16,39 @@ namespace FeatureLoom.Helpers;
 /// <summary>Compiles and runs the snippets of FeatureLoom.Core/Helpers/README.md.</summary>
 public class HelpersGuideTests
 {
+    class Purchase { public int Attempts; public bool Shipped; }
+
+    [Fact]
+    public async Task Statemachine_JobsAndSteps()
+    {
+        using var testContext = TestHelper.PrepareTestContext();
+        CancellationToken cancellationToken = default;
+
+        var orderProcess = new Statemachine<Purchase>(
+          ("Paying", async (order, token) => { await Task.Delay(1, token); return ++order.Attempts < 2 ? "Paying" : "Shipping"; }),
+          ("Shipping", async (order, token) => { await Task.Delay(1, token); order.Shipped = true; return ""; }));
+
+        var job = orderProcess.CreateAndStartJob(new Purchase(), cancellationToken);
+        await job;
+        Assert.Equal(ExecutionState.Finished, job.ExecutionState);
+        Assert.Null(job.Exception);
+        Assert.True(job.Context.Shipped);
+        Assert.Equal(2, job.Context.Attempts);
+
+        job = orderProcess.CreateJob(new Purchase());
+        var updates = new List<string>();
+        job.UpdateSource.ProcessMessage<IStatemachineJob>(j => updates.Add($"{j.ExecutionState}: {j.CurrentStateName}"));
+
+        orderProcess.ExecuteNextState(job);
+        await job;
+        Assert.Equal(ExecutionState.Paused, job.ExecutionState);
+        Assert.Equal("Paying", job.CurrentStateName);
+        orderProcess.ContinueJob(job);
+        await job;
+        Assert.Equal(ExecutionState.Finished, job.ExecutionState);
+        Assert.Equal(new[] { "Executing: Paying", "Executing: Paying", "Paused: Paying", "Executing: Paying", "Executing: Shipping", "Finished: " }, updates);
+    }
+
     [Fact]
     public void QuickTour()
     {

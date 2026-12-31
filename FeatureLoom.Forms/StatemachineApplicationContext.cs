@@ -1,7 +1,7 @@
 ﻿using FeatureLoom.MessageFlow;
 using System;
 using System.Windows.Forms;
-using FeatureLoom.Statemachines;
+using FeatureLoom.Helpers;
 using System.Threading;
 
 namespace FeatureLoom.Forms
@@ -20,7 +20,9 @@ namespace FeatureLoom.Forms
             {
                 Application.DoEvents();
                 if (Application.OpenForms.Count == 0) _cts.Cancel();
-                if (j.IsCompleted) Application.ExitThread();
+                // IsCompleted only becomes true after the last update. The update may be sent by a thread-pool thread, so the context's
+                // own ExitThread must be used, because Application.ExitThread would only affect the calling thread.
+                if (j.ExecutionState != ExecutionState.Executing && j.ExecutionState != ExecutionState.Paused) ExitThread();
             });
 
             Application.Idle += StartJob;

@@ -31,6 +31,33 @@ namespace FeatureLoom.MessageFlow
         }
 
         [Fact]
+        public async Task CountQueuedMessages_counts_waiting_messages()
+        {
+            using var testContext = TestHelper.PrepareTestContext();
+
+            var forwarder = new QueueForwarder();
+            var sinkIsBusy = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var release = new ManualResetEventSlim(false);
+            forwarder.ConnectTo(new RecordingSink(msg =>
+            {
+                sinkIsBusy.TrySetResult(true);
+                release.Wait(10.Seconds());
+            }));
+            Assert.Equal(0, forwarder.CountQueuedMessages);
+
+            forwarder.Post(1);
+            await sinkIsBusy.Task;
+            Assert.Equal(0, forwarder.CountQueuedMessages);
+            forwarder.Post(2);
+            forwarder.Post(3);
+            Assert.Equal(2, forwarder.CountQueuedMessages);
+
+            release.Set();
+            using var cts = new CancellationTokenSource(10.Seconds());
+            await WaitUntilAsync(() => forwarder.CountQueuedMessages == 0, cts.Token);
+        }
+
+        [Fact]
         public async Task PostAsync_returns_immediately_and_forwards_eventually()
         {
             using var testContext = TestHelper.PrepareTestContext();

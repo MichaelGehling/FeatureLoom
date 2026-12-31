@@ -1,6 +1,7 @@
 using FeatureLoom.Helpers;
 using System;
 using System.Collections.Generic;
+using System.Threading;
 using System.Threading.Tasks;
 using Xunit;
 
@@ -259,6 +260,49 @@ public class SourceHelperTests
         Assert.Equal(new IMessageSink[] { a, c }, helper.source.GetConnectedSinks());
         helper.source.DisconnectFrom(c);
         Assert.Equal(new IMessageSink[] { a }, helper.source.GetConnectedSinks());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void SinkCanBeDisconnectedConcurrently(bool typed)
+    {
+        using var testContext = TestHelper.PrepareTestContext();
+
+        var helper = CreateHelper(typed);
+        var sink = new Forwarder();
+        using var barrier = new Barrier(3);
+        var disconnecting = new Task[2];
+        for (int t = 0; t < disconnecting.Length; t++)
+        {
+            disconnecting[t] = Task.Factory.StartNew(() =>
+            {
+                Exception exception = null;
+                for (int i = 0; i < 20_000; i++)
+                {
+                    barrier.SignalAndWait();
+                    try
+                    {
+                        helper.source.DisconnectFrom(sink);
+                    }
+                    catch (Exception e)
+                    {
+                        exception = e;
+                    }
+                    barrier.SignalAndWait();
+                }
+                if (exception != null) throw exception;
+            }, TaskCreationOptions.LongRunning);
+        }
+
+        for (int i = 0; i < 20_000; i++)
+        {
+            helper.source.ConnectTo(sink);
+            barrier.SignalAndWait();
+            barrier.SignalAndWait();
+        }
+        Task.WaitAll(disconnecting);
+        Assert.Equal(0, helper.source.CountConnectedSinks);
     }
 
     [Fact]

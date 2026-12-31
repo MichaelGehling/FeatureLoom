@@ -2,7 +2,7 @@
 
 Converts objects to and from JSON, compact binary records, Base64 streams and XML.
 
-Status: **Stable** (JSON, Base64 streams, `XmlHelper`), **Preview** (`SelectiveSerializer`). The unfinished encoder abstraction (`IDeserializer`, `IEncoder`, `EncoderRegistry`, `EncodedMessage`) is under review and may be removed ([plan](../../plans/core-improvement/01-bugs.md), C12).
+Status: **Stable** (JSON, Base64 streams, `XmlHelper`), **Preview** (`SelectiveSerializer`).
 
 ## Contents
 
@@ -116,7 +116,6 @@ Further members: `ToXmlElement`, `TryDeserializeXmlElement`, `TrySerializeToXmlE
 ## Target Framework Notes
 
 - The API is the same on all target frameworks. .NET 8+ builds use faster number and text paths internally.
-- `IDeserializer` has its span overloads only on netstandard2.1 / .NET 8+.
 
 ## Pitfalls and Limits
 

@@ -111,6 +111,11 @@ public sealed class QueueForwarder : IMessageFlowConnection
     public int CountThreads => numThreads;
 
     /// <summary>
+    /// Number of messages that are waiting to be forwarded. Messages that are currently being forwarded aren't counted.
+    /// </summary>
+    public int CountQueuedMessages => receiver.Count;
+
+    /// <summary>
     /// True when there are no connected sinks and forwarding is effectively disabled.
     /// Posting in that state returns immediately without enqueuing.
     /// </summary>

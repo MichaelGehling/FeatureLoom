@@ -10,7 +10,7 @@ Helpers collects reusable building blocks for:
 - type/name reflection utilities
 - thread-safe state replacement and lazy initialization
 - UTF-8 conversions and text extraction
-- robust try/catch wrappers and undo/redo workflows
+- robust try/catch wrappers, undo/redo workflows and asynchronous state machines
 
 ## Contents
 
@@ -68,7 +68,7 @@ If you are unsure where to start, jump to the feature group that matches your us
 - Binary encoding and file helpers:
   `Crc32`, `Crc32C`, `LittleEndian`, `VarUInt`, `AtomicFile`, `FileRetry`, `DiskSpace`.
 - Workflow/testing helpers:
-  `UndoRedo`, `TestHelper`.
+  `UndoRedo`, `Statemachine<T>`, `TestHelper`.
 
 ## Benefits and Comparison
 
@@ -76,7 +76,7 @@ If you are unsure where to start, jump to the feature group that matches your us
 - **Small composable utilities** without external dependencies and with the same API on all target frameworks.
 - **Allocation-aware primitives** for high-frequency paths: pools for any object, sliced buffers, lazy values as struct fields, UTF-8 formatting into byte arrays.
 - **Type and reflection helpers** with caching (type names, common types, deep clone/compare).
-- **Practical workflow helpers**: in-memory undo/redo with transactions, safe-execution wrappers, atomic file replacement.
+- **Practical workflow helpers**: in-memory undo/redo with transactions, asynchronous state machines with updates via MessageFlow, safe-execution wrappers, atomic file replacement.
 
 | Alternative | Focus | Compared with FeatureLoom |
 |---|---|---|
@@ -85,6 +85,7 @@ If you are unsure where to start, jump to the feature group that matches your us
 | `MemberwiseClone`, serialization round trip | Shallow copy; copy via a data format. | `DeepCloner` copies whole graphs including private state and shared references, without serializable types. |
 | `System.CommandLine` | CLI framework with generated help, validation and subcommands. | `ArgsHelper` is a small key/value parser without these features. |
 | Command/event sourcing | Durable, persistent history. | `UndoRedo` is in-memory only. |
+| `Stateless` (NuGet) | Trigger-driven state machines with guards, hierarchical states and graph export. | `Statemachine<T>` has no triggers or guards: states are executed as asynchronous jobs and decide the next state themselves. |
 
 ## Feature Catalog
 
@@ -144,6 +145,7 @@ If you are unsure where to start, jump to the feature group that matches your us
 ### Workflow and Test Helpers
 
 - `UndoRedo + UndoRedo.Transaction`: In-memory undo/redo with transaction grouping and async support.
+- `Statemachine<T> + IStatemachineJob`: Asynchronous state machines, executed as jobs that can be paused, interrupted and continued.
 - `TestHelper + nested helpers`: Test setup/context and port range pooling utilities.
 
 ## Helper Reference
@@ -731,6 +733,48 @@ var slice = buffer.GetSlice(64);
 buffer.ResizeSlice(ref slice, 96);
 ```
 
+### Statemachine<T> and IStatemachineJob
+
+- Purpose: Asynchronous workflows as named states. Each state is a function that returns the name of the next state, or an empty string (or null) to finish.
+- Benefit vs usual approach: The states are defined once and executed by any number of light-weight jobs that can be paused, interrupted, stepped, continued and observed.
+- Main options:
+  States take the context, the cancellation token, both or none; they are created from tuples `("Name", action)` or `new Statemachine<T>.State(...)`.
+  `ForceAsyncRun` (default `false`) executes jobs on the thread pool from the beginning, so starting never blocks the caller.
+- Key APIs: `CreateJob`, `CreateAndStartJob`, `StartJob`, `ContinueJob`, `ExecuteNextState`; on the job: `ExecutionState`, `CurrentStateName`, `Exception`, `PauseRequested`, `UpdateSource`.
+
+```csharp
+class Purchase { public int Attempts; public bool Shipped; }
+
+var orderProcess = new Statemachine<Purchase>(
+  ("Paying", async (order, token) => { await Task.Delay(1, token); return ++order.Attempts < 2 ? "Paying" : "Shipping"; }),
+  ("Shipping", async (order, token) => { await Task.Delay(1, token); order.Shipped = true; return ""; }));
+
+var job = orderProcess.CreateAndStartJob(new Purchase(), cancellationToken);
+await job;
+if (job.ExecutionState == ExecutionState.Failed) Console.WriteLine(job.Exception);
+```
+
+How a run ends:
+
+| `ExecutionState` | Reason | `ContinueJob` |
+|---|---|---|
+| `Finished` | a state returned an empty name | does nothing (`StartJob` starts from the beginning) |
+| `Paused` | `PauseRequested` was set, or `ExecuteNextState` executed its single state | continues with the next state |
+| `Interrupted` | the cancellation token was cancelled | continues with the next state, or repeats the state that was left with an `OperationCanceledException` |
+| `Failed` | a state threw an exception (see `Exception`) or returned an unknown name | repeats the state; after an unknown name, correct `CurrentStateName` first |
+
+Execute state by state and observe the progress via MessageFlow:
+
+```csharp
+var job = orderProcess.CreateJob(new Purchase());
+job.UpdateSource.ProcessMessage<IStatemachineJob>(j => Console.WriteLine($"{j.ExecutionState}: {j.CurrentStateName}"));
+
+orderProcess.ExecuteNextState(job);
+await job;                          // Paused, CurrentStateName is "Paying" (second attempt)
+orderProcess.ContinueJob(job);
+await job;                          // Finished
+```
+
 ### SwapHelper
 
 - Purpose: Swap two `ref` values.
@@ -811,6 +855,8 @@ var (success, value, ex) = await loadAsync.TryAsyncWithException();
   `TypeNameHelper()`
   `SupplementaryAssemblies` for extra assembly probing.
 - Key APIs: `GetSimplifiedTypeName`, `GetTypeFromSimplifiedName`, static `TypeNameHelper.Shared`.
+- Limits: names with more than 16384 characters or more than 100 generic argument lists, array suffixes and nested types in total aren't resolved
+  (`null`), because such names from untrusted sources could crash the process.
 
 ```csharp
 var helper = TypeNameHelper.Shared;
@@ -1156,6 +1202,9 @@ Console.WriteLine($"After scope: {left}");
 - **`RandomGenerator` is predictable without `crypto: true`.** Use the crypto variants for tokens, keys and anything security related; `Reset(seed)` only affects the calling thread.
 - **The UTF-8 decoders don't validate.** Invalid byte sequences are decoded without error instead of being replaced by U+FFFD; validate untrusted input separately if that matters.
 - **`UndoRedo`: an undo or redo action that throws is lost.** No inverse action is recorded, so history and state may diverge; let actions handle their own errors.
+- **`Statemachine<T>`: awaiting a job doesn't throw.** Check `ExecutionState` and `Exception` afterwards. In an update handler use `ExecutionState` as well: `IsCompleted` only becomes true after the last update.
+- **`Statemachine<T>`: a job can only be executed once at a time.** Starting or continuing an executing job throws an `InvalidOperationException`; awaiting a job that was never started as well.
+- **`Statemachine<T>`: a single unused lambda parameter is ambiguous.** `c => ...` may be the context or the token if the compiler can't tell from its use; write `(Purchase c) => ...`.
 - **`PatternExtractor`: an unterminated `{` is a placeholder until the end of the pattern.** It is not reported as an error.
 - **`TestHelper.PrepareTestContext` replaces services and the storage factories.** It is meant for tests only; dispose the context at the end of the test to return borrowed ports.
 - **`DeepCloner` and `DeepComparer` use reflection.** They cache per type, but are meant for tooling and correctness, not for every hot loop.
@@ -1179,4 +1228,5 @@ Console.WriteLine($"After scope: {left}");
 
 - [Collections](../Collections/): `ByteSegment`, `TextSegment` and lazy collections used together with the pooling helpers.
 - [Synchronization](../Synchronization/): locks used by the thread-safe helpers.
+- [MessageFlow](../MessageFlow/README.md): receives the updates of `Statemachine<T>` jobs.
 - [Serialization](../Serialization/README.md): main user of `Utf8Converter`, `SlicedBuffer<T>` and the pools.

@@ -231,6 +231,16 @@ public sealed partial class JsonDeserializer
         public TypeWhitelistMode typeWhitelistMode = TypeWhitelistMode.Disabled;
 
         /// <summary>
+        /// If <see langword="true"/>, the deserialization fails if the payload proposes a type that is unknown or not allowed by the
+        /// whitelist. By default, such a proposal is ignored and the value is read as the expected type.
+        /// </summary>
+        /// <remarks>
+        /// Useful for payloads from untrusted sources, where a type that isn't allowed is an error and not something to be tolerated.
+        /// The setting has no effect where proposed types are ignored (<see cref="ProposedTypeMode.Ignore"/>).
+        /// </remarks>
+        public bool rejectDisallowedProposedTypes = false;
+
+        /// <summary>
         /// Explicitly allowed types for whitelist checks.
         /// </summary>
         internal HashSet<Type> allowedTypes = new();
@@ -419,6 +429,10 @@ public sealed partial class JsonDeserializer
         /// <summary>
         /// Adds a type to the whitelist set.
         /// </summary>
+        /// <remarks>
+        /// A generic type definition such as <c>typeof(List&lt;&gt;)</c> allows all its closed types whose type arguments are allowed too.
+        /// A closed generic type is allowed as it is. An allowed type also allows its arrays.
+        /// </remarks>
         /// <param name="type">Allowed type.</param>
         public void AddAllowedType(Type type) => allowedTypes.Add(type);
 
@@ -431,6 +445,7 @@ public sealed partial class JsonDeserializer
         /// <summary>
         /// Adds a namespace prefix to the whitelist prefix set.
         /// </summary>
+        /// <remarks>The type arguments of a generic type from an allowed namespace must be allowed too.</remarks>
         /// <param name="prefix">Namespace prefix checked with ordinal comparison.</param>
         public void AddAllowedNamespacePrefix(string prefix)
         {
@@ -1775,6 +1790,9 @@ public sealed partial class JsonDeserializer
         /// <summary>Resolved whitelist mode.</summary>
         public readonly Settings.TypeWhitelistMode typeWhitelistMode;
 
+        /// <summary>Indicates whether unknown or not whitelisted proposed types let the deserialization fail.</summary>
+        public readonly bool rejectDisallowedProposedTypes;
+
         /// <summary>Compiled allowed-type set.</summary>
         public readonly HashSet<Type> allowedTypes;
 
@@ -1868,6 +1886,7 @@ public sealed partial class JsonDeserializer
             allowUninitializedObjectCreation = settings.allowUninitializedObjectCreation;
 
             typeWhitelistMode = settings.typeWhitelistMode;
+            rejectDisallowedProposedTypes = settings.rejectDisallowedProposedTypes;
             typeSelfConfigurationMode = settings.typeSelfConfigurationMode;
             allowedTypes = new(settings.allowedTypes);
             allowedNamespacePrefixes = new(settings.allowedNamespacePrefixes, StringComparer.Ordinal);

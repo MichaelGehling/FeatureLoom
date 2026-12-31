@@ -128,6 +128,11 @@ settings.AddForbiddenType(typeof(MyDangerousType));
 - **Whitelist** (disabled by default): `ForProposedTypesOnly` checks only payload-proposed types; `ForAllNonIntrinsicTypes`
   checks every non-intrinsic type the deserializer creates. Types referenced by a registered custom
   type name (`AddCustomTypeName`) count as explicitly trusted and skip the whitelist check.
+  - Type arguments and array elements are checked too: `List<Foo>` needs a permission for `List<>` and for `Foo`, unless the closed type
+    itself is allowed (`AddAllowedType<List<Foo>>()`).
+  - A proposed type that isn't allowed is ignored if the declared type can be created instead. With
+    `rejectDisallowedProposedTypes = true`, the deserialization fails, which is the better choice for untrusted sources.
+  - Type names with more than 16384 characters or 100 nestings are never resolved.
 
 ⚠ **Newtonsoft**: `TypeNameHandling.Auto/Objects/All` without a restrictive `ISerializationBinder`
 allows gadget-chain attacks (e.g. via `System.Windows.Data.ObjectDataProvider`). This is a

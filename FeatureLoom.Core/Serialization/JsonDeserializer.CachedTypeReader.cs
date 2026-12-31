@@ -672,22 +672,16 @@ public sealed partial class JsonDeserializer
             // Inside a recursive scope the cache above was bypassed, so registered custom names must be resolved here.
             // Like on the cached path, explicitly registered names are trusted without the whitelist check.
             bool isCustomTypeName = recursiveContext != null && customTypeNameTypes.TryGetValue(proposedTypeBytes, out proposedType);
+            // It also resolves assembly qualified names, which were written by older versions.
             if (!isCustomTypeName) proposedType = TypeNameHelper.Shared.GetTypeFromSimplifiedName(proposedTypename);
-            if (proposedType == null)
-            {
-                // Try old format with assembly name for backward compatibility
-                try
-                {
-                    proposedType = Type.GetType(proposedTypename, false, true);
-                }
-                catch
-                {
-                    // Ignore any exceptions from Type.GetType and treat it as type not found, to be consistent with TypeNameHelper behavior.
-                }
-            }
 
             isProposedTypeAllowed = proposedType != null &&
                 (isCustomTypeName || settings.typeWhitelistMode == Settings.TypeWhitelistMode.Disabled || IsWhitelistedType(proposedType));
+            // Checked before the name is cached, so rejected payloads can't fill the cache.
+            if (settings.rejectDisallowedProposedTypes && !isProposedTypeAllowed)
+            {
+                throw new Exception($"The proposed type '{proposedTypename}' is unknown or not whitelisted.");
+            }
             if (recursiveContext == null) proposedTypeReaderCache[proposedTypeBytes] = (proposedTypeBytes, proposedType, isProposedTypeAllowed, null);
         }
 

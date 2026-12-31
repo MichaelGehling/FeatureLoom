@@ -385,6 +385,8 @@ namespace FeatureLoom.MessageFlow
             changeLock.Enter();
             try
             {
+                // Another thread may have disconnected the last sink meanwhile.
+                if (sinks == null) return;
                 if (sinks.Length == 1)
                 {
                     if (!sinks[0].TryGetTarget(out IMessageSink target) || target == sink)

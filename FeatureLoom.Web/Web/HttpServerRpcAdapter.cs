@@ -1,7 +1,6 @@
 ﻿using FeatureLoom.MessageFlow;
 using FeatureLoom.Extensions;
 using FeatureLoom.Logging;
-using FeatureLoom.RPC;
 using System;
 using System.Net;
 using System.Threading;
@@ -56,6 +55,21 @@ namespace FeatureLoom.Web
             {
                 OptLog.WARNING()?.Build("Web RPC request timed out", cancelException);
                 return HandlerResult.Handled_RequestTimeout();
+            }
+            catch (RpcException rpcException) when (rpcException.MethodNotFound)
+            {
+                OptLog.WARNING()?.Build("Web RPC request for an unknown method", rpcException);
+                return HandlerResult.Handled_NotFound();
+            }
+            catch (RpcException rpcException)
+            {
+                OptLog.ERROR()?.Build("Web RPC request failed", rpcException);
+                return HandlerResult.Handled_InternalServerError();
+            }
+            catch (ArgumentException argumentException)
+            {
+                OptLog.WARNING()?.Build("Web RPC request is invalid", argumentException);
+                return HandlerResult.Handled_BadRequest();
             }
             catch (Exception e)
             {

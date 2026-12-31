@@ -19,6 +19,17 @@ public static class JsonHelper
     /// Setting it replaces the instance in the current <see cref="JsonHelperService"/>.
     /// </summary>
     public static JsonDeserializer DefaultDeserializer { get => Service<JsonHelperService>.Instance.DefaultDeserializer; set => Service<JsonHelperService>.Instance.DefaultDeserializer = value; }
+
+    /// <summary>
+    /// Checks if a text is exactly one valid JSON value (RFC 8259), optionally surrounded by whitespace. Nothing is deserialized.
+    /// </summary>
+    /// <remarks>
+    /// Unlike the <see cref="JsonDeserializer"/>, which accepts some deviations and ignores text behind the first value, this check is
+    /// strict. Use it before inserting a text into other JSON. Duplicate field names are not detected.
+    /// </remarks>
+    /// <param name="text">The text to check.</param>
+    /// <returns>True if the text is one valid JSON value; false otherwise, also for null.</returns>
+    public static bool IsValidJson(string text) => text != null && new JsonSyntaxChecker(text).IsValid();
 }
 
 /// <summary>

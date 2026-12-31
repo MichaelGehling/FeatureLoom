@@ -82,24 +82,21 @@ Service<Settings>.Instance.Timeout = 5.Seconds();
 
 ## Namespace map
 All namespaces are part of `FeatureLoom.Core` and start with `FeatureLoom.`.
-Status: **Stable** = ready to use · **Preview** = usable, API or format may change · **Legacy** = works, rework planned · **Planned for removal** = will be replaced.
+Status: **Stable** = ready to use · **Preview** = usable, API or format may change · **Planned for removal** = will be replaced.
 
 | Namespace | Purpose | Status | Manual |
 |---|---|---|---|
-| `MessageFlow` | Local messaging: senders, receivers, connectors and endpoints, sync and async | Stable | [README](FeatureLoom.Core/MessageFlow/README.md) |
+| `MessageFlow` | Local messaging: senders, receivers, connectors and endpoints, sync and async; remote procedure calls; remote messaging via TCP | Stable | [README](FeatureLoom.Core/MessageFlow/README.md) |
 | `Serialization` | JSON serializer/deserializer, compact `SelectiveSerializer`, Base64 streams, XML helpers | Stable (JSON, Base64), Preview (Selective) | [README](FeatureLoom.Core/Serialization/README.md), [JSON docs](FeatureLoom.Core/Serialization/docs/README.md) |
 | `LogStorage` | Embedded file-based append-only log with queries, compression, retention, crash recovery | Preview (file format not yet released) | [README](FeatureLoom.Core/LogStorage/README.md), [file formats](FeatureLoom.Core/LogStorage/docs/FileFormats.md) |
 | `Synchronization` | `MicroLock`, `FeatureLock`, `MicroValueLock`, async wait handles and events, task helpers, shared data | Stable | [README](FeatureLoom.Core/Synchronization/README.md) |
 | `DependencyInversion` | `Service<T>` locator with named and context-local instances, `Factory` | Stable | [README](FeatureLoom.Core/DependencyInversion/README.md) |
-| `Helpers` | Pools, buffers, lazy values, `UndoRedo`, misc helpers | Stable | [README](FeatureLoom.Core/Helpers/README.md) |
+| `Helpers` | Pools, buffers, lazy values, `UndoRedo`, `Statemachine<T>`, misc helpers | Stable | [README](FeatureLoom.Core/Helpers/README.md) |
 | `Collections` | Circular log buffer, in-memory cache, priority queue, lazy collections, byte/text segments, string caches | Stable | [README](FeatureLoom.Core/Collections/README.md) |
 | `Extensions` | Extension methods for strings, collections, numbers, tasks, … | Stable | [README](FeatureLoom.Core/Extensions/README.md) |
 | `Time` | `AppTime`, time extensions (`42.Seconds()`), `TimeFrame`, `TimeKeeper` | Stable | [README](FeatureLoom.Core/Time/README.md) |
 | `Scheduling` | Scheduler service for timed and recurring actions, delayed invocation | Stable | [README](FeatureLoom.Core/Scheduling/README.md) |
 | `Logging` | `Log` and filtered `OptLog` facades; console, file and in-memory loggers connected via MessageFlow | Stable | [README](FeatureLoom.Core/Logging/README.md) |
-| `RPC` | Remote procedure calls over MessageFlow connections | Legacy, moves into `MessageFlow` | – |
-| `TCP` | MessageFlow endpoints for TCP servers and clients | Legacy, moves into `MessageFlow` | – |
-| `Statemachines` | State machines whose states run as sync/async jobs | Preview, moves into `Helpers` | – |
 | `Storages` | Generic storage service interface (files, memory, certificates) | Planned for removal (replaced by an object storage) | – |
 
 ## Performance
