@@ -104,6 +104,19 @@ public sealed partial class JsonDeserializer
         public int initialBufferSize = 1024 * 128;
 
         /// <summary>
+        /// The size in bytes up to which the buffer may grow while reading from a stream. A value has to fit into the buffer completely,
+        /// so this limits the memory that can be occupied by a stream from an untrusted source.
+        /// </summary>
+        /// <remarks>
+        /// If a value is larger, the deserialization fails with an <see cref="System.IO.InvalidDataException"/> and the buffered part is
+        /// discarded, so the next read starts within that value. Use <see cref="JsonDeserializer.SkipBufferUntil"/> to continue behind it.
+        /// Otherwise, <see cref="InputFormat.JsonLines"/> continues with the next line after the next failure, but the rest of the
+        /// large value may cause several failures or contain a fragment that is read as a value.
+        /// Values that fit into <see cref="initialBufferSize"/> are always accepted. There is no limit by default.
+        /// </remarks>
+        public int maxBufferSize = int.MaxValue;
+
+        /// <summary>
         /// If <see langword="true"/>, object arrays (object[]) may be converted to a common typed array when possible.
         /// </summary>
         public bool castObjectArrayToCommonTypeArray = true;
@@ -567,6 +580,10 @@ public sealed partial class JsonDeserializer
             /// rest of the faulty line is skipped, so the next deserialization starts with the
             /// next line.
             /// </summary>
+            /// <remarks>
+            /// A line feed ends the value, so values that contain raw line breaks (e.g. indented JSON) are not supported. They usually
+            /// fail, but may be accepted if the following lines are already buffered. Use <see cref="Json"/> for such input.
+            /// </remarks>
             JsonLines = 1
         }
 
@@ -1748,6 +1765,9 @@ public sealed partial class JsonDeserializer
         /// <summary>Resolved initial buffer size.</summary>
         public readonly int initialBufferSize;
 
+        /// <summary>Resolved maximum buffer size for streams.</summary>
+        public readonly int maxBufferSize;
+
         /// <summary>Resolved cast-to-common-array setting.</summary>
         public readonly bool castObjectArrayToCommonTypeArray;
 
@@ -1873,6 +1893,7 @@ public sealed partial class JsonDeserializer
             addCaseVariantsForCustomTypeNames = settings.addCaseVariantsForCustomTypeNames;
 
             initialBufferSize = settings.initialBufferSize.ClampLow(1024 * 16); // minimum 16KB buffer size to avoid too many resizes for larger JSON inputs
+            maxBufferSize = settings.maxBufferSize.ClampLow(initialBufferSize);
             castObjectArrayToCommonTypeArray = settings.castObjectArrayToCommonTypeArray;
             rethrowExceptions = settings.rethrowExceptions;
             maxDepth = RoundUpMaxDepth(settings.maxDepth);

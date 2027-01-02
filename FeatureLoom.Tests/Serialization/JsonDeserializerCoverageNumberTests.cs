@@ -2,6 +2,7 @@ using FeatureLoom.Helpers;
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Numerics;
 using System.Text;
 using Xunit;
 using static FeatureLoom.Serialization.JsonDeserializerCoverageHelpers;
@@ -502,24 +503,62 @@ namespace FeatureLoom.Serialization
             Assert.Equal(array[0], chunked[0]);
         }
 
+        /// <summary>
+        /// Returns the double closest to digits * 10^exponent (ties to even), computed with exact integer
+        /// arithmetic. Only valid for results in the normal double range.
+        /// </summary>
+        private static double RoundExactly(long digits, int exponent)
+        {
+            if (digits == 0) return 0.0;
+            BigInteger numerator = digits;
+            BigInteger denominator = BigInteger.One;
+            if (exponent >= 0) numerator *= BigInteger.Pow(10, exponent);
+            else denominator = BigInteger.Pow(10, -exponent);
+
+            // Scale by powers of two until the quotient has exactly 53 bits.
+            int binaryExponent = 0;
+            while (numerator < (denominator << 52)) { numerator <<= 1; binaryExponent--; }
+            while (numerator >= (denominator << 53)) { denominator <<= 1; binaryExponent++; }
+
+            BigInteger mantissa = BigInteger.DivRem(numerator, denominator, out BigInteger remainder);
+            int comparedToHalf = (remainder * 2).CompareTo(denominator);
+            if (comparedToHalf > 0 || (comparedToHalf == 0 && !mantissa.IsEven)) mantissa += 1;
+            return (double)(long)mantissa * Math.Pow(2, binaryExponent);
+        }
+
         [Fact]
         public void Double_ShortMantissa_IsCorrectlyRoundedOnAllReadPaths()
         {
             // Values with up to 15 significant digits and a net decimal exponent within ±22 (the exact
-            // fast path range) must match the framework parser exactly, whether read as scalar, via the
-            // bulk array reader or from a stream that splits numbers across buffer windows.
+            // fast path range) must be correctly rounded, whether read as scalar, via the bulk array
+            // reader or from a stream that splits numbers across buffer windows.
+            // double.Parse is no valid reference on .NET Framework: it is off by 1 ULP for some values,
+            // e.g. -3166.63e-4 yields -0.31666300000000003 instead of -0.316663.
             var random = new Random(4711);
             var texts = new List<string>();
+            var expectedValues = new List<double>();
             for (int i = 0; i < 2000; i++)
             {
                 long digits = (long)(random.NextDouble() * Math.Pow(10, random.Next(1, 16)));
                 string text = digits.ToString(System.Globalization.CultureInfo.InvariantCulture);
                 int point = random.Next(0, text.Length + 1);
+                int netExponent = point - text.Length;
                 if (point < text.Length) text = text.Substring(0, point) + "." + text.Substring(point);
                 if (text.StartsWith(".")) text = "0" + text;
-                if (random.Next(3) == 0) text += "e" + random.Next(-7, 8).ToString(System.Globalization.CultureInfo.InvariantCulture);
-                if (random.Next(2) == 0) text = "-" + text;
+                if (random.Next(3) == 0)
+                {
+                    int exponent = random.Next(-7, 8);
+                    netExponent += exponent;
+                    text += "e" + exponent.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                }
+                double expected = RoundExactly(digits, netExponent);
+                if (random.Next(2) == 0)
+                {
+                    text = "-" + text;
+                    expected = -expected;
+                }
                 texts.Add(text);
+                expectedValues.Add(expected);
             }
 
             var deserializer = Create();
@@ -528,7 +567,11 @@ namespace FeatureLoom.Serialization
             Assert.True(deserializer.TryDeserialize(new ChunkedStream(json, 7), out double[] chunked));
             for (int i = 0; i < texts.Count; i++)
             {
-                double expected = double.Parse(texts[i], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture);
+                double expected = expectedValues[i];
+#if NET
+                double parsed = double.Parse(texts[i], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture);
+                Assert.True(expected == parsed, $"{texts[i]}: expected {expected:R}, framework parser {parsed:R}");
+#endif
                 Assert.True(deserializer.TryDeserialize(texts[i], out double scalar), texts[i]);
                 Assert.True(expected == scalar, $"{texts[i]}: expected {expected:R}, scalar {scalar:R}");
                 Assert.True(expected == array[i], $"{texts[i]}: expected {expected:R}, array {array[i]:R}");

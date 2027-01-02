@@ -104,7 +104,7 @@ namespace FeatureLoom.Serialization
         [Fact] public void DateTimeOffsetKeys() => AssertKeys(new DateTimeOffset(2020, 1, 2, 3, 4, 5, TimeSpan.Zero), new DateTimeOffset(2020, 1, 2, 3, 4, 5, TimeSpan.FromHours(5.75)), "2020-01-02T03:04:05+00:00", "2020-01-02T03:04:05+05:45");
         [Fact] public void TimeSpanKeys() => AssertKeys(TimeSpan.FromSeconds(1), TimeSpan.FromDays(-2), "00:00:01", "-2.00:00:00");
 
-#if NET6_0_OR_GREATER && !CORE_NETSTANDARD2_0
+#if NET6_0_OR_GREATER && !CORE_NETSTANDARD2_0 && !CORE_NETSTANDARD2_1
         [Fact] public void DateOnlyKeys() => AssertKeys(new DateOnly(2020, 1, 2), new DateOnly(1999, 12, 31), "2020-01-02", "1999-12-31");
         [Fact] public void TimeOnlyKeys() => AssertKeys(new TimeOnly(1, 2, 3), new TimeOnly(23, 59, 59, 999), "01:02:03", "23:59:59.9990000");
 #endif

@@ -91,6 +91,7 @@ options of its type. Details and examples: [03 Type configuration](03-type-confi
 | `castObjectArrayToCommonTypeArray` | `true` | – |
 | `useStringCache`, `stringCacheBitSize`, `stringCacheMaxLength` | `true`, `12` (4096 entries), `128` | [03](03-type-configuration.md), [08](08-performance.md) |
 | `initialBufferSize` | 128 KB | [08](08-performance.md), [09](09-continuous-deserialization.md) |
+| `maxBufferSize` | unlimited | largest accepted value of a stream ([page 09](09-continuous-deserialization.md)) |
 | `typeSelfConfigurationMode` | `IgnoreButWarn` | [03](03-type-configuration.md) |
 
 ## Configuration tree

@@ -116,7 +116,7 @@ public sealed partial class JsonDeserializer
         deserializerSettings = deserializerSettings ?? new Settings();
         this.settings = new CompiledSettings(deserializerSettings);            
         this.refResolutionEnabled = settings.referenceResolutionMode != Settings.ReferenceResolutionMode.ForceDisabled;
-        buffer.Init(settings.initialBufferSize);            
+        buffer.Init(settings.initialBufferSize, settings.maxBufferSize);
         preparationApi = new PreparationApi(this);
         extensionApi = new ExtensionApi(this);
         isPopulating = settings.populateExistingMembers;
@@ -333,9 +333,11 @@ public sealed partial class JsonDeserializer
     {
         while (true)
         {
-            buffer.ResetAfterBufferExceededException();
-
-            ResetRefResolutionHelper();
+            if (!TryPrepareRetryAfterBufferExceeded())
+            {
+                item = default;
+                return false;
+            }
 
             if (!buffer.TryReadFromStream() && !IsAnyDataLeftUnlocked())
             {
@@ -394,6 +396,27 @@ public sealed partial class JsonDeserializer
         }
     }
 
+    /// <summary>
+    /// Makes room in the buffer after a <see cref="BufferExceededException"/>, so reading the value can be repeated.
+    /// Returns false (or throws, if configured) if the value is too large.
+    /// </summary>
+    private bool TryPrepareRetryAfterBufferExceeded()
+    {
+        if (buffer.TryResetAfterBufferExceededException())
+        {
+            ResetRefResolutionHelper();
+            return true;
+        }
+        var e = new InvalidDataException($"A JSON value is larger than the maximum buffer size ({buffer.MaxSize} bytes).");
+        ResetDecodingState();
+        // The rest of the value is not awaited here: it may be endless, and the caller may want to stop reading.
+        if (!settings.jsonLines || !buffer.TryMoveToLineFeed()) buffer.DiscardTooLargeValue(e);
+        Reset();
+        if (settings.logCatchedExceptions) OptLog.ERROR()?.Build("Deserialization failed.", e);
+        if (settings.rethrowExceptions) throw e;
+        return false;
+    }
+
     private bool TryDeserializeUnlocked(Type itemType, out object item)
     {
         item = default;
@@ -428,10 +451,7 @@ public sealed partial class JsonDeserializer
             }
             catch (BufferExceededException)
             {
-
-                buffer.ResetAfterBufferExceededException();
-
-                ResetRefResolutionHelper();
+                if (!TryPrepareRetryAfterBufferExceeded()) return false;
 
                 if (!buffer.TryReadFromStream() && !IsAnyDataLeftUnlocked())
                 {
@@ -494,10 +514,7 @@ public sealed partial class JsonDeserializer
             }
             catch (BufferExceededException)
             {
-
-                buffer.ResetAfterBufferExceededException();
-
-                ResetRefResolutionHelper();
+                if (!TryPrepareRetryAfterBufferExceeded()) return false;
 
                 if (!buffer.TryReadFromStream() && !IsAnyDataLeftUnlocked())
                 {

@@ -81,6 +81,14 @@ namespace FeatureLoom.Serialization
         }
 
 
+        /// <summary>
+        /// Writing to the target stream failed. Allows to distinguish it from a failed serialization of the item.
+        /// </summary>
+        internal sealed class StreamWriteException : IOException
+        {
+            public StreamWriteException(Exception innerException) : base("Failed writing to stream", innerException) { }
+        }
+
         void FinishSerialization()
         {
             writer.ResetBuffer();
@@ -367,6 +375,8 @@ namespace FeatureLoom.Serialization
         /// <summary>
         /// Serializes the item as UTF-8 JSON to the stream. Full buffers are written synchronously while serializing;
         /// the remaining buffer is written before the method returns. The stream is neither flushed nor disposed.
+        /// If the serialization fails in the JSON Lines format after a part was already written, the broken line is terminated,
+        /// so the following values stay readable.
         /// </summary>
         /// <param name="stream">The target stream.</param>
         /// <param name="item">The item to serialize; null is written as <c>null</c>.</param>
@@ -404,6 +414,11 @@ namespace FeatureLoom.Serialization
                 writer.WriteRootValueTerminator();
                 writer.WriteBufferToStream();
             }
+            catch (Exception e) when (settings.jsonLines && !(e is StreamWriteException))
+            {
+                writer.TerminateBrokenLine();
+                throw;
+            }
             finally
             {
                 FinishSerialization();
@@ -429,7 +444,7 @@ namespace FeatureLoom.Serialization
                 {
                     writer.WriteNullValue();
                     writer.WriteRootValueTerminator();
-                    await writer.WriteBufferToStreamAsync();
+                    await writer.WriteBufferToStreamAsync().ConfiguredAwait();
                     return;
                 }
 
@@ -450,11 +465,16 @@ namespace FeatureLoom.Serialization
                 }
 
                 writer.WriteRootValueTerminator();
-                await writer.WriteBufferToStreamAsync();
+                await writer.WriteBufferToStreamAsync().ConfiguredAwait();
+            }
+            catch (Exception e) when (settings.jsonLines && !(e is StreamWriteException))
+            {
+                await writer.CompleteAsyncModeAndTerminateBrokenLineAsync().ConfiguredAwait();
+                throw;
             }
             finally
             {
-                await writer.CompleteAsyncModeAsync();
+                await writer.CompleteAsyncModeAsync().ConfiguredAwait();
                 FinishSerialization();
                 serializerLock.Exit();
             }

@@ -304,7 +304,7 @@ namespace FeatureLoom.Serialization
             Assert.Equal(new Guid("01234567-89ab-cdef-0123-456789abcdef"), g);
         }
 
-#if NET6_0_OR_GREATER && !CORE_NETSTANDARD2_0
+#if NET6_0_OR_GREATER && !CORE_NETSTANDARD2_0 && !CORE_NETSTANDARD2_1
         [Fact]
         public void DateOnlyAndTimeOnly_EmptyNullAndInvalid()
         {

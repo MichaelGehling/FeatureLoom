@@ -102,7 +102,7 @@ namespace FeatureLoom.Serialization
         [Fact] public void JsonFragment_Matrix() => AssertValueTypeMatrix(new JsonFragment("{\"a\":[1,2]}"), "{\"a\":[1,2]}", true);
         [Fact] public void TextSegment_Matrix() => AssertValueTypeMatrix(new TextSegment("xx\"ab\"xx", 2, 4), "\"\\\"ab\\\"\"", true);
 
-#if NET6_0_OR_GREATER && !CORE_NETSTANDARD2_0
+#if NET6_0_OR_GREATER && !CORE_NETSTANDARD2_0 && !CORE_NETSTANDARD2_1
         [Fact] public void DateOnly_Matrix() => AssertValueTypeMatrix(new DateOnly(2021, 3, 4), "\"2021-03-04\"", true);
         [Fact] public void TimeOnly_Matrix() => AssertValueTypeMatrix(new TimeOnly(5, 6, 7, 8), "\"05:06:07.0080000\"", true);
 #endif

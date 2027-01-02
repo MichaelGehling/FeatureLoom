@@ -2,6 +2,7 @@ using FeatureLoom.Synchronization;
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Threading;
 using System.Threading.Tasks;
 using FeatureLoom.Extensions;
 using System.Runtime.CompilerServices;
@@ -59,8 +60,23 @@ public sealed partial class JsonDeserializer
         bool valueScanEscape;
         bool valueScanStarted;
         bool valueScanComplete;
+
+        // The current value is known to be buffered completely (JSON Lines: including its line feed), so the parser never
+        // needs to read from the stream. If it still tries to, it only looks ahead (numbers) or the value is broken.
+        bool valueBuffered;
+        public bool ValueBuffered { set => valueBuffered = value; }
+
+        // The stream may only grow the buffer up to this size. Can be changed between two values.
+        int maxSize = MAX_ARRAY_LENGTH;
+        public int MaxSize { get => maxSize; set => maxSize = value.ClampHigh(MAX_ARRAY_LENGTH); }
+        const int MAX_ARRAY_LENGTH = 0x7FFFFFC7;
+
+        CancellationToken cancellationToken;
+        Exception readException;
+        /// <summary>Why the last read from the stream failed, or null if it was successful or the regular end.</summary>
+        public Exception ReadException => readException;
+
         public bool HasPendingRead => pendingRead != null;
-        public bool NeedsCompaction => bufferStartPos > bufferResetLevel;
 
         public byte CurrentByte => buffer[bufferPos];
         public int BufferPos { get{ return bufferPos; } set{ bufferPos = value; } }
@@ -68,20 +84,23 @@ public sealed partial class JsonDeserializer
 
         public byte[] InternalBuffer => buffer;
 
-        public void Init(int bufferSize)
+        public void Init(int bufferSize, int maxSize)
         {
+            MaxSize = maxSize;
             buffer = new byte[bufferSize];
             bufferResetLevel = (int)(bufferSize * 0.8);
         }
 
-        public void SetSource(Stream stream)
+        public void SetSource(Stream stream, CancellationToken cancellationToken = default)
         {
             // A pending read advances the stream position, so it must be taken over before the
             // position is compared, otherwise it would be mistaken for an external seek.
-            if (pendingRead != null) CompletePendingRead();
+            // If the source stays the same live stream, it must not be waited for.
+            if (pendingRead != null && (streamCanSeek || stream != this.stream)) CompletePendingRead();
             // When the same stream is reused, the cached streamCanSeek is used instead of querying
             // the virtual Stream.CanSeek again. On a FileStream that property is backed by a
             // SafeFileHandle check and is surprisingly expensive to call on every deserialization.
+            this.cancellationToken = cancellationToken;
             if (stream == this.stream && (!streamCanSeek || lastStreamPosition == stream.Position)) return;
 
             bool canSeek = stream.CanSeek;
@@ -89,6 +108,7 @@ public sealed partial class JsonDeserializer
             this.stream = stream;
             this.streamCanSeek = canSeek;
             lastStreamPosition = canSeek ? stream.Position : -1;
+            readException = null;
         }
 
         public void SetSource(string str)
@@ -109,6 +129,7 @@ public sealed partial class JsonDeserializer
                 ResetBuffer(false, true, maxRequiredSize);
                 bufferFillLevel = Encoding.UTF8.GetBytes(str, 0, str.Length, buffer, 0);
             }
+            readException = null;
         }
 
         public void SetSource(ByteSegment bytes)
@@ -124,6 +145,7 @@ public sealed partial class JsonDeserializer
             var source = bytes.AsArraySegment;
             Array.Copy(source.Array, source.Offset, buffer, 0, size);
             bufferFillLevel = size;
+            readException = null;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -156,6 +178,7 @@ public sealed partial class JsonDeserializer
 
         public bool TryReadFromStream()
         {
+            if (valueBuffered) return false;
             if (pendingRead != null)
             {
                 // Blocks if the read-ahead has not completed yet (accepted sync-over-async compromise,
@@ -166,7 +189,7 @@ public sealed partial class JsonDeserializer
             }
 
             if (stream == null) return false;
-            if (!stream.CanRead) return false;
+            if (!stream.CanRead || cancellationToken.IsCancellationRequested) return false;
 
             int bufferSizeLeft = buffer.Length - bufferFillLevel;
             if (bufferSizeLeft == 0)
@@ -180,8 +203,9 @@ public sealed partial class JsonDeserializer
                 ApplyRead(bytesRead);
                 result = bytesRead > 0;
             }
-            catch
+            catch (Exception e)
             {
+                readException = e;
                 result = false;
             }
             if (result) StartReadAhead();
@@ -191,6 +215,7 @@ public sealed partial class JsonDeserializer
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private void ApplyRead(int bytesRead)
         {
+            readException = null;
             totalBytesRead += bytesRead;
             bufferFillLevel += bytesRead;
             // Reads are the only place that advances the stream, so the position can be tracked
@@ -210,17 +235,18 @@ public sealed partial class JsonDeserializer
             {
                 pendingReadLastLf = -1;
                 pendingReadScanned = scanLineFeeds;
-                pendingRead = scanLineFeeds ? ReadAndScanAsync(stream, buffer, bufferFillLevel, free) : stream.ReadAsync(buffer, bufferFillLevel, free);
+                pendingRead = scanLineFeeds ? ReadAndScanAsync(stream, buffer, bufferFillLevel, free) : stream.ReadAsync(buffer, bufferFillLevel, free, cancellationToken);
             }
-            catch
+            catch (Exception e)
             {
+                readException = e;
                 pendingRead = null;
             }
         }
 
         private async Task<int> ReadAndScanAsync(Stream source, byte[] target, int offset, int count)
         {
-            int bytesRead = await source.ReadAsync(target, offset, count).ConfiguredAwait();
+            int bytesRead = await source.ReadAsync(target, offset, count, cancellationToken).ConfiguredAwait();
             pendingReadLastLf = bytesRead > 0 ? FindLastLineFeed(target, offset, bytesRead) : -1;
             return bytesRead;
         }
@@ -326,7 +352,7 @@ public sealed partial class JsonDeserializer
                 if (valueScanStarted && valueScanDepth == 0 &&
                     (b == (byte)'"' || b == (byte)'{' || b == (byte)'[' || b == (byte)'}' || b == (byte)']'))
                 {
-                    return CompleteValueScan(i);
+                    return CompleteValueScan(i - 1);
                 }
                 switch (b)
                 {
@@ -348,7 +374,7 @@ public sealed partial class JsonDeserializer
                     case (byte)'\r':
                     case (byte)'\n':
                     case (byte)',':
-                        if (valueScanStarted && valueScanDepth == 0) return CompleteValueScan(i);
+                        if (valueScanStarted && valueScanDepth == 0) return CompleteValueScan(i - 1);
                         break;
                     default:
                         valueScanStarted = true;
@@ -393,10 +419,23 @@ public sealed partial class JsonDeserializer
         /// current value does not start at the beginning, otherwise grows the buffer.
         /// Must only be called with the read position at the value start and no pending read.
         /// </summary>
-        public void EnsureFreeSpaceForLine()
+        /// <returns>False if the value doesn't fit into the maximum buffer size.</returns>
+        public bool EnsureFreeSpaceForLine()
         {
-            if (pendingRead != null || bufferFillLevel < buffer.Length) return;
+            if (pendingRead != null || bufferFillLevel < buffer.Length) return true;
+            if (IsValueTooLarge) return false;
             ResetBuffer(true, bufferStartPos == 0);
+            return true;
+        }
+
+        /// <summary>The current value fills the whole buffer, which must not grow anymore.</summary>
+        public bool IsValueTooLarge => bufferStartPos == 0 && bufferFillLevel == buffer.Length && buffer.Length >= maxSize && stream != null;
+
+        /// <summary>Discards the buffered part of a value that is too large. Reading continues behind it, which is within the value.</summary>
+        public void DiscardTooLargeValue(Exception reason)
+        {
+            ResetBuffer(false, false);
+            readException = reason;
         }
 
         /// <summary>Waits (blocking) for the pending read and takes over its bytes. Returns false on end of stream or error.</summary>
@@ -409,8 +448,9 @@ public sealed partial class JsonDeserializer
             {
                 bytesRead = task.GetAwaiter().GetResult();
             }
-            catch
+            catch (Exception e)
             {
+                readException = e;
                 return false;
             }
             ApplyPendingRead(bytesRead);
@@ -473,8 +513,9 @@ public sealed partial class JsonDeserializer
             {
                 bytesRead = await task.ConfiguredAwait();
             }
-            catch
+            catch (Exception e)
             {
+                readException = e;
                 pendingRead = null;
                 return false;
             }
@@ -494,7 +535,9 @@ public sealed partial class JsonDeserializer
         {
             if (bufferReadTillEnd) return false;
 
-            if (bufferStartPos > bufferResetLevel)
+            // A pending read must not be waited for, because on a live stream it may only complete after the current
+            // value was processed (e.g. because the other side waits for an answer).
+            if (bufferStartPos > bufferResetLevel && pendingRead == null)
             {
                 ResetBuffer(true, false);
                 bufferPos = bufferStartPos;
@@ -516,7 +559,7 @@ public sealed partial class JsonDeserializer
             byte[] newBuffer = buffer;
             if (grow)
             {
-                if (newSize <= 0) newSize = buffer.Length * 2;
+                if (newSize <= 0) newSize = (int)Math.Min(buffer.Length * 2L, maxSize.ClampLow(buffer.Length));
                 newBuffer = new byte[newSize];
                 bufferResetLevel = (int)(newBuffer.Length * 0.8);
             }
@@ -551,10 +594,12 @@ public sealed partial class JsonDeserializer
             }
             buffer = newBuffer;
             bufferReadTillEnd = false;
+            if (!keepUnusedBytes) valueBuffered = false;
         }
 
         public void ResetAfterReading()
         {
+            valueBuffered = false;
             if (this.stream != null && !this.stream.CanRead)
             {
                 this.stream = null;
@@ -585,11 +630,18 @@ public sealed partial class JsonDeserializer
             bufferPos = bufferStartPos;
         }
 
-        public void ResetAfterBufferExceededException()
+        /// <returns>False if the value doesn't fit into the maximum buffer size.</returns>
+        public bool TryResetAfterBufferExceededException()
         {
-            bool growBuffer = bufferStartPos < (int)(buffer.Length * 0.5);
+            // Leading whitespace doesn't belong to the value and doesn't need to be kept.
+            RewindToValueStart();
+            if (!TrySkipBufferedWhiteSpaces()) return true;
+            if (IsValueTooLarge) return false;
+
+            bool growBuffer = bufferStartPos < (int)(buffer.Length * 0.5) && buffer.Length < maxSize;
             ResetBuffer(true, growBuffer);
             bufferPos = bufferStartPos;
+            return true;
         }
 
         public string ShowBufferAroundCurrentPosition(int before = 100, int after = 50)
@@ -606,6 +658,19 @@ public sealed partial class JsonDeserializer
         {
             bufferPos = bufferStartPos;
             bufferReadTillEnd = false;
+        }
+
+        /// <summary>
+        /// Moves the read position to the next buffered line feed (it is skipped as whitespace later). If there is none,
+        /// the buffered data is discarded.
+        /// </summary>
+        public bool TryMoveToLineFeed()
+        {
+            int index = Array.IndexOf(buffer, (byte)'\n', bufferPos, bufferFillLevel - bufferPos);
+            if (index >= 0) bufferPos = index;
+            else if (pendingRead == null) ResetBuffer(false, false);
+            else bufferPos = bufferStartPos = bufferFillLevel;
+            return index >= 0;
         }
 
         public ByteSegment GetRemainingBytes() => new ByteSegment(buffer, bufferPos, bufferFillLevel - bufferPos);

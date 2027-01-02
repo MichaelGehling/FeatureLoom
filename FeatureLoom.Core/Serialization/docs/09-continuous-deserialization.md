@@ -61,6 +61,11 @@ while (deserializer.IsAnyDataLeft())
 The matching output is produced with `JsonSerializer.Settings.formatting = JsonFormatting.JsonLines`
 (compact JSON plus one `\n` after every root value, also for string results).
 
+> **One value per line:** with `InputFormat.JsonLines`, a line feed ends the value. Values that contain raw
+> line breaks (e.g. indented JSON) are not supported: they usually fail, but may be accepted if the
+> following lines are already buffered. The default `InputFormat.Json` accepts line breaks like any other
+> whitespace, also within a value.
+
 Manual resynchronization is possible with `SkipBufferUntil`, e.g. for other delimiters:
 
 ```csharp
@@ -141,6 +146,10 @@ while (await deserializer.IsAnyDataLeftAsync(ensureFullValue: true))
 
 - **Buffer growth:** a single value larger than the buffer (`initialBufferSize`) causes the buffer to
   grow and the read to be retried transparently; the source is not re-read.
+- **Limited growth:** set `maxBufferSize` for streams from untrusted sources. A larger value fails and its
+  buffered part is discarded, so the next read starts within that value. Either stop reading, or call
+  `SkipBufferUntil("\n", true, out _)` to continue behind it. Without that call, `InputFormat.JsonLines`
+  resynchronizes on its own, but may report further failures or read a fragment of the value as a value.
 - **Blocking:** the synchronous API uses `Stream.Read`. On network streams `IsAnyDataLeft()`
   and `TryDeserialize` block until data arrives or the stream ends. Use the async API to avoid
   blocking while waiting for the next value.

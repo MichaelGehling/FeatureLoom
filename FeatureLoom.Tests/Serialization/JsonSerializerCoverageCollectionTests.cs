@@ -125,7 +125,7 @@ namespace FeatureLoom.Serialization
         }
         [Fact] public void String_Containers() => AssertIndexedContainers(Repeat(40, "plain", null, "", "esc\"\\\n\t\u0001", "unicode äöü \u20AC \U0001F600", new string('x', 300)));
 
-#if NET6_0_OR_GREATER && !CORE_NETSTANDARD2_0
+#if NET6_0_OR_GREATER && !CORE_NETSTANDARD2_0 && !CORE_NETSTANDARD2_1
         [Fact] public void DateOnly_Containers() => AssertIndexedContainers(Repeat(40, DateOnly.MinValue, new DateOnly(2024, 2, 29), DateOnly.MaxValue));
         [Fact] public void TimeOnly_Containers() => AssertIndexedContainers(Repeat(40, TimeOnly.MinValue, new TimeOnly(12, 34, 56, 789), TimeOnly.MaxValue));
 #endif

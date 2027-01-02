@@ -175,11 +175,12 @@ public sealed partial class JsonSerializer
             try
             {
                 stream.Write(mainBuffer, 0, mainBufferCount);
+                if (mainBufferCount > 0) partiallyWritten = true;
                 mainBufferCount = 0;
             }
             catch (Exception ex)
             {
-                throw new Exception("Failed writing to stream", ex);
+                throw new StreamWriteException(ex);
             }
         }
 
@@ -194,10 +195,11 @@ public sealed partial class JsonSerializer
             try
             {
                 pendingWrite = stream.WriteAsync(mainBuffer, 0, mainBufferCount);
+                partiallyWritten = true;
             }
             catch (Exception ex)
             {
-                throw new Exception("Failed writing to stream", ex);
+                throw new StreamWriteException(ex);
             }
 
             // The main buffer may have been extended, so the spare buffer must match its size.
@@ -219,7 +221,7 @@ public sealed partial class JsonSerializer
             }
             catch (Exception ex)
             {
-                throw new Exception("Failed writing to stream", ex);
+                throw new StreamWriteException(ex);
             }
         }
 
@@ -238,7 +240,7 @@ public sealed partial class JsonSerializer
             }
             catch (Exception ex)
             {
-                throw new Exception("Failed writing to stream", ex);
+                throw new StreamWriteException(ex);
             }
         }
 
@@ -247,19 +249,58 @@ public sealed partial class JsonSerializer
         /// buffers are not reused while the stream may still read from them. Exceptions of that
         /// write are ignored, because the serialization already failed.
         /// </summary>
-        public async Task CompleteAsyncModeAsync()
+        /// <returns>False if the pending write failed.</returns>
+        public async Task<bool> CompleteAsyncModeAsync()
         {
             asyncMode = false;
             var task = pendingWrite;
-            if (task == null) return;
+            if (task == null) return true;
             pendingWrite = null;
             try
             {
                 await task.ConfiguredAwait();
+                return true;
             }
             catch
             {
                 // Already failed, original exception is propagated by the caller.
+                return false;
+            }
+        }
+
+        // A chunk of the current root value was already written to the stream.
+        private bool partiallyWritten;
+
+        private static readonly byte[] lineFeed = { (byte)'\n' };
+
+        /// <summary>
+        /// JSON Lines only: must be called if the serialization failed for another reason than the stream. If the value was already
+        /// written partially, the broken line is terminated, so the next value isn't appended to it.
+        /// </summary>
+        public void TerminateBrokenLine()
+        {
+            if (!partiallyWritten) return;
+            try
+            {
+                stream.Write(lineFeed, 0, 1);
+            }
+            catch
+            {
+                // The serialization exception is propagated. The next write will fail, too.
+            }
+        }
+
+        /// <summary>Asynchronous variant of <see cref="TerminateBrokenLine"/>. Must be called instead of <see cref="CompleteAsyncModeAsync"/>.</summary>
+        public async Task CompleteAsyncModeAndTerminateBrokenLineAsync()
+        {
+            if (!await CompleteAsyncModeAsync().ConfiguredAwait() || !partiallyWritten) return;
+            try
+            {
+                await stream.WriteAsync(lineFeed, 0, 1).ConfiguredAwait();
+            }
+            catch
+            {
+                // The serialization exception is propagated. The next write will fail, too.
             }
         }
 
@@ -267,6 +308,7 @@ public sealed partial class JsonSerializer
         public void ResetBuffer()
         {
             mainBufferCount = 0;
+            partiallyWritten = false;
             tempSlicedBuffer.Reset(true);
             currentIndentionDepth = 0;
             currentDepth = 0;
@@ -1172,10 +1214,86 @@ public sealed partial class JsonSerializer
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void WriteJsonFragmentValue(JsonFragment json)
         {
-            if (json.IsString) WriteString(json.JsonString);
-            else if (json.IsUtf8) WriteToBuffer(json.JsonUtf8);
+            if (json.IsString) WriteRawString(json.JsonString);
+            else if (json.IsUtf8) WriteRawUtf8(json.JsonUtf8);
             else WriteNullValue();
         }
+
+        #if !NETSTANDARD2_0
+        private void WriteRawString(string json) => WriteRawSpan(json.AsSpan());
+
+        private void WriteRawSpan(ReadOnlySpan<char> json)
+#else
+        private void WriteRawString(string json)
+#endif
+        {
+            if (!jsonLines)
+            {
+                WriteString(json);
+                return;
+            }
+
+            // Reserving the space that WriteString needs ensures that it doesn't flush, so the start position stays valid.
+            EnsureFreeBufferSpace(json.Length * MAX_CHAR_LENGTH);
+            int start = mainBufferCount;
+            WriteString(json);
+            ReplaceLineBreaks(start);
+        }
+
+        // The fragment may be larger than the buffer, so it is written in chunks.
+        private void WriteRawUtf8(ByteSegment json)
+        {
+            var source = json.AsArraySegment;
+            int offset = source.Offset;
+            int remaining = source.Count;
+            while (remaining > 0)
+            {
+                if (mainBufferCount >= mainBufferLimit) WriteBufferToStream();
+                int start = mainBufferCount;
+                int count = Math.Min(remaining, mainBufferLimit - start);
+                WriteToBufferWithoutCheck(source.Array, offset, count);
+                if (jsonLines) ReplaceLineBreaks(start);
+                offset += count;
+                remaining -= count;
+            }
+        }
+
+        /// <summary>
+        /// Replaces the line breaks in the written bytes from the start position on by spaces.
+        /// Raw JSON may be formatted with line breaks, which would split the record in the JSON Lines format.
+        /// Within valid JSON, they only occur as whitespace (they are escaped in strings), and in UTF-8
+        /// their byte values are never part of another character.
+        /// </summary>
+        private void ReplaceLineBreaks(int start)
+        {
+#if NET8_0_OR_GREATER
+            var written = new Span<byte>(mainBuffer, start, mainBufferCount - start);
+            int first = written.IndexOfAny((byte)'\n', (byte)'\r');
+            if (first < 0) return;
+            written = written.Slice(first);
+            written.Replace((byte)'\n', (byte)' ');
+            written.Replace((byte)'\r', (byte)' ');
+#elif !NETSTANDARD2_0
+            var written = new Span<byte>(mainBuffer, start, mainBufferCount - start);
+            int next;
+            while ((next = written.IndexOfAny((byte)'\n', (byte)'\r')) >= 0)
+            {
+                written[next] = (byte)' ';
+                written = written.Slice(next + 1);
+            }
+#else
+            ReplaceInBuffer((byte)'\n', start);
+            ReplaceInBuffer((byte)'\r', start);
+#endif
+        }
+
+#if NETSTANDARD2_0
+        private void ReplaceInBuffer(byte lineBreak, int start)
+        {
+            int next = start;
+            while ((next = Array.IndexOf(mainBuffer, lineBreak, next, mainBufferCount - next)) >= 0) mainBuffer[next++] = (byte)' ';
+        }
+#endif
 
         /// <summary>
         /// Writes the string as a quoted JSON string and returns the written content without the
@@ -1189,7 +1307,6 @@ public sealed partial class JsonSerializer
             // while writing, which resets the write position and would turn countBefore into a
             // stale index pointing at unrelated data.
             // A control char escape (\uXXXX) is the longest encoding of a single char.
-            const int MAX_CHAR_LENGTH = 6;
             EnsureFreeBufferSpace(str.Length * MAX_CHAR_LENGTH + 2); // +2 for the surrounding quotes
 
             var countBefore = mainBufferCount;
@@ -1222,7 +1339,6 @@ public sealed partial class JsonSerializer
                 return default;
             }
 
-            const int MAX_CHAR_LENGTH = 6;
             EnsureFreeBufferSpace(textSegment.Count * MAX_CHAR_LENGTH + 2);
 
             var countBefore = mainBufferCount;
@@ -1243,7 +1359,6 @@ public sealed partial class JsonSerializer
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public ByteSegment WriteStringValueAsStringWithCopy(ReadOnlySpan<char> str)
         {
-            const int MAX_CHAR_LENGTH = 6;
             EnsureFreeBufferSpace(str.Length * MAX_CHAR_LENGTH + 2);
 
             var countBefore = mainBufferCount;
@@ -2445,7 +2560,6 @@ public sealed partial class JsonSerializer
             // an ASCII string actually needs, which forces premature flushes and buffer
             // resizes for longer strings. So the first special char is located up front and
             // the reservation is sized by what was actually found.
-            const int MAX_CHAR_LENGTH = 6; // A control char escape (\uXXXX) is the longest
 #if NET7_0_OR_GREATER
             // Plain ASCII without anything to escape is the most common case by far, so it is
             // attempted first in a fused pass that scans and narrows in one go, touching the
@@ -2647,7 +2761,7 @@ public sealed partial class JsonSerializer
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void WriteRawJsonFragment(string json)
         {
-            if (json != null) WriteString(json);
+            if (json != null) WriteRawString(json);
             else WriteNullValue();
         }
 
@@ -2655,7 +2769,7 @@ public sealed partial class JsonSerializer
         public void WriteRawJsonFragment(TextSegment json)
         {
 #if !NETSTANDARD2_0
-            if (json.IsValid) WriteString(json.AsSpan());
+            if (json.IsValid) WriteRawSpan(json.AsSpan());
 #else
             if (json.IsValid) WriteRawJsonFragment(json.ToString());
 #endif
@@ -2669,15 +2783,17 @@ public sealed partial class JsonSerializer
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public void WriteRawJsonFragment(JsonFragment json)
         {
-            if (json.IsUtf8) WriteToBuffer(json.JsonUtf8);
-            else if (json.IsString) WriteString(json.JsonString);
+            if (json.IsUtf8) WriteRawUtf8(json.JsonUtf8);
+            else if (json.IsString) WriteRawString(json.JsonString);
             else WriteNullValue();
         }
 
 #if !NETSTANDARD2_0
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public void WriteRawJsonFragment(ReadOnlySpan<char> json) => WriteString(json);
+        public void WriteRawJsonFragment(ReadOnlySpan<char> json) => WriteRawSpan(json);
 #endif
+
+        private const int MAX_CHAR_LENGTH = 6; // A control char escape (\uXXXX) is the longest
 
         #if !NETSTANDARD2_0
         private void WriteString(string str) => WriteString(str.AsSpan());
@@ -2687,14 +2803,12 @@ public sealed partial class JsonSerializer
         // existing buffer without materializing a substring first.
         private void WriteString(ReadOnlySpan<char> chars)
         {
-            const int MAX_CHAR_LENGTH = 6;
             EnsureFreeBufferSpace(chars.Length * MAX_CHAR_LENGTH);
             int charIndex = 0;
             int endIndex = chars.Length;
 #else
         private void WriteString(string str)
         {
-            const int MAX_CHAR_LENGTH = 6;
             EnsureFreeBufferSpace(str.Length * MAX_CHAR_LENGTH);
             int charIndex = 0;
             int endIndex = str.Length;

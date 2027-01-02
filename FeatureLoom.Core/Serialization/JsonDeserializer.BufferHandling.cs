@@ -5,6 +5,7 @@ using FeatureLoom.Logging;
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Runtime.CompilerServices;
 using System.Text;
@@ -36,6 +37,7 @@ public sealed partial class JsonDeserializer
         serializerLock.Enter();
         try
         {
+            buffer.ValueBuffered = false;
             SkipBufferUntilUnlocked(Encoding.UTF8.GetBytes(delimiter), alsoSkipDelimiter, out found);
         }
         finally
@@ -44,24 +46,20 @@ public sealed partial class JsonDeserializer
         }
     }
 
-    private static readonly ByteSegment lineFeedDelimiter = new byte[] { (byte)'\n' };
-
     /// <summary>
     /// JSON Lines recovery after a failed deserialization (caller must hold the lock).
     /// Rewinds to the start of the failed value before searching the line feed: a parser that
     /// already read into the next line must not cause that line to be skipped, too.
     /// Leading whitespace is skipped first, because it usually is the previous line's terminator.
+    /// Stops at the line feed instead of behind it: if it is the last buffered byte, moving on would wait for the next line.
     /// </summary>
     private void SkipFailedJsonLineUnlocked()
     {
         buffer.RewindToValueStart();
-        SkipWhiteSpaces();
-        SkipBufferUntilUnlocked(lineFeedDelimiter, true, out bool found);
-        if (!found)
+        if (!buffer.TrySkipBufferedWhiteSpaces()) return;
+        while (!buffer.TryMoveToLineFeed())
         {
-            // Broken last line without terminator: the source is exhausted, so discard the rest
-            // (the generic skip keeps trailing bytes in case of a delimiter split across reads).
-            buffer.ResetBuffer(false, false);
+            if (!buffer.TryReadFromStream()) return;
         }
     }
 
@@ -133,7 +131,8 @@ public sealed partial class JsonDeserializer
             {
                 while (!IsFullValueBufferedUnlocked())
                 {
-                    buffer.EnsureFreeSpaceForLine();
+                    // The value is too large: the following deserialization reports it.
+                    if (!buffer.EnsureFreeSpaceForLine()) break;
                     // Stream ended: data is still left (trailing root primitive or truncated value),
                     // so return true and let the parser either read it or report the error.
                     if (!buffer.TryReadFromStream()) break;
@@ -159,6 +158,7 @@ public sealed partial class JsonDeserializer
     /// Reaching the stream end still returns true, because data is left: either a valid value that can only be
     /// recognized as complete by the stream end (e.g. a trailing root number), or a truncated value,
     /// which the following <c>TryDeserialize</c> call reports as failure.
+    /// The same applies to a value that is larger than <see cref="Settings.maxBufferSize"/>.
     /// Recommended pattern: <c>while (await IsAnyDataLeftAsync(true)) TryDeserialize(out item);</c>.
     /// </param>
     /// <returns>True if non-whitespace data is left, regardless of whether it forms a valid value.</returns>
@@ -192,9 +192,15 @@ public sealed partial class JsonDeserializer
     private bool IsFullValueBufferedUnlocked()
     {
         if (!buffer.TrySkipBufferedWhiteSpaces()) return false;
-        if (settings.jsonLines) return buffer.IsLineFeedBuffered();
-        buffer.BeginValueScan();
-        return buffer.IsValueComplete();
+        bool complete;
+        if (settings.jsonLines) complete = buffer.IsLineFeedBuffered();
+        else
+        {
+            buffer.BeginValueScan();
+            complete = buffer.IsValueComplete();
+        }
+        buffer.ValueBuffered = complete;
+        return complete;
     }
 
     // Expects the serializer lock to be held by the caller (see IsAnyDataLeftAsync) and releases it.
@@ -232,29 +238,27 @@ public sealed partial class JsonDeserializer
         else if (settings.jsonLines)
         {
             buffer.ScanLineFeeds = true;
-            while (!buffer.IsLineFeedBuffered())
+            bool complete;
+            while (!(complete = buffer.IsLineFeedBuffered()))
             {
-                buffer.EnsureFreeSpaceForLine();
+                // The record is too large: the following deserialization reports it.
+                if (!buffer.EnsureFreeSpaceForLine()) break;
                 // End of stream: the last record has no terminator, the parser handles the rest.
                 if (!await buffer.TryReadFromStreamAsync().ConfiguredAwait()) break;
             }
+            buffer.ValueBuffered = complete;
         }
         else
         {
             // Same idea for any other input: a structural scan detects the end of the root value.
             buffer.BeginValueScan();
-            while (!buffer.IsValueComplete())
+            bool complete;
+            while (!(complete = buffer.IsValueComplete()))
             {
-                buffer.EnsureFreeSpaceForLine();
+                if (!buffer.EnsureFreeSpaceForLine()) break;
                 if (!await buffer.TryReadFromStreamAsync().ConfiguredAwait()) break;
             }
-        }
-
-        // Compact now (after the pending read is awaited) instead of blocking in the parser.
-        if (buffer.NeedsCompaction)
-        {
-            if (buffer.HasPendingRead) await buffer.TryReadFromStreamAsync().ConfiguredAwait();
-            buffer.ResetBuffer(true, false);
+            buffer.ValueBuffered = complete;
         }
 
         buffer.StartReadAhead();
@@ -264,19 +268,11 @@ public sealed partial class JsonDeserializer
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private bool IsAnyDataLeftUnlocked()
     {
-        // Normal buffered state: current byte is still valid unread data.
-        // EOF rollback state must be excluded (BufferReadTillEnd == true).
-        if (buffer.CountRemainingBytes > 0 && !buffer.BufferReadTillEnd)
+        while (!buffer.TrySkipBufferedWhiteSpaces())
         {
-            byte b = SkipWhiteSpaces();
-            if (!IsWhiteSpace(b)) return true;
+            if (!buffer.TryReadFromStream()) return false;
         }
-
-        if (buffer.IsBufferCompletelyFilled) buffer.ResetBuffer(true, false);
-        if (!buffer.TryReadFromStream()) return false;
-
-        byte next = SkipWhiteSpaces();
-        return !IsWhiteSpace(next);
+        return true;
     }
 
 
@@ -297,6 +293,39 @@ public sealed partial class JsonDeserializer
         {
             serializerLock.Exit();
         }
+    }
+
+    /// <summary>
+    /// Like <see cref="SetDataSource(Stream)"/>, but asynchronous reads can be cancelled. After the cancellation, the stream
+    /// appears to have ended.
+    /// </summary>
+    internal void SetDataSource(Stream stream, CancellationToken cancellationToken)
+    {
+        serializerLock.Enter();
+        try
+        {
+            buffer.SetSource(stream, cancellationToken);
+        }
+        finally
+        {
+            serializerLock.Exit();
+        }
+    }
+
+    /// <summary>
+    /// The reason why the last read from the stream failed, or null. A failed read is treated like the end of the stream,
+    /// so this allows to distinguish both. Also set if the last value was larger than <see cref="MaxBufferSize"/>, until more
+    /// data is read.
+    /// </summary>
+    internal Exception StreamReadException => buffer.ReadException;
+
+    /// <summary>
+    /// Changes <see cref="Settings.maxBufferSize"/>. Must only be called between two values.
+    /// </summary>
+    internal int MaxBufferSize
+    {
+        get => buffer.MaxSize;
+        set => buffer.MaxSize = value;
     }
 
     /// <summary>
